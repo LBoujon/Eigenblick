@@ -1,16 +1,20 @@
 import type { ChemDataset } from '../types';
 import { parseCif } from './cifParser';
 import { parseCube } from './cubeParser';
+import { parseFchk } from './fchkParser';
 import { parseGaussianLog } from './gaussianParser';
 import { parseMolOrSdf } from './molParser';
+import { parseMolden } from './moldenParser';
 import { parseOrcaOut } from './orcaParser';
 import { parsePdb } from './pdbParser';
 import { parseXyz } from './xyzParser';
 
 export { parseCif } from './cifParser';
 export { parseCube, parseCubeVolume } from './cubeParser';
+export { parseFchk } from './fchkParser';
 export { parseGaussianLog } from './gaussianParser';
 export { parseMolOrSdf } from './molParser';
+export { parseMolden } from './moldenParser';
 export { parseOrcaOut } from './orcaParser';
 export { parsePdb } from './pdbParser';
 export { parseXyz } from './xyzParser';
@@ -19,6 +23,12 @@ export function parseQuantumFile(fileName: string, content: string): ChemDataset
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.cube') || lower.endsWith('.cub')) {
     return parseCube(content, fileName);
+  }
+  if (lower.endsWith('.molden') || lower.endsWith('.molden.input')) {
+    return parseMolden(content, fileName);
+  }
+  if (lower.endsWith('.fchk') || lower.endsWith('.fch')) {
+    return parseFchk(content, fileName);
   }
   if (lower.endsWith('.xyz')) {
     return parseXyz(content, fileName);
@@ -50,6 +60,12 @@ export function parseQuantumFile(fileName: string, content: string): ChemDataset
   }
 
   // Fallback content sniffing
+  if (/\[Molden Format\]/i.test(content)) {
+    return parseMolden(content, fileName);
+  }
+  if (content.includes('Current cartesian coordinates') && content.includes('Alpha Orbital Energies')) {
+    return parseFchk(content, fileName);
+  }
   if (content.includes('O   R   C   A') || content.includes('CARTESIAN COORDINATES (ANGSTROEM)')) {
     return parseOrcaOut(content, fileName);
   }

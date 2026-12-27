@@ -125,6 +125,7 @@ export class MoleculeScene {
 
   private cube: CubeVolume | null = null;
   private lastIsoKey = '';
+  private lastIsoCube: CubeVolume | null = null;
   private isoRequestId = 0;
 
   private settings: RenderSettings;
@@ -926,6 +927,7 @@ export class MoleculeScene {
   public setCube(cube: CubeVolume | null) {
     this.cube = cube;
     this.lastIsoKey = '';
+    this.lastIsoCube = null;
     this.rebuildIsosurface(true);
   }
 
@@ -1419,16 +1421,18 @@ export class MoleculeScene {
       this.isoRequestId += 1;
       this.clearGroup(this.isoGroup);
       this.lastIsoKey = '';
+      this.lastIsoCube = null;
       return;
     }
-    const key = `${this.cube.title}|${this.settings.isoValue.toFixed(4)}`;
-    if (!force && key === this.lastIsoKey) {
+    const cube = this.cube;
+    const key = `${cube.title}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
+    if (!force && cube === this.lastIsoCube && key === this.lastIsoKey) {
       this.updateIsosurfaceAppearance();
       return;
     }
     this.lastIsoKey = key;
+    this.lastIsoCube = cube;
     const reqId = ++this.isoRequestId;
-    const cube = this.cube;
     const isoValue = this.settings.isoValue;
 
     const jobs: Array<{ sign: 1 | -1; colorHex: string }> = [{ sign: 1, colorHex: this.settings.isoPosColor }];

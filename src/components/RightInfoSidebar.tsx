@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Orbit,
   Pause,
   Play,
   Ruler,
@@ -14,7 +15,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
-import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree } from '../chemistry/units';
+import { formatMoTag } from '../chemistry/moEvaluator';
+import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree, HARTREE_TO_EV } from '../chemistry/units';
 import { t } from '../i18n';
 import type { Atom, ChemDataset, EnergyUnit, Lang, Measurement, RenderSettings } from '../types';
 
@@ -36,6 +38,8 @@ interface RightInfoSidebarProps {
   onEditMeasurementValue: (m: Measurement, value: number) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearMeasurements: () => void;
+  onSelectMo?: (moIndex: number, gridSize: number) => void;
+  onEvaluateEsp?: (gridSize: number) => void;
   onCollapse: () => void;
 }
 
@@ -57,12 +61,16 @@ export function RightInfoSidebar({
   onEditMeasurementValue,
   onDeleteMeasurement,
   onClearMeasurements,
+  onSelectMo,
+  onEvaluateEsp,
   onCollapse,
 }: RightInfoSidebarProps) {
   const [editingMeasId, setEditingMeasId] = useState<string | null>(null);
   const [editingMeasText, setEditingMeasText] = useState('');
+  const [moGridSize, setMoGridSize] = useState<number>(28);
   const [openSec, setOpenSec] = useState({
     summary: true,
+    orbitals: true,
     measurements: true,
     modes: true,
     frames: true,
@@ -71,7 +79,10 @@ export function RightInfoSidebar({
   const toggleSec = (k: keyof typeof openSec) =>
     setOpenSec((prev) => ({ ...prev, [k]: !prev[k] }));
 
-  const { summary, frames, modes } = dataset;
+  const { summary, frames, modes, orbitalBasis } = dataset;
+  const hasCharges = atoms.some((a) => a.charge !== undefined && Number.isFinite(a.charge) && a.charge !== 0);
+  const hasOrbitalsOrEsp = Boolean((orbitalBasis && orbitalBasis.mos.length > 0) || hasCharges);
+  const espActive = Boolean(settings.showIso && dataset.cube?.title.startsWith('ESP ('));
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
 
@@ -341,6 +352,76 @@ export function RightInfoSidebar({
                     );
                   })}
                 </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Orbitals & ESP (Molden / FCHK / Mulliken ESP) */}
+        {hasOrbitalsOrEsp && (
+          <section className="panel-section">
+            <button type="button" className="section-toggle" onClick={() => toggleSec('orbitals')}>
+              <span className="section-title">
+                <Orbit size={14} />
+                <span>{t(lang, 'orbitalsEsp')}</span>
+                {orbitalBasis && orbitalBasis.mos.length > 0 && (
+                  <span className="count-pill">{orbitalBasis.mos.length}</span>
+                )}
+              </span>
+              {openSec.orbitals ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {openSec.orbitals && (
+              <div className="section-body">
+                <div className="mode-controls">
+                  {hasCharges && onEvaluateEsp && (
+                    <button
+                      type="button"
+                      className={`btn-soft sm${espActive ? ' active' : ''}`}
+                      aria-pressed={espActive}
+                      onClick={() => onEvaluateEsp(moGridSize)}
+                    >
+                      {t(lang, 'evaluateEsp')}
+                    </button>
+                  )}
+                  <label className="mini-check" style={{ marginLeft: 'auto', gap: 6 }}>
+                    <span>{t(lang, 'moResolution')}</span>
+                    <select
+                      className="tool-select"
+                      style={{ height: 24, padding: '0 6px', fontSize: '0.72rem' }}
+                      value={moGridSize}
+                      onChange={(e) => setMoGridSize(Number(e.target.value))}
+                    >
+                      <option value={22}>22³</option>
+                      <option value={28}>28³</option>
+                      <option value={36}>36³</option>
+                    </select>
+                  </label>
+                </div>
+
+                {orbitalBasis && orbitalBasis.mos.length > 0 && onSelectMo && (
+                  <div className="item-list" style={{ maxHeight: 190 }}>
+                    {orbitalBasis.mos.map((mo, idx) => {
+                      const tag = formatMoTag(idx, orbitalBasis.homoIndex);
+                      const isFrontier = tag === 'HOMO' || tag === 'LUMO';
+                      const active = dataset.cube?.title.startsWith(`${tag} (MO ${mo.index},`);
+                      const eEv = mo.energyHa * HARTREE_TO_EV;
+                      return (
+                        <button
+                          key={`${mo.index}-${mo.spin ?? 'A'}`}
+                          type="button"
+                          className={`list-row ${active ? 'active' : ''}`}
+                          onClick={() => onSelectMo(idx, moGridSize)}
+                        >
+                          <span className="row-idx" style={isFrontier ? { color: 'var(--accent)', fontWeight: 700 } : undefined}>
+                            {tag}
+                          </span>
+                          <span className="row-freq">{eEv.toFixed(2)} eV</span>
+                          <span className="row-sub">occ {mo.occ.toFixed(0)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </section>

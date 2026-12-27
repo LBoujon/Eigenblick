@@ -16,13 +16,13 @@
 - `src/themes.ts`: los 5 temas oscuros + 5 claros de Radicraft con 5 tokens (`accent`, `side`, `soft`, `ink`, `line`). **Nunca hardcodear azules/índigos**: usar siempre `var(--accent)` y `var(--accent-soft)`.
 
 ## Comandos clave
-- `npm test` — ejecuta tests unitarios (`tests/parsers.test.ts`, actualmente 15/15).
+- `npm test` — ejecuta tests unitarios (`tests/parsers.test.ts`, actualmente 21/21).
 - `npm run build` — `tsc -b && vite build` (debe compilar con 0 errores).
 - `npm run desktop` — abre la app Electron nativa.
 - `python3 main.py --screenshot shots/now.png` — captura visual real de `dist/`.
 
-## Próximos pasos en la hoja de ruta
-1. Parsers adicionales: `.mol`/`.sdf`/`.pdb`/`.cif` y convergencia detallada en `LogAnalysisView.tsx` (Max/RMS Force & Displacement, Normal termination / HURRAY).
-2. Web Worker para `extractIsosurfaceMesh` y `optimizeGeometryUff` (moléculas grandes >100 átomos y `.cube` densos >80³).
+## Estado y próximos pasos en la hoja de ruta
+1. ~~Parsers `.mol`/`.sdf`/`.pdb`/`.cif` y convergencia detallada en `LogAnalysisView.tsx`~~ (hecho; pendiente opcional: enlaces explícitos V2000/V3000 y `CONECT`, celda/supercelda `.cif`).
+2. ~~Web Worker para `extractIsosurfaceMesh` y `optimizeGeometryUff`~~ (hecho en `src/workers/computeWorker.ts` y `computeClient.ts`).
 3. Utilidades tipo Molden: parser `.molden`/`.fchk`, evaluación de MOs y mapa ESP on-the-fly.
 4. Utilidades tipo TheoDORE: análisis TD-DFT por fragmentos Donor/Acceptor (`LE` vs `CT`, matriz Ω).

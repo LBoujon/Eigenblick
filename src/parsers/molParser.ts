@@ -81,7 +81,7 @@ export function parseMolOrSdf(
     if (!record.trim()) continue;
     const lines = record.split('\n');
     const title = lines[0]?.trim() || `Record ${r + 1}`;
-    const countsIdx = lines.findIndex((l) => /V2000|V3000/i.test(l));
+    const countsIdx = lines.findIndex((l, i) => i >= 3 && /V2000|V3000/i.test(l));
     if (countsIdx < 0) continue;
     const isV3000 = /V3000/i.test(lines[countsIdx]);
     const atoms = isV3000 ? parseV3000Block(lines) : parseV2000Block(lines, countsIdx);

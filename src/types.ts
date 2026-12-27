@@ -83,6 +83,37 @@ export interface CubeVolume {
   hasNegative: boolean;
 }
 
+export type GtoShellType = 'S' | 'P' | 'D' | 'SP';
+
+export interface GtoPrimitive {
+  alpha: number;
+  coeff: number;
+  coeffP?: number;
+}
+
+export interface GtoShell {
+  atomIndex: number; // 0-based
+  type: GtoShellType;
+  primitives: GtoPrimitive[];
+  isSpherical?: boolean;
+}
+
+export interface MolecularOrbital {
+  index: number; // 1-based
+  energyHa: number;
+  occ: number;
+  spin?: 'Alpha' | 'Beta';
+  coeffs: number[];
+  label?: string;
+}
+
+export interface OrbitalBasis {
+  shells: GtoShell[];
+  mos: MolecularOrbital[];
+  homoIndex?: number; // 0-based index into mos
+  sphericalD?: boolean;
+}
+
 export type TerminationStatus = 'normal' | 'error' | 'unknown';
 
 export interface OptimizationStep {
@@ -125,7 +156,7 @@ export interface SummaryInfo {
 export interface ChemDataset {
   id: string;
   name: string;
-  source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube' | 'mol' | 'sdf' | 'pdb' | 'cif';
+  source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube' | 'mol' | 'sdf' | 'pdb' | 'cif' | 'molden' | 'fchk';
   description?: string;
   rawText?: string;
   frames: Frame[];
@@ -133,6 +164,7 @@ export interface ChemDataset {
   excitedStates: ExcitedState[];
   convergence?: OptimizationStep[];
   cube?: CubeVolume;
+  orbitalBasis?: OrbitalBasis;
   summary: SummaryInfo;
   scanAxisLabel?: string;
 }

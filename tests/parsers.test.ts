@@ -15,10 +15,13 @@ import { createEthenePiCubeDemo } from '../src/demos/ethenePiCube.ts';
 import { createSn2Demo } from '../src/demos/sn2TransitionState.ts';
 import { parseCif } from '../src/parsers/cifParser.ts';
 import { parseCubeVolume } from '../src/parsers/cubeParser.ts';
+import { parseFchk } from '../src/parsers/fchkParser.ts';
 import { parseGaussianLog } from '../src/parsers/gaussianParser.ts';
 import { parseQuantumFile } from '../src/parsers/index.ts';
 import { parseMolOrSdf } from '../src/parsers/molParser.ts';
+import { parseMolden } from '../src/parsers/moldenParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
+import { evaluateEspGrid, evaluateMoGrid } from '../src/chemistry/moEvaluator.ts';
 import { parsePdb } from '../src/parsers/pdbParser.ts';
 import { parseXyz } from '../src/parsers/xyzParser.ts';
 import { buildCompChemInput } from '../src/chemistry/compChemBuilder.ts';
@@ -498,6 +501,9 @@ test('project docs survive a serialize → JSON → revive round-trip (Excel-sty
   const ser = JSON.parse(JSON.stringify(serializeProjectDoc(doc))) as Record<string, unknown>;
   const serDs = ser.dataset as Record<string, unknown>;
   assert.ok(!('rawText' in serDs), 'rawText must be stripped before persistence');
+  const serCube = serDs.cube as Record<string, unknown>;
+  assert.ok(!('data' in serCube), 'raw Float32Array cube.data must not be duplicated alongside dataB64');
+  assert.equal(typeof serCube.dataB64, 'string');
 
   const revived = reviveProjectDoc(ser);
   assert.ok(revived, 'revive must succeed');
@@ -595,6 +601,12 @@ test('parseMolOrSdf parses V2000 MOL and multi-record SDF with energy', () => {
   assert.equal(dsSdf.frames.length, 2);
   assert.equal(dsSdf.frames[0].energy, -76.4012);
   assert.equal(dsSdf.frames[1].energy, -76.41);
+
+  // Title containing "V2000" must not confuse the counts line detector
+  const titledMol = mol.replace('Water', 'Ligand V2000 test');
+  const dsTitled = parseMolOrSdf(titledMol, 'titled.mol');
+  assert.equal(dsTitled.frames[0].atoms.length, 3);
+  assert.equal(dsTitled.summary.formula, 'H2O');
 });
 
 test('parsePdb parses multi-model PDB structures', () => {
@@ -690,4 +702,95 @@ MAX step            0.0003456789            0.0040000000      YES
   assert.equal(oDs.convergence?.length, 1);
   assert.equal(oDs.convergence?.[0].energyChangeConverged, true);
   assert.equal(oDs.convergence?.[0].maxForce, 0.0000456789);
+});
+
+test('parseMolden parses H2 STO-3G basis, MOs, HOMO/LUMO gap, and evaluates on-the-fly cubes', () => {
+  const molden = `[Molden Format]
+[Atoms] (AU)
+H 1 1  0.000000  0.000000 -0.700000
+H 2 1  0.000000  0.000000  0.700000
+[GTO]
+  1 0
+ s   3 1.00
+  3.42525091D+00  1.54328967D-01
+  6.23913730D-01  5.35328142D-01
+  1.68855404D-01  4.44634542D-01
+
+  2 0
+ s   3 1.00
+  3.42525091D+00  1.54328967D-01
+  6.23913730D-01  5.35328142D-01
+  1.68855404D-01  4.44634542D-01
+
+[MO]
+ Sym= 1a
+ Ene= -0.57820
+ Spin= Alpha
+ Occup= 2.0
+   1  0.54893
+   2  0.54893
+ Sym= 2a
+ Ene=  0.67027
+ Spin= Alpha
+ Occup= 0.0
+   1  1.21146
+   2 -1.21146
+`;
+  const ds = parseQuantumFile('h2.molden', molden);
+  assert.equal(ds.source, 'molden');
+  assert.equal(ds.summary.formula, 'H2');
+  assert.equal(ds.orbitalBasis?.shells.length, 2);
+  assert.equal(ds.orbitalBasis?.mos.length, 2);
+  assert.equal(ds.orbitalBasis?.homoIndex, 0);
+  assert.ok(ds.summary.homoLumoGapEv !== undefined && ds.summary.homoLumoGapEv > 30);
+  assert.ok(ds.cube && ds.cube.maxAbs > 0.1, 'HOMO cube must be evaluated automatically');
+
+  const lumoCube = evaluateMoGrid(ds.orbitalBasis!, ds.frames[0].atoms, 1, 18);
+  assert.equal(lumoCube.hasNegative, true, 'antibonding LUMO must have both positive and negative lobes');
+  assert.ok(lumoCube.title.startsWith('LUMO'));
+});
+
+test('parseFchk parses Gaussian formatted checkpoint, MOs, and evaluates point-charge ESP', () => {
+  const fchk = `H2 minimal
+SP        RHF                                     STO-3G
+Number of atoms                            I                2
+Charge                                     I                0
+Multiplicity                               I                1
+Number of alpha electrons                  I                1
+Total Energy                               R      -1.116714325000000E+00
+Atomic numbers                             I   N=           2
+           1           1
+Current cartesian coordinates              R   N=           6
+  0.00000000E+00  0.00000000E+00 -7.00000000E-01  0.00000000E+00  0.00000000E+00
+  7.00000000E-01
+Shell types                                I   N=           2
+           0           0
+Number of primitives per shell             I   N=           2
+           3           3
+Shell to atom map                          I   N=           2
+           1           2
+Primitive exponents                        R   N=           6
+  3.42525091E+00  6.23913730E-01  1.68855404E-01  3.42525091E+00  6.23913730E-01
+  1.68855404E-01
+Contraction coefficients                   R   N=           6
+  1.54328967E-01  5.35328142E-01  4.44634542E-01  1.54328967E-01  5.35328142E-01
+  4.44634542E-01
+Alpha Orbital Energies                     R   N=           2
+ -5.78200000E-01  6.70270000E-01
+Alpha MO coefficients                      R   N=           4
+  5.48930000E-01  5.48930000E-01  1.21146000E+00 -1.21146000E+00
+Mulliken Charges                           R   N=           2
+  2.00000000E-01 -2.00000000E-01
+`;
+  const ds = parseFchk(fchk, 'h2.fchk');
+  assert.equal(ds.source, 'fchk');
+  assert.equal(ds.summary.formula, 'H2');
+  assert.equal(ds.orbitalBasis?.mos.length, 2);
+  assert.equal(ds.orbitalBasis?.homoIndex, 0);
+  assert.ok(Math.abs(ds.frames[0].atoms[0].z + 0.7 * 0.529177210903) < 1e-4);
+  assert.ok(ds.cube && ds.cube.maxAbs > 0.1);
+
+  const esp = evaluateEspGrid(ds.frames[0].atoms, 16);
+  assert.equal(esp.hasNegative, true, 'opposite Mulliken charges must produce both +/- ESP lobes');
+  assert.ok(esp.maxAbs > 0.01);
 });

@@ -25,6 +25,7 @@ import {
   placeAtomWithValence,
 } from './chemistry/uffOptimizer';
 import { runUffInWorker } from './workers/computeClient';
+import { evaluateEspGrid, evaluateMoGrid, formatMoTag } from './chemistry/moEvaluator';
 import { BottomDrawer } from './components/BottomDrawer';
 import { CompChemModal } from './components/CompChemModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
@@ -168,19 +169,24 @@ export default function App() {
   };
   const newProjectBehavior = getNewProjectBehavior();
 
-  const [initialDocs] = useState(() => {
+  const [startupState] = useState(() => {
     const persisted = loadPersistedProjects();
-    if (persisted.length > 0) return persisted;
+    if (persisted.length > 0) return { docs: persisted, showWelcome: false };
 
     // No persisted projects: respect the new-project behavior preference
     if (newProjectBehavior === 'example') {
       // Open the first demo as the initial project
       const ds = DEMOS[0].load();
-      return [docFromDataset(ds, DEMOS[0].initialFrameIndex ?? 0)];
+      return { docs: [docFromDataset(ds, DEMOS[0].initialFrameIndex ?? 0)], showWelcome: false };
     }
-    // Default: open an empty blank canvas
-    return [docFromDataset({ id: 'new', name: t(lang, 'newMoleculeName'), source: 'xyz', frames: [{ label: 'Frame 1', atoms:[] }], modes: [], excitedStates: [], summary: { formula: '', charge: 0, multiplicity: 1 } }, 0)];
+    // Default: open an empty blank canvas and show welcome overlay only on empty startup
+    return {
+      docs: [docFromDataset({ id: 'new', name: t(lang, 'newMoleculeName'), source: 'xyz', frames: [{ label: 'Frame 1', atoms: [] }], modes: [], excitedStates: [], summary: { formula: '', charge: 0, multiplicity: 1 } }, 0)],
+      showWelcome: true,
+    };
   });
+  const initialDocs = startupState.docs;
+  const [showWelcomeOverlay, setShowWelcomeOverlay] = useState<boolean>(startupState.showWelcome);
 
   // Live state below is the single source of truth for the ACTIVE project;
   // every doc is mirrored into projectStore by the sync effect and persisted.
@@ -264,8 +270,8 @@ export default function App() {
     root.style.setProperty('--bg', bg);
     root.style.setProperty('--surface', surface);
     root.style.setProperty('--ui-scale', String(uiScale / 100));
-    // Base font size increased from 15px to 17.25px so that 100% = previous 115%.
-    root.style.fontSize = `${(17.25 * uiScale) / 100}px`;
+    // Base font size increased from 17.25px to 19.84px so that 100% = previous 115%.
+    root.style.fontSize = `${(19.84 * uiScale) / 100}px`;
   }, [effectiveTheme, palette, uiScale]);
 
   const showToast = useCallback((msg: string, isError = false) => {
@@ -575,6 +581,7 @@ export default function App() {
   /** Loads a doc into the active blank tab if empty & clean, otherwise opens a new tab. */
   const openDocInWorkspace = useCallback(
     (doc: ProjectDoc) => {
+      setShowWelcomeOverlay(false);
       const isBlankActive =
         atoms.length === 0 && !dirty && dataset.frames.length <= 1 && !dataset.cube;
       if (isBlankActive) {
@@ -619,6 +626,7 @@ export default function App() {
   );
 
   const handleStartBuilding = useCallback(() => {
+    setShowWelcomeOverlay(false);
     setToolMode('add');
     setActiveElement('C');
     setActiveFragment(null);
@@ -845,14 +853,47 @@ export default function App() {
     updateCurrentAtoms(addAutoHydrogens(atoms, customBonds ?? undefined), null);
   }, [atoms, customBonds, updateCurrentAtoms]);
 
+  const uffReqIdRef = useRef(0);
+  const uffContextRef = useRef({ activeProjectId: '', frameIndex: 0, atoms: [] as Atom[] });
+  uffContextRef.current = { activeProjectId, frameIndex, atoms };
+
   const handleOptimizeUff = useCallback(() => {
     if (atoms.length < 2) return;
+    const reqId = ++uffReqIdRef.current;
+    const originProjectId = activeProjectId;
+    const originFrameIndex = frameIndex;
+    const originAtoms = atoms;
     const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
     void runUffInWorker(atoms, customBonds ?? undefined, 100, frozenList).then((res) => {
+      const cur = uffContextRef.current;
+      if (
+        reqId !== uffReqIdRef.current ||
+        cur.activeProjectId !== originProjectId ||
+        cur.frameIndex !== originFrameIndex ||
+        cur.atoms !== originAtoms
+      ) {
+        return;
+      }
       updateCurrentAtoms(res.atoms);
       showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
     });
-  }, [atoms, customBonds, frozenAtoms, updateCurrentAtoms, showToast, lang]);
+  }, [atoms, customBonds, frozenAtoms, activeProjectId, frameIndex, updateCurrentAtoms, showToast, lang]);
+
+  const handleNewTab = useCallback(() => {
+    setShowWelcomeOverlay(false);
+    const blank: ChemDataset = {
+      id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: t(lang, 'newMoleculeName'),
+      source: 'xyz',
+      frames: [{ label: 'Frame 1', atoms: [] }],
+      modes: [],
+      excitedStates: [],
+      summary: { formula: '', charge: 0, multiplicity: 1 },
+    };
+    addProjectTab(docFromDataset(blank, 0));
+    setToolMode('add');
+    setActiveView('viewer');
+  }, [lang, addProjectTab]);
 
   const handleNewMolecule = useCallback(() => {
     const blank: ChemDataset = {
@@ -865,7 +906,8 @@ export default function App() {
       summary: { formula: '', charge: 0, multiplicity: 1 },
     };
     addProjectTab(docFromDataset(blank, 0));
-    setToolMode('add');
+    setShowWelcomeOverlay(true);
+    setToolMode('orbit');
     setActiveView('viewer');
   }, [lang, addProjectTab]);
 
@@ -1112,6 +1154,7 @@ export default function App() {
                 cube={dataset.cube ?? null}
                 toolMode={toolMode}
                 onChangeToolMode={(m) => {
+                  if (m !== 'orbit' && m !== 'pan') setShowWelcomeOverlay(false);
                   setToolMode(m);
                   setBondStartAtom(null);
                   if (m !== 'add') setActiveFragment(null);
@@ -1184,6 +1227,7 @@ export default function App() {
                 projection={projection}
                 onChangeProjection={setProjection}
                 onChangeToolMode={(m) => {
+                  if (m !== 'orbit' && m !== 'pan') setShowWelcomeOverlay(false);
                   setToolMode(m);
                   setBondStartAtom(null);
                   if (m !== 'add') setActiveFragment(null);
@@ -1196,6 +1240,7 @@ export default function App() {
                 onDropFile={handleOpenFile}
                 onLoadDemo={handleLoadDemo}
                 onStartBuilding={handleStartBuilding}
+                showEmptyOverlay={showWelcomeOverlay}
               />
 
               <BottomDrawer
@@ -1223,9 +1268,12 @@ export default function App() {
                   dirty={dirty}
                   onSelect={(id) => {
                     const doc = projectStore.current.get(id);
-                    if (doc) activateDoc(doc);
+                    if (doc) {
+                      setShowWelcomeOverlay(false);
+                      activateDoc(doc);
+                    }
                   }}
-                  onAdd={handleNewMolecule}
+                  onAdd={handleNewTab}
                   onClose={handleCloseProjectTab}
                   onRename={handleRenameProjectTab}
                   onCollapse={() => setProjectTabsOpen(false)}
@@ -1265,6 +1313,33 @@ export default function App() {
                   setMeasurements((ms) => ms.filter((m) => m.id !== id))
                 }
                 onClearMeasurements={() => { setMeasurements([]); setSelectedAtoms([]); }}
+                onSelectMo={(moIdx, gridSize) => {
+                  if (!dataset.orbitalBasis) return;
+                  try {
+                    const cube = evaluateMoGrid(dataset.orbitalBasis, atoms, moIdx, gridSize);
+                    setDataset((prev) => ({ ...prev, cube }));
+                    handleChangeSettings({ showIso: true, isoValue: Math.min(0.08, Math.max(0.02, cube.maxAbs * 0.2)) });
+                    const tag = formatMoTag(moIdx, dataset.orbitalBasis.homoIndex);
+                    showToast(`${t(lang, 'moReadyToast')}: ${tag}`);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                onEvaluateEsp={(gridSize) => {
+                  if (settings.showIso && dataset.cube?.title.startsWith('ESP (')) {
+                    handleChangeSettings({ showIso: false });
+                    return;
+                  }
+                  try {
+                    const cube = evaluateEspGrid(atoms, gridSize);
+                    setDataset((prev) => ({ ...prev, cube }));
+                    const nextIso = cube.maxAbs > 0 ? Math.max(0.005, Number((cube.maxAbs * 0.25).toFixed(4))) : 0.02;
+                    handleChangeSettings({ showIso: true, isoValue: nextIso });
+                    showToast(t(lang, 'espReadyToast'));
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : String(err));
+                  }
+                }}
                 onCollapse={() => setRightOpen(false)}
               />
             ) : (

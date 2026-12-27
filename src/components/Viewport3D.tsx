@@ -53,6 +53,7 @@ interface Viewport3DProps {
   onDropFile: (file: File) => void;
   onLoadDemo?: (demoId: DemoEntry['id']) => void;
   onStartBuilding?: () => void;
+  showEmptyOverlay?: boolean;
 }
 
 export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
@@ -83,6 +84,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onDropFile,
     onLoadDemo,
     onStartBuilding,
+    showEmptyOverlay = false,
   },
   ref
 ) {
@@ -279,7 +281,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </button>
       </div>
 
-      {atoms.length === 0 && !dragOver && (
+      {showEmptyOverlay && atoms.length === 0 && !dragOver && (
         <div className="empty-stage-overlay">
           <div className="empty-card">
             <div className="empty-card-head">
@@ -308,7 +310,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
               <input
                 ref={emptyFileInputRef}
                 type="file"
-                accept=".log,.out,.xyz,.cube,.cub,.mol,.sdf,.pdb,.cif,.txt"
+                accept=".log,.out,.xyz,.cube,.cub,.mol,.sdf,.pdb,.cif,.molden,.fchk,.fch,.txt"
                 style={{ display: 'none' }}
                 onChange={(e) => {
                   const f = e.target.files?.[0];

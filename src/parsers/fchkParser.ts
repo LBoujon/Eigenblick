@@ -1,0 +1,169 @@
+import { computeFormula, getElement } from '../chemistry/elements';
+import { countBasisFunctions, evaluateMoGrid } from '../chemistry/moEvaluator';
+import { BOHR_TO_ANGSTROM, HARTREE_TO_EV } from '../chemistry/units';
+import type { Atom, ChemDataset, GtoPrimitive, GtoShell, GtoShellType, MolecularOrbital, OrbitalBasis } from '../types';
+
+function readScalarInt(lines: string[], key: string): number | undefined {
+  const line = lines.find((l) => l.startsWith(key));
+  if (!line) return undefined;
+  const m = line.match(/\bI\s+(-?\d+)/);
+  return m ? parseInt(m[1], 10) : undefined;
+}
+
+function readScalarFloat(lines: string[], key: string): number | undefined {
+  const line = lines.find((l) => l.startsWith(key));
+  if (!line) return undefined;
+  const m = line.match(/\bR\s+([+-]?\d+(?:\.\d+)?(?:[eEdD][+-]?\d+)?)/);
+  return m ? Number(m[1].replace(/[dD]/g, 'E')) : undefined;
+}
+
+function readArray(lines: string[], key: string): number[] {
+  const idx = lines.findIndex((l) => l.startsWith(key));
+  if (idx < 0) return [];
+  const hdr = lines[idx];
+  const m = hdr.match(/\b[IR]\s+N=\s*(\d+)/);
+  if (!m) return [];
+  const count = parseInt(m[1], 10);
+  const out: number[] = [];
+  for (let i = idx + 1; i < lines.length && out.length < count; i += 1) {
+    const toks = lines[i].trim().split(/\s+/);
+    for (const tok of toks) {
+      if (!tok || out.length >= count) continue;
+      const v = Number(tok.replace(/[dD]/g, 'E'));
+      if (Number.isFinite(v)) out.push(v);
+    }
+  }
+  return out;
+}
+
+function fchkShellType(code: number): { type: GtoShellType; isSpherical: boolean } | null {
+  switch (code) {
+    case 0: return { type: 'S', isSpherical: false };
+    case 1: return { type: 'P', isSpherical: false };
+    case -1: return { type: 'SP', isSpherical: false };
+    case 2: return { type: 'D', isSpherical: false };
+    case -2: return { type: 'D', isSpherical: true };
+    default: return null;
+  }
+}
+
+export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDataset {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const title = lines[0]?.trim() || fileName;
+
+  const nAtoms = readScalarInt(lines, 'Number of atoms') ?? 0;
+  const charge = readScalarInt(lines, 'Charge');
+  const multiplicity = readScalarInt(lines, 'Multiplicity');
+  const nAlpha = readScalarInt(lines, 'Number of alpha electrons') ?? 0;
+  const totalEnergy = readScalarFloat(lines, 'Total Energy');
+
+  const atomicNums = readArray(lines, 'Atomic numbers');
+  const cartCoords = readArray(lines, 'Current cartesian coordinates');
+  const mulliken = readArray(lines, 'Mulliken Charges');
+
+  if (nAtoms <= 0 || atomicNums.length < nAtoms || cartCoords.length < nAtoms * 3) {
+    throw new Error('Missing atomic coordinates in .fchk file.');
+  }
+
+  const atoms: Atom[] = [];
+  for (let i = 0; i < nAtoms; i += 1) {
+    atoms.push({
+      element: getElement(Math.trunc(atomicNums[i])).symbol,
+      x: cartCoords[i * 3] * BOHR_TO_ANGSTROM,
+      y: cartCoords[i * 3 + 1] * BOHR_TO_ANGSTROM,
+      z: cartCoords[i * 3 + 2] * BOHR_TO_ANGSTROM,
+      charge: mulliken.length > i ? mulliken[i] : undefined,
+    });
+  }
+
+  const shellTypes = readArray(lines, 'Shell types');
+  const primsPerShell = readArray(lines, 'Number of primitives per shell');
+  const shellToAtom = readArray(lines, 'Shell to atom map');
+  const exponents = readArray(lines, 'Primitive exponents');
+  const coeffs = readArray(lines, 'Contraction coefficients');
+  const coeffsP = readArray(lines, 'P(S=P) Contraction coefficients');
+
+  const shells: GtoShell[] = [];
+  let primCursor = 0;
+  let sphericalD = false;
+
+  for (let s = 0; s < shellTypes.length; s += 1) {
+    const nPrim = Math.trunc(primsPerShell[s] ?? 0);
+    const info = fchkShellType(Math.trunc(shellTypes[s]));
+    const atomIndex = Math.trunc(shellToAtom[s] ?? 1) - 1;
+    const primitives: GtoPrimitive[] = [];
+    for (let p = 0; p < nPrim; p += 1) {
+      const idx = primCursor + p;
+      primitives.push({
+        alpha: exponents[idx] ?? 0,
+        coeff: coeffs[idx] ?? 0,
+        coeffP: coeffsP.length > idx ? coeffsP[idx] : undefined,
+      });
+    }
+    primCursor += nPrim;
+    if (info && primitives.length > 0) {
+      if (info.type === 'D' && info.isSpherical) sphericalD = true;
+      shells.push({ atomIndex, type: info.type, primitives, isSpherical: info.isSpherical });
+    }
+  }
+
+  const alphaE = readArray(lines, 'Alpha Orbital Energies');
+  const alphaMoRaw = readArray(lines, 'Alpha MO coefficients');
+  const nBasis = alphaE.length;
+  const mos: MolecularOrbital[] = [];
+
+  if (nBasis > 0 && alphaMoRaw.length >= nBasis * nBasis) {
+    const isClosedShell = multiplicity === 1 || multiplicity === undefined;
+    for (let m = 0; m < nBasis; m += 1) {
+      const occ = m < nAlpha ? (isClosedShell ? 2 : 1) : 0;
+      mos.push({
+        index: m + 1,
+        energyHa: alphaE[m],
+        occ,
+        spin: 'Alpha',
+        coeffs: alphaMoRaw.slice(m * nBasis, (m + 1) * nBasis),
+      });
+    }
+  }
+
+  const homoIndex = nAlpha > 0 && nAlpha <= mos.length ? nAlpha - 1 : undefined;
+  const orbitalBasis: OrbitalBasis | undefined =
+    shells.length > 0 && mos.length > 0
+      ? { shells, mos, homoIndex, sphericalD }
+      : undefined;
+
+  let cube = undefined;
+  if (orbitalBasis && countBasisFunctions(orbitalBasis) === nBasis) {
+    try {
+      cube = evaluateMoGrid(orbitalBasis, atoms, homoIndex ?? 0, 26);
+    } catch {
+      cube = undefined;
+    }
+  }
+
+  const homoEv = homoIndex !== undefined ? mos[homoIndex].energyHa * HARTREE_TO_EV : undefined;
+  const lumoIdx = homoIndex !== undefined && homoIndex + 1 < mos.length ? homoIndex + 1 : undefined;
+  const lumoEv = lumoIdx !== undefined ? mos[lumoIdx].energyHa * HARTREE_TO_EV : undefined;
+  const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
+
+  return {
+    id: `fchk-${Date.now()}`,
+    name: fileName,
+    source: 'fchk',
+    frames: [{ label: title, atoms, energy: totalEnergy }],
+    modes: [],
+    excitedStates: [],
+    cube,
+    orbitalBasis,
+    summary: {
+      formula: computeFormula(atoms),
+      charge,
+      multiplicity,
+      scfEnergy: totalEnergy,
+      method: `Gaussian FCHK (${mos.length} MO${mos.length === 1 ? '' : 's'})`,
+      homoEv,
+      lumoEv,
+      homoLumoGapEv,
+    },
+  };
+}

@@ -3,6 +3,8 @@ import type { EnergyUnit } from '../types';
 export const HARTREE_TO_KCAL = 627.5094740631;
 export const HARTREE_TO_KJ = 2625.4996394799;
 export const HARTREE_TO_EV = 27.211386245988;
+export const BOHR_TO_ANGSTROM = 0.529177210903;
+export const ANGSTROM_TO_BOHR = 1 / BOHR_TO_ANGSTROM;
 
 export function convertEnergy(hartreeDelta: number, unit: EnergyUnit): number {
   switch (unit) {
