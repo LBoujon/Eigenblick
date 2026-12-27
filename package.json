@@ -30,6 +30,12 @@
       "build/icon.svg",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "examples",
+        "to": "examples"
+      }
+    ],
     "linux": {
       "icon": "build/icon.png",
       "category": "Science",

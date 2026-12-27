@@ -1,0 +1,30 @@
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+|  1> ! B3LYP def2-TZVP Opt Freq
+Total Charge           Charge          ....    0
+Multiplicity           Mult            ....    1
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  O      0.000000    0.000000    0.117300
+  H      0.000000    0.757200   -0.469200
+  H      0.000000   -0.757200   -0.469200
+FINAL SINGLE POINT ENERGY     -76.434210000
+ORBITAL ENERGIES
+----------------
+  NO   OCC          E(Eh)            E(eV)
+   0   2.0000     -19.180000      -521.9144
+   4   2.0000      -0.320000        -8.7076
+   5   0.0000       0.060000         1.6327
+          .--------------------.
+          |Geometry convergence|
+          '--------------------'
+Item                value                   Tolerance       Converged
+---------------------------------------------------------------------
+Energy change      -0.0000012000            0.0000050000      YES
+RMS gradient        0.0000110000            0.0001000000      YES
+MAX gradient        0.0000390000            0.0003000000      YES
+RMS step            0.0001100000            0.0020000000      YES
+MAX step            0.0003100000            0.0040000000      YES
+                       ****ORCA TERMINATED NORMALLY****

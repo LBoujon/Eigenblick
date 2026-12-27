@@ -1,0 +1,33 @@
+ #p B3LYP/6-31G(d) opt freq
+ ----------------------------------------------------------------------
+ Water optimization & frequency (example)
+ ----------------------------------------------------------------------
+ Charge =  0 Multiplicity = 1
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000    0.000000    0.119000
+      2          1           0        0.000000    0.761000   -0.476000
+      3          1           0        0.000000   -0.761000   -0.476000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RB3LYP) =  -76.408950     A.U. after   8 cycles
+         Item               Value     Threshold  Converged?
+ Maximum Force            0.000018     0.000450     YES
+ RMS     Force            0.000006     0.000300     YES
+ Maximum Displacement     0.000240     0.001800     YES
+ RMS     Displacement     0.000095     0.001200     YES
+ Zero-point correction=                           0.021450 (Hartree/Particle)
+ Sum of electronic and thermal Free Energies=     -76.405120
+ Alpha  occ. eigenvalues --   -0.31200
+ Alpha virt. eigenvalues --    0.04100
+ Mulliken charges:
+               1
+     1  O   -0.684120
+     2  H    0.342060
+     3  H    0.342060
+ Sum of Mulliken charges =   0.00000
+ Dipole moment (field-independent basis, Debye):
+    X=              0.0000    Y=              0.0000    Z=             -1.8500  Tot=              1.8500
+ Normal termination of Gaussian 16 at Sun Dec 27 18:00:00 2026.

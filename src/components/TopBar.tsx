@@ -153,7 +153,26 @@ export function TopBar({
           <span>{t(lang, 'newDoc')}</span>
         </button>
 
-        <button type="button" className="tb-btn" onClick={() => fileRef.current?.click()} title={t(lang, 'dropHint')}>
+        <button
+          type="button"
+          className="tb-btn"
+          onClick={() => {
+            const bridge = (window as {
+              eigenblickDesktop?: {
+                openFileDialog?: () => Promise<{ name: string; content: string } | null>;
+              };
+            }).eigenblickDesktop;
+            if (bridge?.openFileDialog) {
+              void bridge.openFileDialog().then((res) => {
+                if (!res) return;
+                onOpenFile(new File([res.content], res.name, { type: 'text/plain' }));
+              });
+              return;
+            }
+            fileRef.current?.click();
+          }}
+          title={t(lang, 'dropHint')}
+        >
           <FolderOpen size={15} />
           <span>{t(lang, 'openFile')}</span>
         </button>

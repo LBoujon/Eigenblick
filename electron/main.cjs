@@ -66,6 +66,44 @@ function saveWindowState(win) {
 let closeGuardEnabled = false;
 let forceClosing = false;
 
+function getExamplesDir() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'examples') : null,
+    path.join(__dirname, '..', 'examples'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+ipcMain.handle('eigenblick:open-file-dialog', async (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return null;
+  const defaultPath = getExamplesDir();
+  const res = await dialog.showOpenDialog(win, {
+    title: 'Eigenblick',
+    defaultPath,
+    properties: ['openFile'],
+    filters: [
+      {
+        name: 'Quantum Chemistry Files',
+        extensions: ['log', 'out', 'xyz', 'cube', 'cub', 'g16', 'g09', 'mol', 'sdf', 'pdb', 'ent', 'cif'],
+      },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  if (res.canceled || res.filePaths.length === 0) return null;
+  const filePath = res.filePaths[0];
+  try {
+    const content = fs.readFileSync(filePath, 'utf8');
+    return { name: path.basename(filePath), content };
+  } catch (err) {
+    dialog.showErrorBox('Error', String(err));
+    return null;
+  }
+});
+
 ipcMain.on('eigenblick:set-close-guard', (_e, payload) => {
   closeGuardEnabled = typeof payload === 'boolean' ? payload : Boolean(payload && payload.dirty);
 });
