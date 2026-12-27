@@ -1,4 +1,4 @@
-import { getElement, inferBonds, vecSub } from './elements';
+import { computeCentroid, getElement, inferBonds, vecLen, vecSub } from './elements';
 import type { Atom, Bond, BondToolKind, Vec3 } from '../types';
 
 export interface OptimizeResult {
@@ -35,13 +35,17 @@ export function optimizeGeometryUff(
   }
 
   const atoms: Atom[] = inputAtoms.map((a) => ({ ...a }));
+  const hasFrozen = Boolean(frozenIndices && frozenIndices.size > 0);
+  const initCentroid = hasFrozen ? null : computeCentroid(atoms);
   const bonds = (inputBonds ?? inferBonds(atoms)).filter((b) => !b.partial);
 
   // Build adjacency for 1-2 and 1-3 checks
   const isBonded = new Set<string>();
   const adj: number[][] = Array.from({ length: n }, () => []);
   for (const b of bonds) {
+    if (b.a < 0 || b.b < 0 || b.a >= n || b.b >= n || b.a === b.b) continue;
     const k = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
+    if (isBonded.has(k)) continue;
     isBonded.add(k);
     adj[b.a].push(b.b);
     adj[b.b].push(b.a);
@@ -72,10 +76,19 @@ export function optimizeGeometryUff(
     for (const b of bonds) {
       const a = atoms[b.a];
       const c = atoms[b.b];
-      const dx = c.x - a.x;
-      const dy = c.y - a.y;
-      const dz = c.z - a.z;
-      const r = Math.max(0.05, Math.sqrt(dx * dx + dy * dy + dz * dz));
+      if (!a || !c) continue;
+      let dx = c.x - a.x;
+      let dy = c.y - a.y;
+      let dz = c.z - a.z;
+      let rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (rawR < 1e-4) {
+        // Deterministic symmetry-breaking nudge if two bonded atoms coincide
+        dx = 0.05;
+        dy = 0.02 * ((b.b - b.a) % 3);
+        dz = 0.01;
+        rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      const r = Math.max(0.05, rawR);
       const r0 = targetBondLength(a.element, c.element, b.order ?? 1);
       const diff = r - r0;
       e += 0.5 * kBond * diff * diff;
@@ -99,10 +112,17 @@ export function optimizeGeometryUff(
         const key = `${i}:${j}`;
         if (isBonded.has(key)) continue;
         const aj = atoms[j];
-        const dx = aj.x - ai.x;
-        const dy = aj.y - ai.y;
-        const dz = aj.z - ai.z;
-        const r = Math.max(0.12, Math.sqrt(dx * dx + dy * dy + dz * dz));
+        let dx = aj.x - ai.x;
+        let dy = aj.y - ai.y;
+        let dz = aj.z - ai.z;
+        let rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (rawR < 1e-4) {
+          dx = 0.04 * ((j - i) % 2 === 0 ? 1 : -1);
+          dy = 0.03;
+          dz = 0.02;
+          rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        const r = Math.max(0.12, rawR);
 
         if (is13.has(key)) {
           // Soft VSEPR-like 1-3 separation (~1.62 * avg covalent sum keeps tetrahedral/trigonal angles realistic)
@@ -142,6 +162,11 @@ export function optimizeGeometryUff(
   };
 
   const forces: Vec3[] = Array.from({ length: n }, () => [0, 0, 0]);
+  const nextForces: Vec3[] = Array.from({ length: n }, () => [0, 0, 0]);
+  const prevX = new Float64Array(n);
+  const prevY = new Float64Array(n);
+  const prevZ = new Float64Array(n);
+
   const energyInitial = computeEnergyAndForces(forces);
   let energyFinal = energyInitial;
   let stepSize = 0.004;
@@ -151,6 +176,9 @@ export function optimizeGeometryUff(
     iterations += 1;
     let maxDisp = 0;
     for (let i = 0; i < n; i += 1) {
+      prevX[i] = atoms[i].x;
+      prevY[i] = atoms[i].y;
+      prevZ[i] = atoms[i].z;
       if (frozenIndices?.has(i)) continue;
       const f = forces[i];
       let dx = f[0] * stepSize;
@@ -164,20 +192,49 @@ export function optimizeGeometryUff(
         dy *= scale;
         dz *= scale;
       }
-      if (d > maxDisp) maxDisp = d;
-      atoms[i].x += dx;
-      atoms[i].y += dy;
-      atoms[i].z += dz;
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
+        if (d > maxDisp) maxDisp = d;
+        atoms[i].x += dx;
+        atoms[i].y += dy;
+        atoms[i].z += dz;
+      }
     }
 
-    const nextE = computeEnergyAndForces(forces);
-    if (nextE < energyFinal) {
+    const nextE = computeEnergyAndForces(nextForces);
+    if (Number.isFinite(nextE) && nextE <= energyFinal) {
       energyFinal = nextE;
-      stepSize = Math.min(0.012, stepSize * 1.05);
+      for (let i = 0; i < n; i += 1) {
+        forces[i][0] = nextForces[i][0];
+        forces[i][1] = nextForces[i][1];
+        forces[i][2] = nextForces[i][2];
+      }
+      stepSize = Math.min(0.012, stepSize * 1.06);
+      if (maxDisp < 0.0015 && s > 10) break;
     } else {
-      stepSize *= 0.65;
+      // Backtrack rejected step so energy decreases monotonically
+      for (let i = 0; i < n; i += 1) {
+        atoms[i].x = prevX[i];
+        atoms[i].y = prevY[i];
+        atoms[i].z = prevZ[i];
+      }
+      stepSize *= 0.5;
+      if (stepSize < 1e-6) break;
     }
-    if (maxDisp < 0.002 && s > 10) break;
+  }
+
+  // Keep overall molecular centroid pinned when no atoms are frozen
+  if (initCentroid) {
+    const finalCentroid = computeCentroid(atoms);
+    const shiftX = initCentroid[0] - finalCentroid[0];
+    const shiftY = initCentroid[1] - finalCentroid[1];
+    const shiftZ = initCentroid[2] - finalCentroid[2];
+    if (Number.isFinite(shiftX) && Number.isFinite(shiftY) && Number.isFinite(shiftZ)) {
+      for (let i = 0; i < n; i += 1) {
+        atoms[i].x += shiftX;
+        atoms[i].y += shiftY;
+        atoms[i].z += shiftZ;
+      }
+    }
   }
 
   return { atoms, energyInitial, energyFinal, iterations };
@@ -548,7 +605,10 @@ export function attachAtomWithValence(
     if (hBonds.length === 1) {
       const parentIdx = hBonds[0].a === targetIdx ? hBonds[0].b : hBonds[0].a;
       const parent = atoms[parentIdx];
-      const dir = normalizeVec(vecSub([target.x, target.y, target.z], [parent.x, parent.y, parent.z]));
+      const dir =
+        preferredDir && vecLen(preferredDir) > 1e-4
+          ? normalizeVec(preferredDir)
+          : normalizeVec(vecSub([target.x, target.y, target.z], [parent.x, parent.y, parent.z]));
       const bondLen = getElement(parent.element).covalentRadius + getElement(element).covalentRadius;
       atoms[targetIdx] = {
         element,

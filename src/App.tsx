@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Plus, X } from 'lucide-react';
+import { Box, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText } from 'lucide-react';
 import {
   computeFormula,
   measureAngle,
@@ -30,10 +30,11 @@ import { CompChemModal } from './components/CompChemModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
 import { LogAnalysisView } from './components/LogAnalysisView';
 import { RightInfoSidebar } from './components/RightInfoSidebar';
+import { SessionTabBar } from './components/SessionTabBar';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
-import { DEMOS } from './demos';
+import { DEMOS, type DemoEntry } from './demos';
 import { t } from './i18n';
 import { parseQuantumFile } from './parsers';
 import {
@@ -571,18 +572,79 @@ export default function App() {
     return () => window.clearTimeout(handle);
   }, [projects, dataset, frameIndex, customBonds, selectedAtoms, frozenAtoms, measurements, activeModeIndex, dirty]);
 
+  /** Loads a doc into the active blank tab if empty & clean, otherwise opens a new tab. */
+  const openDocInWorkspace = useCallback(
+    (doc: ProjectDoc) => {
+      const isBlankActive =
+        atoms.length === 0 && !dirty && dataset.frames.length <= 1 && !dataset.cube;
+      if (isBlankActive) {
+        const replacedId = activeProjectId;
+        projectStore.current.delete(replacedId);
+        projectStore.current.set(doc.id, doc);
+        setProjects((prev) =>
+          prev.map((p) => (p.id === replacedId ? { id: doc.id, name: doc.name, dirty: false } : p))
+        );
+        activateDoc(doc);
+        return;
+      }
+      addProjectTab(doc);
+    },
+    [atoms.length, dirty, dataset.frames.length, dataset.cube, activeProjectId, activateDoc, addProjectTab]
+  );
+
   const handleOpenFile = useCallback(
     async (file: File) => {
       try {
         const text = await file.text();
         const parsed = parseQuantumFile(file.name, text);
         parsed.rawText = text;
-        addProjectTab(docFromDataset(parsed, parsed.frames.length - 1));
+        openDocInWorkspace(docFromDataset(parsed, parsed.frames.length - 1));
       } catch (err) {
         showToast(`${t(lang, 'parseError')}: ${err instanceof Error ? err.message : String(err)}`, true);
       }
     },
-    [addProjectTab, showToast]
+    [openDocInWorkspace, showToast, lang]
+  );
+
+  const handleLoadDemo = useCallback(
+    (demoId: DemoEntry['id']) => {
+      const entry = DEMOS.find((d) => d.id === demoId);
+      if (!entry) return;
+      const ds = entry.load();
+      openDocInWorkspace(docFromDataset(ds, entry.initialFrameIndex ?? 0));
+      setToolMode('orbit');
+      setActiveView('viewer');
+    },
+    [openDocInWorkspace]
+  );
+
+  const handleStartBuilding = useCallback(() => {
+    setToolMode('add');
+    setActiveElement('C');
+    setActiveFragment(null);
+    setBondStartAtom(null);
+    if (atoms.length === 0) {
+      const res = placeAtomWithValence([], null, 'C', [0, 0, 0], autoAdjustH);
+      updateCurrentAtoms(res.atoms, res.customBonds);
+      window.setTimeout(() => viewportRef.current?.fitView(), 30);
+    }
+  }, [atoms.length, autoAdjustH, updateCurrentAtoms]);
+
+  const handleRenameProjectTab = useCallback(
+    (id: string, nextTitle: string) => {
+      const clean = nextTitle.trim();
+      if (!clean) return;
+      const stored = projectStore.current.get(id);
+      if (stored) {
+        stored.name = clean;
+        stored.dataset = { ...stored.dataset, name: clean };
+      }
+      setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, name: clean } : p)));
+      if (id === activeProjectId) {
+        setDataset((prev) => ({ ...prev, name: clean }));
+      }
+    },
+    [activeProjectId]
   );
 
   // Output / Document preset applies the complete look (canvas bg + atom style + radii + lighting + labels)
@@ -784,6 +846,7 @@ export default function App() {
   }, [atoms, customBonds, updateCurrentAtoms]);
 
   const handleOptimizeUff = useCallback(() => {
+    if (atoms.length < 2) return;
     const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
     void runUffInWorker(atoms, customBonds ?? undefined, 100, frozenList).then((res) => {
       updateCurrentAtoms(res.atoms);
@@ -1131,6 +1194,8 @@ export default function App() {
                 onAddAtomEmpty={handleAddAtomEmpty}
                 onBoxSelectEnd={handleBoxSelectEnd}
                 onDropFile={handleOpenFile}
+                onLoadDemo={handleLoadDemo}
+                onStartBuilding={handleStartBuilding}
               />
 
               <BottomDrawer
@@ -1149,54 +1214,22 @@ export default function App() {
                 onSelectMode={(idx) => { setActiveModeIndex(idx); setModePlaying(idx !== null); }}
               />
 
-              {/* Excel-style project tabs bar: centered in main stage, expands when sidebars collapse */}
               {projectTabsOpen ? (
-                <div className="project-tabs">
-                  <div className="project-tabs-scroll">
-                    {projects.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`project-tab ${p.id === activeProjectId ? 'active' : ''}`}
-                        onClick={() => {
-                          const doc = projectStore.current.get(p.id);
-                          if (doc) activateDoc(doc);
-                        }}
-                        title={p.name}
-                      >
-                        <span className="project-tab-name">{p.name}</span>
-                        {p.dirty && <span className="project-tab-dot" />}
-                        {projects.length > 1 && (
-                          <span
-                            className="project-tab-close"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCloseProjectTab(p.id);
-                            }}
-                          >
-                            <X size={12} />
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="project-tab-add"
-                    onClick={handleNewMolecule}
-                    title={t(lang, 'newProjectTab')}
-                  >
-                    <Plus size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-xs project-tabs-collapse"
-                    onClick={() => setProjectTabsOpen(false)}
-                    title={t(lang, 'collapsePanel')}
-                  >
-                    <ChevronDown size={15} />
-                  </button>
-                </div>
+                <SessionTabBar
+                  lang={lang}
+                  tabs={projects.map((p) => ({ id: p.id, title: p.name, dirty: p.dirty }))}
+                  activeId={activeProjectId}
+                  atomCount={atoms.length}
+                  dirty={dirty}
+                  onSelect={(id) => {
+                    const doc = projectStore.current.get(id);
+                    if (doc) activateDoc(doc);
+                  }}
+                  onAdd={handleNewMolecule}
+                  onClose={handleCloseProjectTab}
+                  onRename={handleRenameProjectTab}
+                  onCollapse={() => setProjectTabsOpen(false)}
+                />
               ) : (
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react';
 import { t } from '../i18n';
 import type { Lang } from '../types';
 
@@ -19,6 +19,7 @@ interface SessionTabBarProps {
   onAdd: () => void;
   onClose: (id: string) => void;
   onRename: (id: string, nextTitle: string) => void;
+  onCollapse?: () => void;
 }
 
 export function SessionTabBar({
@@ -31,6 +32,7 @@ export function SessionTabBar({
   onAdd,
   onClose,
   onRename,
+  onCollapse,
 }: SessionTabBarProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollState, setScrollState] = useState({ left: false, right: false });
@@ -191,9 +193,20 @@ export function SessionTabBar({
         <span className={`status-dot${dirty ? ' dirty' : ''}`} />
         <span>{dirty ? t(lang, 'sessionUnsaved') : t(lang, 'sessionSaved')}</span>
         <span className="status-sep">·</span>
-        <span>
+        <span className="mono-sm">
           {atomCount} {t(lang, 'sessionAtoms')}
         </span>
+        {onCollapse && (
+          <button
+            type="button"
+            className="icon-xs"
+            onClick={onCollapse}
+            title={t(lang, 'collapsePanel')}
+            aria-label={t(lang, 'collapsePanel')}
+          >
+            <ChevronDown size={14} />
+          </button>
+        )}
       </div>
     </footer>
   );

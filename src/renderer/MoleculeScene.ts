@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { computeCentroid, getElement, inferBonds } from '../chemistry/elements';
 import { encodeAnimatedGif } from '../export/gifEncoder';
 import type {
@@ -32,6 +33,20 @@ function makeToonGradient(): THREE.DataTexture {
   return tex;
 }
 
+function detectSoftwareGl(): boolean {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return false;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return false;
+    const rendererStr = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
+  } catch {
+    return false;
+  }
+}
+
 export interface SelectionBoxRect {
   x: number;
   y: number;
@@ -40,7 +55,7 @@ export interface SelectionBoxRect {
 }
 
 export interface SceneCallbacks {
-  onAtomClick: (atomIndex: number, shiftKey: boolean) => void;
+  onAtomClick: (atomIndex: number, shiftKey: boolean, direction?: Vec3) => void;
   onAtomsMoveEnd: (updates: { idx: number; pos: Vec3 }[]) => void;
   onAddAtomEmpty: (pos: Vec3, direction?: Vec3) => void;
   onBoxSelectRect: (rect: SelectionBoxRect | null) => void;
@@ -70,12 +85,17 @@ export class MoleculeScene {
   private isoGroup = new THREE.Group();
   private modeVecGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
+  private previewGroup = new THREE.Group();
+  private hoverGroup = new THREE.Group();
 
   private atomMeshes: THREE.Mesh[] = [];
   private atomOutlineMeshes: THREE.Mesh[] = [];
   private bondEntries: { a: number; b: number; meshes: THREE.Mesh[]; outlines: THREE.Mesh[]; order: number; split: boolean }[] = [];
   private partialBondEntries: { a: number; b: number; segments: THREE.Mesh[]; outlines: THREE.Mesh[] }[] = [];
   private toonGradient: THREE.DataTexture;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private isSoftwareGl = false;
+  private lastSoftwareRender = 0;
 
   private baseAtoms: Atom[] = [];
   private displacedAtoms: Atom[] = [];
@@ -83,6 +103,7 @@ export class MoleculeScene {
   private customBonds: Bond[] | null = null;
   private selectedAtoms: number[] = [];
   private frozenAtoms: number[] = [];
+  private hoveredAtomIdx: number | null = null;
   private measurements: Measurement[] = [];
   private dipoleVector?: Vec3;
   private activeMode: VibrationalMode | null = null;
@@ -93,6 +114,8 @@ export class MoleculeScene {
   private draggingAtomIdx: number | null = null;
   private draggingIndices: number[] = [];
   private dragStartPositions = new Map<number, Vec3>();
+  private addingFromAtomIdx: number | null = null;
+  private addingAtomOrigin = new THREE.Vector3();
   private addingAtomStart: THREE.Vector3 | null = null;
   private dragOriginHit = new THREE.Vector3();
   private dragPlane = new THREE.Plane();
@@ -128,21 +151,34 @@ export class MoleculeScene {
 
     this.scene = new THREE.Scene();
     this.toonGradient = makeToonGradient();
+    this.isSoftwareGl = detectSoftwareGl();
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: !this.isSoftwareGl,
       alpha: true,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     container.appendChild(this.renderer.domElement);
+
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.55;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch {
+      // Fallback gracefully if PMREM is unavailable
+    }
 
     this.perspCamera = new THREE.PerspectiveCamera(40, width / height, 0.05, 200);
     this.perspCamera.position.set(0, 1.5, 9.5);
@@ -161,7 +197,7 @@ export class MoleculeScene {
     this.activeCamera = this.perspCamera;
 
     this.controls = new OrbitControls(this.activeCamera, this.renderer.domElement);
-    this.controls.enableDamping = true;
+    this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
     this.controls.rotateSpeed = 0.85;
     this.controls.zoomSpeed = 0.9;
@@ -182,7 +218,9 @@ export class MoleculeScene {
       this.isoGroup,
       this.modeVecGroup,
       this.overlayGroup,
-      this.selectionGroup
+      this.selectionGroup,
+      this.hoverGroup,
+      this.previewGroup
     );
 
     this.applyBackground();
@@ -191,6 +229,10 @@ export class MoleculeScene {
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored, false);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -226,8 +268,124 @@ export class MoleculeScene {
     this.orthoCamera.updateProjectionMatrix();
   }
 
+  private handleContextLost = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private handleContextRestored = () => {
+    if (this.disposed) return;
+    this.applyBackground();
+    this.rebuildHelpers();
+    this.rebuildMolecule();
+    this.rebuildSelection();
+    this.rebuildModeVectors();
+    this.rebuildOverlays();
+    this.rebuildIsosurface(true);
+  };
+
+  private clearHover() {
+    if (this.hoveredAtomIdx !== null) {
+      this.hoveredAtomIdx = null;
+      this.clearGroup(this.hoverGroup);
+    }
+  }
+
+  private setHoverAtom(idx: number | null) {
+    if (idx === this.hoveredAtomIdx) return;
+    this.hoveredAtomIdx = idx;
+    this.clearGroup(this.hoverGroup);
+    if (idx === null || !this.displacedAtoms[idx]) return;
+
+    const a = this.displacedAtoms[idx];
+    const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
+    const info = getElement(a.element);
+    const radius =
+      (preset.useVdw
+        ? info.vdwRadius * this.settings.atomScale
+        : preset.uniformLicorice
+          ? this.settings.bondScale
+          : Math.max(0.18, info.covalentRadius * 0.86 + 0.18) * this.settings.atomScale) + 0.06;
+
+    const colorHex = this.toolMode === 'delete' ? '#e11d48' : this.getAccentColor();
+    const geo = new THREE.SphereGeometry(radius, 16, 12);
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(colorHex),
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(a.x, a.y, a.z);
+    this.hoverGroup.add(mesh);
+  }
+
+  private updateAddPreview(origin: THREE.Vector3, target: THREE.Vector3) {
+    this.clearGroup(this.previewGroup);
+    const dir = new THREE.Vector3().subVectors(target, origin);
+    const rawLen = dir.length();
+    if (rawLen < 0.12) return;
+
+    const len = Math.min(2.1, Math.max(0.95, rawLen));
+    const dirNorm = dir.clone().normalize();
+    const tip = origin.clone().addScaledVector(dirNorm, len);
+    const mid = origin.clone().addScaledVector(dirNorm, len * 0.5);
+    const accent = new THREE.Color(this.getAccentColor());
+
+    const cylGeo = new THREE.CylinderGeometry(0.065, 0.065, len, 12, 1);
+    const cylMat = new THREE.MeshBasicMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const cyl = new THREE.Mesh(cylGeo, cylMat);
+    cyl.position.copy(mid);
+    cyl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirNorm);
+    this.previewGroup.add(cyl);
+
+    const sphereGeo = new THREE.SphereGeometry(0.28, 18, 14);
+    const sphereMat = new THREE.MeshBasicMaterial({
+      color: accent,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+    sphere.position.copy(tip);
+    this.previewGroup.add(sphere);
+  }
+
+  private handlePointerLeave = () => {
+    this.clearHover();
+  };
+
+  private handlePointerCancel = (e: PointerEvent) => {
+    if (this.boxSelecting) {
+      this.boxSelecting = false;
+      this.callbacks.onBoxSelectRect(null);
+    }
+    if (this.draggingAtomIdx !== null) {
+      this.draggingAtomIdx = null;
+      this.draggingIndices = [];
+      this.dragStartPositions.clear();
+      this.controls.enabled = true;
+    }
+    if (this.addingFromAtomIdx !== null || this.addingAtomStart !== null) {
+      this.addingFromAtomIdx = null;
+      this.addingAtomStart = null;
+      this.clearGroup(this.previewGroup);
+      this.controls.enabled = true;
+    }
+    try {
+      this.renderer.domElement.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
   private handlePointerDown = (e: PointerEvent) => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+
     if (e.button === 0 && this.toolMode === 'select') {
       const rect = this.renderer.domElement.getBoundingClientRect();
       this.boxSelecting = true;
@@ -235,28 +393,80 @@ export class MoleculeScene {
       this.renderer.domElement.setPointerCapture(e.pointerId);
       return;
     }
+
     if (e.button === 0 && this.toolMode === 'move') {
-      // ... existing move logic ...
-    }
-    
-    // START: ADD ATOM LOGIC
-    if (e.button === 0 && this.toolMode === 'add') {
       this.setPointerNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-      const c = computeCentroid(this.baseAtoms);
+      const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
+      if (hits.length > 0) {
+        const idx = hits[0].object.userData.atomIndex;
+        if (typeof idx === 'number' && this.baseAtoms[idx]) {
+          e.stopPropagation();
+          this.clearHover();
+          this.draggingAtomIdx = idx;
+          this.draggingIndices = this.selectedAtoms.includes(idx)
+            ? this.selectedAtoms.filter((i) => Boolean(this.baseAtoms[i]))
+            : [idx];
+          this.dragStartPositions.clear();
+          for (const mi of this.draggingIndices) {
+            const a = this.baseAtoms[mi];
+            this.dragStartPositions.set(mi, [a.x, a.y, a.z]);
+          }
+          const hitAtom = this.baseAtoms[idx];
+          const anchor = new THREE.Vector3(hitAtom.x, hitAtom.y, hitAtom.z);
+          const camDir = new THREE.Vector3();
+          this.activeCamera.getWorldDirection(camDir);
+          this.dragPlane.setFromNormalAndCoplanarPoint(camDir, anchor);
+          if (!this.raycaster.ray.intersectPlane(this.dragPlane, this.dragOriginHit)) {
+            this.dragOriginHit.copy(anchor);
+          }
+          this.controls.enabled = false;
+          this.renderer.domElement.setPointerCapture(e.pointerId);
+        }
+      }
+      return;
+    }
+
+    if (e.button === 0 && this.toolMode === 'add') {
+      e.stopPropagation();
+      e.preventDefault();
+      this.setPointerNdc(e);
+      this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+
       const camDir = new THREE.Vector3();
       this.activeCamera.getWorldDirection(camDir);
+
+      // Raycast existing atoms FIRST so click-on-atom & drag-from-atom work reliably
+      const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
+      if (hits.length > 0) {
+        const idx = hits[0].object.userData.atomIndex;
+        if (typeof idx === 'number' && this.baseAtoms[idx]) {
+          this.clearHover();
+          this.addingFromAtomIdx = idx;
+          this.addingAtomStart = null;
+          const a = this.baseAtoms[idx];
+          this.addingAtomOrigin.set(a.x, a.y, a.z);
+          this.dragPlane.setFromNormalAndCoplanarPoint(camDir, this.addingAtomOrigin);
+          this.controls.enabled = false;
+          this.renderer.domElement.setPointerCapture(e.pointerId);
+          return;
+        }
+      }
+
+      // Empty space click -> project onto camera-facing plane through molecular centroid (or origin if empty)
+      const c = computeCentroid(this.baseAtoms);
       const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, new THREE.Vector3(c[0], c[1], c[2]));
       const pt = new THREE.Vector3();
       if (this.raycaster.ray.intersectPlane(plane, pt)) {
+        this.addingFromAtomIdx = null;
         this.addingAtomStart = pt.clone();
         this.dragOriginHit.copy(pt);
         this.dragPlane.setFromNormalAndCoplanarPoint(camDir, pt);
+        this.controls.enabled = false;
         this.renderer.domElement.setPointerCapture(e.pointerId);
       }
       return;
     }
-    // END: ADD ATOM LOGIC
   };
 
   private handlePointerMove = (e: PointerEvent) => {
@@ -273,9 +483,29 @@ export class MoleculeScene {
       }
       return;
     }
-    if (this.draggingAtomIdx === null && this.addingAtomStart === null) return;
-    
-    // Move existing atom logic
+
+    if (this.addingFromAtomIdx !== null) {
+      e.stopPropagation();
+      e.preventDefault();
+      const pxDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      if (pxDist > 6) {
+        this.setPointerNdc(e);
+        this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHit)) {
+          this.updateAddPreview(this.addingAtomOrigin, this.dragHit);
+        }
+      } else {
+        this.clearGroup(this.previewGroup);
+      }
+      return;
+    }
+
+    if (this.addingAtomStart !== null) {
+      e.stopPropagation();
+      e.preventDefault();
+      return;
+    }
+
     if (this.draggingAtomIdx !== null) {
       this.setPointerNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
@@ -297,8 +527,29 @@ export class MoleculeScene {
         this.rebuildSelection();
         this.rebuildOverlays();
       }
+      return;
     }
-    // No specific move logic for "adding" yet, but can show visual feedback later.
+
+    // Subtle hover highlight in interactive editing tools when no button is pressed
+    if (
+      e.buttons === 0 &&
+      this.atomMeshes.length > 0 &&
+      (this.toolMode === 'add' ||
+        this.toolMode === 'move' ||
+        this.toolMode === 'bond' ||
+        this.toolMode === 'delete' ||
+        this.toolMode === 'select')
+    ) {
+      this.setPointerNdc(e);
+      this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+      const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
+      const hitIdx = hits.length > 0 && typeof hits[0].object.userData.atomIndex === 'number'
+        ? (hits[0].object.userData.atomIndex as number)
+        : null;
+      this.setHoverAtom(hitIdx);
+    } else if (this.hoveredAtomIdx !== null) {
+      this.clearHover();
+    }
   };
 
   private handlePointerUp = (e: PointerEvent) => {
@@ -337,23 +588,63 @@ export class MoleculeScene {
       // Small click in select mode falls through to atom raycast below
     }
 
-    if (this.addingAtomStart !== null) {
-      this.setPointerNdc(e);
-      this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-      const pt = new THREE.Vector3();
-      if (this.raycaster.ray.intersectPlane(this.dragPlane, pt)) {
-        const direction = new THREE.Vector3().subVectors(pt, this.addingAtomStart);
-        // Only trigger if dragged a bit to avoid accidental adds
-        if (direction.length() > 0.1) {
-          this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z], [direction.x, direction.y, direction.z]);
-        } else {
-          this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z]);
-        }
-      } else {
-        this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z]);
+    if (this.addingFromAtomIdx !== null) {
+      e.stopPropagation();
+      e.preventDefault();
+      const idx = this.addingFromAtomIdx;
+      const origin = this.addingAtomOrigin.clone();
+      this.addingFromAtomIdx = null;
+      this.clearGroup(this.previewGroup);
+      this.controls.enabled = true;
+      try {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
       }
+
+      const pxDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      if (pxDist > 6) {
+        this.setPointerNdc(e);
+        this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+        const pt = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, pt)) {
+          const dir = new THREE.Vector3().subVectors(pt, origin);
+          if (dir.length() > 0.15) {
+            this.callbacks.onAtomClick(idx, e.shiftKey, [dir.x, dir.y, dir.z]);
+            return;
+          }
+        }
+      }
+      this.callbacks.onAtomClick(idx, e.shiftKey);
+      return;
+    }
+
+    if (this.addingAtomStart !== null) {
+      e.stopPropagation();
+      e.preventDefault();
+      const start = this.addingAtomStart.clone();
       this.addingAtomStart = null;
-      try { this.renderer.domElement.releasePointerCapture(e.pointerId); } catch {}
+      this.controls.enabled = true;
+      try {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      const pxDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+      if (pxDist > 6) {
+        this.setPointerNdc(e);
+        this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+        const pt = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, pt)) {
+          const direction = new THREE.Vector3().subVectors(pt, start);
+          if (direction.length() > 0.15) {
+            this.callbacks.onAddAtomEmpty([start.x, start.y, start.z], [direction.x, direction.y, direction.z]);
+            return;
+          }
+        }
+      }
+      this.callbacks.onAddAtomEmpty([start.x, start.y, start.z]);
       return;
     }
 
@@ -397,7 +688,7 @@ export class MoleculeScene {
       return;
     }
 
-    // Clicked empty space in Add mode -> add atom on camera-facing plane through centroid
+    // Fallback: clicked empty space in Add mode
     if (this.toolMode === 'add') {
       const c = computeCentroid(this.baseAtoms);
       const camDir = new THREE.Vector3();
@@ -412,34 +703,47 @@ export class MoleculeScene {
 
   public setToolMode(mode: ToolMode) {
     this.toolMode = mode;
-    if (mode !== 'move' && this.draggingAtomIdx !== null) {
+    this.clearHover();
+    this.clearGroup(this.previewGroup);
+    if (this.draggingAtomIdx !== null) {
       this.draggingAtomIdx = null;
+      this.draggingIndices = [];
+      this.dragStartPositions.clear();
       this.controls.enabled = true;
     }
-    this.controls.enableRotate = mode !== 'add' && mode !== 'pan';
-    this.controls.enablePan = mode === 'pan' || mode === 'add';
+    if (this.addingFromAtomIdx !== null || this.addingAtomStart !== null) {
+      this.addingFromAtomIdx = null;
+      this.addingAtomStart = null;
+      this.controls.enabled = true;
+    }
 
-    if (mode === 'select') {
-      // Left-drag draws rectangular marquee selection; right-drag still orbits smoothly!
+    if (mode === 'select' || mode === 'add') {
+      // Left button dedicated to marquee selection or atom building; right-drag smoothly orbits!
+      this.controls.enableRotate = true;
+      this.controls.enablePan = false;
       this.controls.mouseButtons = {
         LEFT: null as unknown as THREE.MOUSE,
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.ROTATE,
       };
-    } else if (mode === 'add' || mode === 'pan') {
-      // Pan with left-drag, Orbit with right-drag
+    } else if (mode === 'pan') {
+      this.controls.enableRotate = true;
+      this.controls.enablePan = true;
       this.controls.mouseButtons = {
         LEFT: THREE.MOUSE.PAN,
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.ROTATE,
       };
     } else {
+      this.controls.enableRotate = true;
+      this.controls.enablePan = true;
       this.controls.mouseButtons = {
         LEFT: THREE.MOUSE.ROTATE,
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.PAN,
       };
     }
+
     this.renderer.domElement.style.cursor =
       mode === 'add'
         ? 'crosshair'
@@ -605,6 +909,7 @@ export class MoleculeScene {
   }
 
   public setGeometry(atoms: Atom[], dipoleVector?: Vec3, shouldFit = false, bondsOverride?: Bond[] | null) {
+    this.clearHover();
     this.baseAtoms = atoms.map((a) => ({ ...a }));
     this.displacedAtoms = atoms.map((a) => ({ ...a }));
     this.customBonds = bondsOverride ? bondsOverride.map((b) => ({ ...b })) : null;
@@ -1255,6 +1560,10 @@ export class MoleculeScene {
   private animate = (now: number) => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.animate);
+    if (this.isSoftwareGl && now - this.lastSoftwareRender < 32) {
+      return;
+    }
+    this.lastSoftwareRender = now;
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
 
@@ -1445,6 +1754,10 @@ export class MoleculeScene {
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost, false);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.controls.dispose();
     this.clearGroup(this.helpersGroup);
     this.clearGroup(this.moleculeGroup);
@@ -1452,7 +1765,13 @@ export class MoleculeScene {
     this.clearGroup(this.isoGroup);
     this.clearGroup(this.modeVecGroup);
     this.clearGroup(this.selectionGroup);
+    this.clearGroup(this.hoverGroup);
+    this.clearGroup(this.previewGroup);
     this.toonGradient.dispose();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

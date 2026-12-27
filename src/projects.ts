@@ -1,12 +1,5 @@
 import type { Atom, Bond, ChemDataset, Measurement } from './types';
 
-/**
- * Excel-style project tabs: each tab is a fully independent ProjectDoc
- * (dataset + editing state). Live state in App.tsx mirrors the ACTIVE doc;
- * inactive docs live in a ref store and everything is persisted to
- * localStorage (minus raw log text and undo stacks, which are session-only).
- */
-
 export interface HistoryEntry {
   atoms: Atom[];
   customBonds: Bond[] | null;
@@ -27,7 +20,6 @@ export interface ProjectDoc {
   dirty: boolean;
 }
 
-/** Lightweight row for the tab bar (kept in React state; full docs live in a ref). */
 export interface ProjectMeta {
   id: string;
   name: string;
@@ -40,7 +32,6 @@ export function makeProjectId(): string {
   return `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/** Wraps a freshly parsed dataset into a clean, zero-state project doc. */
 export function docFromDataset(dataset: ChemDataset, frameIndex = 0): ProjectDoc {
   return {
     id: makeProjectId(),
@@ -75,12 +66,6 @@ function b64ToFloat32(b64: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
-/**
- * Serializes a doc for localStorage. Drops `rawText` (logs can be tens of MB)
- * and undo/redo stacks. The cube volume is encoded as base64 so .cube
- * orbitals survive reloads. With `stripCube` the volumetric data is omitted
- * entirely (quota-exceeded fallback).
- */
 export function serializeProjectDoc(doc: ProjectDoc, stripCube = false): Record<string, unknown> {
   const ds = doc.dataset;
   const { rawText: _raw, cube, ...restDs } = ds;
@@ -102,11 +87,10 @@ export function serializeProjectDoc(doc: ProjectDoc, stripCube = false): Record<
   };
 }
 
-/** Revives a persisted doc; returns null when the payload is unusable. */
 export function reviveProjectDoc(raw: unknown): ProjectDoc | null {
   try {
     const r = raw as Record<string, any> | null;
-    const ds = r?.dataset as ChemDataset & { cube?: Record<string, any> } | undefined;
+    const ds = r?.dataset as (ChemDataset & { cube?: Record<string, any> }) | undefined;
     if (!r || !ds || !Array.isArray(ds.frames) || ds.frames.length === 0) return null;
 
     let cube = ds.cube;
@@ -114,7 +98,7 @@ export function reviveProjectDoc(raw: unknown): ProjectDoc | null {
       const { dataB64, ...rest } = cube;
       cube = { ...rest, data: b64ToFloat32(dataB64) } as typeof cube;
     } else if (cube) {
-      cube = undefined; // corrupt volumetric block: drop it, keep atoms
+      cube = undefined;
     }
 
     const asArray = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
@@ -137,7 +121,6 @@ export function reviveProjectDoc(raw: unknown): ProjectDoc | null {
   }
 }
 
-/** Loads persisted projects; returns [] when nothing valid is stored. */
 export function loadPersistedProjects(): ProjectDoc[] {
   try {
     const raw = window.localStorage.getItem(PROJECTS_KEY);

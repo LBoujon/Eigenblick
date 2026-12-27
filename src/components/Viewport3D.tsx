@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Hand, Maximize2, Orbit, Upload } from 'lucide-react';
+import { Activity, Atom as AtomIcon, FolderOpen, Hand, Maximize2, Orbit, TrendingUp, Upload, Waves } from 'lucide-react';
+import { DEMOS, type DemoEntry } from '../demos';
 import { t } from '../i18n';
 import { MoleculeScene, type SelectionBoxRect } from '../renderer/MoleculeScene';
 import { resolveCanvasBgHex } from '../renderer/presets';
@@ -50,6 +51,8 @@ interface Viewport3DProps {
   onAddAtomEmpty: (pos: Vec3, direction?: Vec3) => void;
   onBoxSelectEnd: (indices: number[], additive: boolean) => void;
   onDropFile: (file: File) => void;
+  onLoadDemo?: (demoId: DemoEntry['id']) => void;
+  onStartBuilding?: () => void;
 }
 
 export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
@@ -78,10 +81,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onAddAtomEmpty,
     onBoxSelectEnd,
     onDropFile,
+    onLoadDemo,
+    onStartBuilding,
   },
   ref
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const emptyFileInputRef = useRef<HTMLInputElement | null>(null);
   const sceneRef = useRef<MoleculeScene | null>(null);
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [boxRect, setBoxRect] = useState<SelectionBoxRect | null>(null);
@@ -272,6 +278,78 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           {t(lang, 'orthographic')}
         </button>
       </div>
+
+      {atoms.length === 0 && !dragOver && (
+        <div className="empty-stage-overlay">
+          <div className="empty-card">
+            <div className="empty-card-head">
+              <h3>{t(lang, 'emptyTitle')}</h3>
+              <p>{t(lang, 'emptySub')}</p>
+            </div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => emptyFileInputRef.current?.click()}
+              >
+                <FolderOpen size={15} />
+                <span>{t(lang, 'openFile')}</span>
+              </button>
+              {onStartBuilding && (
+                <button
+                  type="button"
+                  className="mini-btn empty-secondary-btn"
+                  onClick={onStartBuilding}
+                >
+                  <AtomIcon size={15} />
+                  <span>{t(lang, 'startBuilding')}</span>
+                </button>
+              )}
+              <input
+                ref={emptyFileInputRef}
+                type="file"
+                accept=".log,.out,.xyz,.cube,.cub,.mol,.sdf,.pdb,.cif,.txt"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) onDropFile(f);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+            {onLoadDemo && (
+              <div className="empty-demos-section">
+                <span className="empty-demos-label">{t(lang, 'quickDemos')}</span>
+                <div className="empty-demo-grid">
+                  {DEMOS.map((demo) => {
+                    const descKey =
+                      demo.id === 'sn2'
+                        ? 'demoSn2Desc'
+                        : demo.id === 'scan'
+                          ? 'demoScanDesc'
+                          : 'demoCubeDesc';
+                    const Icon = demo.id === 'sn2' ? Activity : demo.id === 'scan' ? TrendingUp : Waves;
+                    return (
+                      <button
+                        key={demo.id}
+                        type="button"
+                        className="empty-demo-btn"
+                        onClick={() => onLoadDemo(demo.id)}
+                      >
+                        <div className="empty-demo-title">
+                          <Icon size={14} />
+                          <span>{t(lang, demo.labelKey)}</span>
+                        </div>
+                        <span className="empty-demo-desc">{t(lang, descKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="viewport-hint">
         <span>{atoms.length} {t(lang, 'atomsCount')}</span>

@@ -17,7 +17,6 @@ function buildPalette(): Uint8Array {
       }
     }
   }
-  // Fill remaining 40 slots with a smooth grayscale ramp
   for (let i = 0; i < 40; i += 1) {
     const v = Math.round((i / 39) * 255);
     pal[idx++] = v;
@@ -71,7 +70,6 @@ function lzwEncode(indices: Uint8Array, minCodeSize = 8): number[] {
     }
   };
 
-  // Use clear-reset LZW with simple hash table for speed & small size
   let codeSize = minCodeSize + 1;
   let nextCode = eoiCode + 1;
   let dict = new Map<number, number>();
@@ -113,7 +111,7 @@ function lzwEncode(indices: Uint8Array, minCodeSize = 8): number[] {
     subBlock.push(curByte & 0xff);
   }
   flushSubBlock();
-  out.push(0); // block terminator
+  out.push(0);
   return out;
 }
 
@@ -131,16 +129,12 @@ export function encodeAnimatedGif(
     bytes.push(v & 0xff, (v >> 8) & 0xff);
   };
 
-  // Header GIF89a
   pushStr('GIF89a');
-  // Logical Screen Descriptor
   pushU16(width);
   pushU16(height);
-  bytes.push(0xf7, 0, 0); // Global color table flag=1, 8-bit color, 256 colors
-  // Global Color Table
+  bytes.push(0xf7, 0, 0);
   for (let i = 0; i < GLOBAL_PALETTE.length; i += 1) bytes.push(GLOBAL_PALETTE[i]);
 
-  // Netscape looping application extension (infinite loop)
   bytes.push(0x21, 0xff, 0x0b);
   pushStr('NETSCAPE2.0');
   bytes.push(0x03, 0x01, 0x00, 0x00, 0x00);
@@ -149,12 +143,10 @@ export function encodeAnimatedGif(
   const pixelCount = width * height;
 
   for (const rgba of framesRgba) {
-    // Graphic Control Extension
     bytes.push(0x21, 0xf9, 0x04, 0x04);
     pushU16(delayCs);
     bytes.push(0x00, 0x00);
 
-    // Image Descriptor
     bytes.push(0x2c);
     pushU16(0);
     pushU16(0);
@@ -162,14 +154,12 @@ export function encodeAnimatedGif(
     pushU16(height);
     bytes.push(0x00);
 
-    // LZW Image Data
-    bytes.push(8); // min code size
+    bytes.push(8);
     const indices = quantizeRgbaToIndices(rgba, pixelCount);
     const lzw = lzwEncode(indices, 8);
     for (let i = 0; i < lzw.length; i += 1) bytes.push(lzw[i]);
   }
 
-  // Trailer
   bytes.push(0x3b);
   return new Uint8Array(bytes);
 }

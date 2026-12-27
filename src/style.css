@@ -577,7 +577,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   display: grid;
   gap: 0.5rem;
 }
-.panel-section:last-child { border-bottom: 3.2rem; padding-bottom: 0; }
+.panel-section:last-child { border-bottom: 0; padding-bottom: 0; }
 
 .section-toggle {
   width: 100%;
@@ -659,8 +659,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   padding: 0.12rem 0;
 }
 .kv-row > span { color: var(--muted); }
-.kv-row > strong { color: var(--ink); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mono-sm { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; }
+.kv-row > strong { color: var(--ink); font-weight: 600; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mono-sm { font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
 .text-danger { color: var(--danger) !important; }
 .text-ok { color: var(--ok) !important; }
 
@@ -1046,13 +1046,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   gap: 0.15rem;
   padding: 0.28rem;
   border-radius: 8px;
-  background: rgba(25, 29, 41, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  backdrop-filter: blur(8px);
+  background: rgba(25, 29, 41, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 .vp-light .viewport-toolbar {
-  background: rgba(255, 255, 255, 0.88);
-  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.16);
 }
 .viewport-toolbar button {
   height: 1.75rem;
@@ -1102,8 +1101,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   inset: 0.9rem;
   border: 2px dashed var(--accent);
   border-radius: 12px;
-  background: var(--accent-soft);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--side) 88%, var(--accent-soft));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1114,6 +1112,122 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-weight: 700;
   pointer-events: none;
   z-index: 30;
+}
+
+/* ── Empty Canvas Quick-Start Overlay (non-blocking) ──────────────── */
+.empty-stage-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.empty-card {
+  pointer-events: auto;
+  width: min(33rem, 92%);
+  padding: 1.25rem 1.35rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--side) 95%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.28);
+  display: grid;
+  gap: 0.95rem;
+}
+
+.empty-card-head {
+  display: grid;
+  gap: 0.25rem;
+}
+.empty-card-head h3 {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.empty-card-head p {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.empty-actions .primary-btn,
+.empty-secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 2.15rem;
+  padding: 0 0.9rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.empty-demos-section {
+  display: grid;
+  gap: 0.45rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+.empty-demos-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.empty-demo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+@media (max-width: 680px) {
+  .empty-demo-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.empty-demo-btn {
+  text-align: left;
+  padding: 0.6rem 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  display: grid;
+  gap: 0.24rem;
+  align-content: start;
+  transition: border-color 0.14s, background 0.14s, transform 0.12s;
+}
+.empty-demo-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.empty-demo-title {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.empty-demo-title svg {
+  color: var(--accent);
+  flex: none;
+}
+.empty-demo-desc {
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--muted);
 }
 
 /* ── Bottom Drawer (PES / IR / UV-Vis) ────────────────────────────── */
@@ -1358,7 +1472,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .log-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; }
 .log-card-head h3 { margin: 0; font-size: 0.95rem; font-weight: 700; }
 
-.log-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.log-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 .log-table th {
   text-align: left;
   padding: 0.5rem 0.7rem;
@@ -1369,7 +1483,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--muted);
 }
 .log-table td { padding: 0.5rem 0.7rem; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
-.log-table tr:last-child td { border-bottom: 3.2rem; }
+.log-table tr:last-child td { border-bottom: 0; }
 .log-table tr.row-selected { background: var(--accent-soft); }
 .log-table tr.row-imag { background: rgba(225, 73, 104, 0.08); }
 .ta-right { text-align: right; }
@@ -1734,4 +1848,29 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border: 1px solid var(--accent);
   border-radius: 4px;
   background: var(--side);
+  color: var(--ink);
+  font-size: 0.76rem;
+}
+
+.bottom-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex: none;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}
+.status-dot.dirty {
+  background: var(--accent);
+}
+.status-sep {
+  opacity: 0.45;
 }
