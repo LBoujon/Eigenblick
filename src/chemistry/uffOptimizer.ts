@@ -530,7 +530,8 @@ export function attachAtomWithValence(
   customBonds: Bond[] | null,
   targetIdx: number,
   element: string,
-  autoH: boolean
+  autoH: boolean,
+  preferredDir?: Vec3
 ): { atoms: Atom[]; customBonds: Bond[] | null } {
   const target = inputAtoms[targetIdx];
   if (!target) {
@@ -575,9 +576,25 @@ export function attachAtomWithValence(
   if (autoH && element !== 'H' && targetValence > 0 && currentOrder >= targetValence) {
     const termHs = findTerminalHydrogens(atoms, solidBonds, targetIdx);
     if (termHs.length > 0) {
-      const hIdx = termHs[0];
+      let hIdx = termHs[0];
+      if (preferredDir && vecLen(preferredDir) > 1e-4) {
+        const pd = normalizeVec(preferredDir);
+        let bestDot = -Infinity;
+        for (const cand of termHs) {
+          const ca = atoms[cand];
+          const cv = normalizeVec(vecSub([ca.x, ca.y, ca.z], [target.x, target.y, target.z]));
+          const d = cv[0] * pd[0] + cv[1] * pd[1] + cv[2] * pd[2];
+          if (d > bestDot) {
+            bestDot = d;
+            hIdx = cand;
+          }
+        }
+      }
       const hAtom = atoms[hIdx];
-      const dir = normalizeVec(vecSub([hAtom.x, hAtom.y, hAtom.z], [target.x, target.y, target.z]));
+      const dir =
+        preferredDir && vecLen(preferredDir) > 1e-4
+          ? normalizeVec(preferredDir)
+          : normalizeVec(vecSub([hAtom.x, hAtom.y, hAtom.z], [target.x, target.y, target.z]));
       const bondLen = getElement(target.element).covalentRadius + getElement(element).covalentRadius;
       atoms[hIdx] = {
         element,
@@ -597,8 +614,11 @@ export function attachAtomWithValence(
     }
   }
 
-  // Case 3: Attach new atom in an open local direction
-  const [dir] = computeSubstituentDirs(atoms, solidBonds, targetIdx, nbrBonds, 1);
+  // Case 3: Attach new atom in an open local direction (or explicit dragged direction)
+  const dir =
+    preferredDir && vecLen(preferredDir) > 1e-4
+      ? normalizeVec(preferredDir)
+      : computeSubstituentDirs(atoms, solidBonds, targetIdx, nbrBonds, 1)[0];
   const bondLen = getElement(target.element).covalentRadius + getElement(element).covalentRadius;
   const newIdx = atoms.length;
   atoms.push({

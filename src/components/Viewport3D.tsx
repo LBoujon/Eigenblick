@@ -45,9 +45,9 @@ interface Viewport3DProps {
   projection: CameraProjection;
   onChangeProjection: (p: CameraProjection) => void;
   onChangeToolMode?: (m: ToolMode) => void;
-  onAtomClick: (idx: number, shiftKey: boolean) => void;
+  onAtomClick: (idx: number, shiftKey: boolean, direction?: Vec3) => void;
   onAtomsMoveEnd: (updates: { idx: number; pos: Vec3 }[]) => void;
-  onAddAtomEmpty: (pos: Vec3) => void;
+  onAddAtomEmpty: (pos: Vec3, direction?: Vec3) => void;
   onBoxSelectEnd: (indices: number[], additive: boolean) => void;
   onDropFile: (file: File) => void;
 }
@@ -100,9 +100,9 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   useEffect(() => {
     if (!hostRef.current) return;
     const scene = new MoleculeScene(hostRef.current, settings, effectiveTheme, {
-      onAtomClick: (idx, shiftKey) => callbacksRef.current.onAtomClick(idx, shiftKey),
+      onAtomClick: (idx, shiftKey, direction) => callbacksRef.current.onAtomClick(idx, shiftKey, direction),
       onAtomsMoveEnd: (updates) => callbacksRef.current.onAtomsMoveEnd(updates),
-      onAddAtomEmpty: (pos) => callbacksRef.current.onAddAtomEmpty(pos),
+      onAddAtomEmpty: (pos, direction) => callbacksRef.current.onAddAtomEmpty(pos, direction),
       onBoxSelectRect: (rect) => setBoxRect(rect),
       onBoxSelectEnd: (indices, additive) => callbacksRef.current.onBoxSelectEnd(indices, additive),
       onProjectedLabels: (next) => setLabels(next),

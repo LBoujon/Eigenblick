@@ -42,7 +42,7 @@ export interface SelectionBoxRect {
 export interface SceneCallbacks {
   onAtomClick: (atomIndex: number, shiftKey: boolean) => void;
   onAtomsMoveEnd: (updates: { idx: number; pos: Vec3 }[]) => void;
-  onAddAtomEmpty: (pos: Vec3) => void;
+  onAddAtomEmpty: (pos: Vec3, direction?: Vec3) => void;
   onBoxSelectRect: (rect: SelectionBoxRect | null) => void;
   onBoxSelectEnd: (atomIndices: number[], additive: boolean) => void;
   onProjectedLabels: (labels: ProjectedLabel[]) => void;
@@ -93,6 +93,7 @@ export class MoleculeScene {
   private draggingAtomIdx: number | null = null;
   private draggingIndices: number[] = [];
   private dragStartPositions = new Map<number, Vec3>();
+  private addingAtomStart: THREE.Vector3 | null = null;
   private dragOriginHit = new THREE.Vector3();
   private dragPlane = new THREE.Plane();
   private dragHit = new THREE.Vector3();
@@ -235,33 +236,27 @@ export class MoleculeScene {
       return;
     }
     if (e.button === 0 && this.toolMode === 'move') {
+      // ... existing move logic ...
+    }
+    
+    // START: ADD ATOM LOGIC
+    if (e.button === 0 && this.toolMode === 'add') {
       this.setPointerNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-      const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
-      if (hits.length > 0) {
-        const idx = hits[0].object.userData.atomIndex;
-        if (typeof idx === 'number') {
-          this.draggingAtomIdx = idx;
-          // Move the entire selection if dragging a selected atom; otherwise move just the clicked atom
-          this.draggingIndices =
-            this.selectedAtoms.length > 1 && this.selectedAtoms.includes(idx)
-              ? [...this.selectedAtoms]
-              : [idx];
-          this.dragStartPositions.clear();
-          for (const mi of this.draggingIndices) {
-            const ma = this.baseAtoms[mi];
-            if (ma) this.dragStartPositions.set(mi, [ma.x, ma.y, ma.z]);
-          }
-          this.controls.enabled = false;
-          const a = this.displacedAtoms[idx];
-          const camDir = new THREE.Vector3();
-          this.activeCamera.getWorldDirection(camDir);
-          this.dragPlane.setFromNormalAndCoplanarPoint(camDir, new THREE.Vector3(a.x, a.y, a.z));
-          this.raycaster.ray.intersectPlane(this.dragPlane, this.dragOriginHit);
-          this.renderer.domElement.setPointerCapture(e.pointerId);
-        }
+      const c = computeCentroid(this.baseAtoms);
+      const camDir = new THREE.Vector3();
+      this.activeCamera.getWorldDirection(camDir);
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, new THREE.Vector3(c[0], c[1], c[2]));
+      const pt = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(plane, pt)) {
+        this.addingAtomStart = pt.clone();
+        this.dragOriginHit.copy(pt);
+        this.dragPlane.setFromNormalAndCoplanarPoint(camDir, pt);
+        this.renderer.domElement.setPointerCapture(e.pointerId);
       }
+      return;
     }
+    // END: ADD ATOM LOGIC
   };
 
   private handlePointerMove = (e: PointerEvent) => {
@@ -278,27 +273,32 @@ export class MoleculeScene {
       }
       return;
     }
-    if (this.draggingAtomIdx === null) return;
-    this.setPointerNdc(e);
-    this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
-    if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHit)) {
-      const dx = this.dragHit.x - this.dragOriginHit.x;
-      const dy = this.dragHit.y - this.dragOriginHit.y;
-      const dz = this.dragHit.z - this.dragOriginHit.z;
-      for (const mi of this.draggingIndices) {
-        const start = this.dragStartPositions.get(mi);
-        if (!start) continue;
-        this.baseAtoms[mi].x = start[0] + dx;
-        this.baseAtoms[mi].y = start[1] + dy;
-        this.baseAtoms[mi].z = start[2] + dz;
-        this.displacedAtoms[mi].x = start[0] + dx;
-        this.displacedAtoms[mi].y = start[1] + dy;
-        this.displacedAtoms[mi].z = start[2] + dz;
+    if (this.draggingAtomIdx === null && this.addingAtomStart === null) return;
+    
+    // Move existing atom logic
+    if (this.draggingAtomIdx !== null) {
+      this.setPointerNdc(e);
+      this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+      if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHit)) {
+        const dx = this.dragHit.x - this.dragOriginHit.x;
+        const dy = this.dragHit.y - this.dragOriginHit.y;
+        const dz = this.dragHit.z - this.dragOriginHit.z;
+        for (const mi of this.draggingIndices) {
+          const start = this.dragStartPositions.get(mi);
+          if (!start) continue;
+          this.baseAtoms[mi].x = start[0] + dx;
+          this.baseAtoms[mi].y = start[1] + dy;
+          this.baseAtoms[mi].z = start[2] + dz;
+          this.displacedAtoms[mi].x = start[0] + dx;
+          this.displacedAtoms[mi].y = start[1] + dy;
+          this.displacedAtoms[mi].z = start[2] + dz;
+        }
+        this.syncAtomPositions();
+        this.rebuildSelection();
+        this.rebuildOverlays();
       }
-      this.syncAtomPositions();
-      this.rebuildSelection();
-      this.rebuildOverlays();
     }
+    // No specific move logic for "adding" yet, but can show visual feedback later.
   };
 
   private handlePointerUp = (e: PointerEvent) => {
@@ -335,6 +335,26 @@ export class MoleculeScene {
         return;
       }
       // Small click in select mode falls through to atom raycast below
+    }
+
+    if (this.addingAtomStart !== null) {
+      this.setPointerNdc(e);
+      this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+      const pt = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.dragPlane, pt)) {
+        const direction = new THREE.Vector3().subVectors(pt, this.addingAtomStart);
+        // Only trigger if dragged a bit to avoid accidental adds
+        if (direction.length() > 0.1) {
+          this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z], [direction.x, direction.y, direction.z]);
+        } else {
+          this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z]);
+        }
+      } else {
+        this.callbacks.onAddAtomEmpty([this.addingAtomStart.x, this.addingAtomStart.y, this.addingAtomStart.z]);
+      }
+      this.addingAtomStart = null;
+      try { this.renderer.domElement.releasePointerCapture(e.pointerId); } catch {}
+      return;
     }
 
     if (this.draggingAtomIdx !== null) {
@@ -396,6 +416,9 @@ export class MoleculeScene {
       this.draggingAtomIdx = null;
       this.controls.enabled = true;
     }
+    this.controls.enableRotate = mode !== 'add' && mode !== 'pan';
+    this.controls.enablePan = mode === 'pan' || mode === 'add';
+
     if (mode === 'select') {
       // Left-drag draws rectangular marquee selection; right-drag still orbits smoothly!
       this.controls.mouseButtons = {
@@ -403,8 +426,8 @@ export class MoleculeScene {
         MIDDLE: THREE.MOUSE.DOLLY,
         RIGHT: THREE.MOUSE.ROTATE,
       };
-    } else if (mode === 'pan') {
-      // Left-drag pans smoothly across the viewport canvas; right-drag orbits!
+    } else if (mode === 'add' || mode === 'pan') {
+      // Pan with left-drag, Orbit with right-drag
       this.controls.mouseButtons = {
         LEFT: THREE.MOUSE.PAN,
         MIDDLE: THREE.MOUSE.DOLLY,

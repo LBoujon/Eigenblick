@@ -631,7 +631,7 @@ export default function App() {
   }, []);
 
   const handleAtomClick = useCallback(
-    (idx: number, shiftKey: boolean) => {
+    (idx: number, shiftKey: boolean, direction?: Vec3) => {
       if (toolMode === 'delete') {
         const nextAtoms = atoms.filter((_, i) => i !== idx);
         setSelectedAtoms([]);
@@ -646,7 +646,7 @@ export default function App() {
           updateCurrentAtoms(res.atoms, res.customBonds);
           return;
         }
-        const res = attachAtomWithValence(atoms, customBonds, idx, activeElement, autoAdjustH);
+        const res = attachAtomWithValence(atoms, customBonds, idx, activeElement, autoAdjustH, direction);
         updateCurrentAtoms(res.atoms, res.customBonds);
         return;
       }
