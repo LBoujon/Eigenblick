@@ -21,7 +21,7 @@ export interface ThemePreset {
 }
 
 export const DARK_THEME_PRESETS: ThemePreset[] = [
-  { id: 'radicraft-indigo', nameEs: 'Radicraft Índigo', nameEn: 'Radicraft Indigo', palette: {} },
+  { id: 'eigenblick-indigo', nameEs: 'Eigenblick Índigo', nameEn: 'Eigenblick Indigo', palette: {} },
   {
     id: 'oled-black',
     nameEs: 'Negro OLED',
@@ -46,10 +46,16 @@ export const DARK_THEME_PRESETS: ThemePreset[] = [
     nameEn: 'Radical Amber',
     palette: { side: '#1a1512', soft: '#261f1a', ink: '#fef3c7', line: '#3b3028', accent: '#f59e0b' },
   },
+  {
+    id: 'coral-abyss',
+    nameEs: 'Coral Abisal',
+    nameEn: 'Abyssal Coral',
+    palette: { side: '#161215', soft: '#211b20', ink: '#fdf2f8', line: '#382c34', accent: '#fb7185' },
+  },
 ];
 
 export const LIGHT_THEME_PRESETS: ThemePreset[] = [
-  { id: 'radicraft-light', nameEs: 'Radicraft Claro', nameEn: 'Radicraft Light', palette: {} },
+  { id: 'eigenblick-light', nameEs: 'Eigenblick Claro', nameEn: 'Eigenblick Light', palette: {} },
   {
     id: 'obsidian-light',
     nameEs: 'Obsidian Claro',
@@ -57,16 +63,22 @@ export const LIGHT_THEME_PRESETS: ThemePreset[] = [
     palette: { side: '#f6f6f9', soft: '#ededf4', ink: '#222226', line: '#e0e0e8', accent: '#7c3aed' },
   },
   {
-    id: 'warm-paper',
-    nameEs: 'Papel Cálido',
-    nameEn: 'Warm Paper',
-    palette: { side: '#fbf9f5', soft: '#f3efe6', ink: '#292524', line: '#e4ddd0', accent: '#c2410c' },
+    id: 'graphite-editorial',
+    nameEs: 'Grafito Editorial',
+    nameEn: 'Editorial Graphite',
+    palette: { side: '#fafafa', soft: '#f1f1f4', ink: '#18181b', line: '#e4e4e7', accent: '#52525b' },
   },
   {
     id: 'mint-lab',
     nameEs: 'Menta Lab',
     nameEn: 'Mint Lab',
     palette: { side: '#ffffff', soft: '#f0f7f4', ink: '#162c25', line: '#d4e6de', accent: '#0d9488' },
+  },
+  {
+    id: 'warm-paper',
+    nameEs: 'Papel Cálido',
+    nameEn: 'Warm Paper',
+    palette: { side: '#fbf9f5', soft: '#f3efe6', ink: '#292524', line: '#e4ddd0', accent: '#c2410c' },
   },
   {
     id: 'strawberry-pastel',

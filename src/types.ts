@@ -19,8 +19,18 @@ export type OutputPresetId =
   | 'dark-presentation'
   | 'poster'
   | 'thesis'
-  | 'classic-studio';
-export type CanvasBgId = 'slate' | 'dark' | 'white' | 'warm-paper' | 'lavender-blue' | 'custom';
+  | 'classic-studio'
+  | 'orbitals';
+export type CanvasBgId =
+  | 'dark'
+  | 'charcoal'
+  | 'deep-teal'
+  | 'mid-slate'
+  | 'white'
+  | 'warm-paper'
+  | 'lavender-blue'
+  | 'sage'
+  | 'custom';
 export type ToolMode = 'orbit' | 'pan' | 'select' | 'move' | 'add' | 'bond' | 'delete';
 export type BondToolKind = 'single' | 'double' | 'triple' | 'partial' | 'remove';
 export type CameraProjection = 'perspective' | 'orthographic';

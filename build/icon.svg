@@ -1,10 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
-  <rect x="12" y="12" width="232" height="232" rx="60" fill="#191d29"/>
-  <rect x="16" y="16" width="224" height="224" rx="56" stroke="#5d6ee5" stroke-opacity="0.65" stroke-width="8"/>
-  <path d="M46 128C70 89 98 72 128 72C158 72 186 89 210 128C186 167 158 184 128 184C98 184 70 167 46 128Z" stroke="#eef1f7" stroke-width="12" stroke-linejoin="round"/>
-  <path d="M128 128C110 110 96 93 102 87C108 81 124 96 128 128Z" fill="#5d6ee5"/>
-  <path d="M128 128C146 146 160 163 154 169C148 175 132 160 128 128Z" fill="#5d6ee5"/>
-  <path d="M128 128C146 110 163 96 169 102C175 108 160 124 128 128Z" fill="#8b98ff" fill-opacity="0.55" stroke="#8b98ff" stroke-width="5"/>
-  <path d="M128 128C110 146 93 160 87 154C81 148 96 132 128 128Z" fill="#8b98ff" fill-opacity="0.55" stroke="#8b98ff" stroke-width="5"/>
-  <circle cx="128" cy="128" r="10" fill="#eef1f7"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#171b24"/>
+  <rect x="8.75" y="8.75" width="238.5" height="238.5" rx="55.25" stroke="#343746" stroke-width="1.5"/>
+  <path d="M30 128C62 128 82 58 128 58C174 58 194 128 226 128" stroke="#818cf8" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M30 128C62 128 82 198 128 198C174 198 194 128 226 128" stroke="#e7e9f1" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(128 128) rotate(45) scale(0.84) translate(-128 -128)">
+    <path d="M128 128C118 114 108 98 112 84C115 74 122 69 128 69C134 69 141 74 144 84C148 98 138 114 128 128Z" fill="#818cf8"/>
+    <path d="M128 128C118 142 108 158 112 172C115 182 122 187 128 187C134 187 141 182 144 172C148 158 138 142 128 128Z" fill="#818cf8"/>
+    <path d="M128 128C114 118 98 108 84 112C74 115 69 122 69 128C69 134 74 141 84 144C98 148 114 138 128 128Z" fill="#e7e9f1"/>
+    <path d="M128 128C142 118 158 108 172 112C182 115 187 122 187 128C187 134 182 141 172 144C158 148 142 138 128 128Z" fill="#e7e9f1"/>
+  </g>
+  <circle cx="30" cy="128" r="4.5" fill="#e7e9f1"/>
+  <circle cx="226" cy="128" r="4.5" fill="#e7e9f1"/>
+  <circle cx="128" cy="128" r="11.5" fill="#171b24"/>
+  <circle cx="128" cy="128" r="4.5" fill="#e7e9f1"/>
 </svg>

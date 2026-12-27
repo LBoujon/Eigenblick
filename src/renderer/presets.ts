@@ -30,7 +30,15 @@ export interface PresetConfig {
 
 export interface CanvasBgConfig {
   id: Exclude<CanvasBgId, 'custom'>;
-  labelKey: 'bgSlate' | 'bgDark' | 'bgWhite' | 'bgWarmPaper' | 'bgLavender';
+  labelKey:
+    | 'bgDark'
+    | 'bgCharcoal'
+    | 'bgDeepTeal'
+    | 'bgMidSlate'
+    | 'bgWhite'
+    | 'bgWarmPaper'
+    | 'bgLavender'
+    | 'bgSage';
   hex: string;
   isLight: boolean;
 }
@@ -44,7 +52,8 @@ export interface OutputPresetConfig {
     | 'outDarkPresentation'
     | 'outPoster'
     | 'outThesis'
-    | 'outClassicStudio';
+    | 'outClassicStudio'
+    | 'outOrbitals';
   canvasBgId: Exclude<CanvasBgId, 'custom'>;
   renderPreset: RenderPresetId;
   atomScale: number;
@@ -61,13 +70,13 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
   standard: {
     id: 'standard',
     labelKey: 'outStandard',
-    canvasBgId: 'slate',
+    canvasBgId: 'white',
     renderPreset: 'glossy-ball-stick',
     atomScale: 0.44,
     bondScale: 0.10,
     outlineWidth: 0,
-    ambientIntensity: 0.55,
-    lightIntensity: 1.1,
+    ambientIntensity: 0.62,
+    lightIntensity: 1.08,
     showLabels: false,
     sphereQuality: 'medium',
     recommendedPngScale: 2,
@@ -78,10 +87,10 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     canvasBgId: 'white',
     renderPreset: 'paper-ink',
     atomScale: 0.42,
-    bondScale: 0.09,
-    outlineWidth: 0.044,
-    ambientIntensity: 0.90,
-    lightIntensity: 0.78,
+    bondScale: 0.092,
+    outlineWidth: 0.038,
+    ambientIntensity: 0.85,
+    lightIntensity: 0.85,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 4,
@@ -89,28 +98,28 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
   presentation: {
     id: 'presentation',
     labelKey: 'outPresentation',
-    canvasBgId: 'white',
-    renderPreset: 'matte-studio',
-    atomScale: 0.50,
+    canvasBgId: 'lavender-blue',
+    renderPreset: 'glossy-ball-stick',
+    atomScale: 0.48,
     bondScale: 0.12,
     outlineWidth: 0,
-    ambientIntensity: 0.68,
-    lightIntensity: 1.22,
-    showLabels: true,
+    ambientIntensity: 0.64,
+    lightIntensity: 1.15,
+    showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
   },
   'dark-presentation': {
     id: 'dark-presentation',
     labelKey: 'outDarkPresentation',
-    canvasBgId: 'dark',
+    canvasBgId: 'charcoal',
     renderPreset: 'glossy-ball-stick',
-    atomScale: 0.50,
+    atomScale: 0.49,
     bondScale: 0.12,
     outlineWidth: 0,
-    ambientIntensity: 0.60,
-    lightIntensity: 1.32,
-    showLabels: true,
+    ambientIntensity: 0.64,
+    lightIntensity: 1.25,
+    showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
   },
@@ -119,12 +128,12 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     labelKey: 'outPoster',
     canvasBgId: 'warm-paper',
     renderPreset: 'ceramic',
-    atomScale: 0.54,
-    bondScale: 0.13,
+    atomScale: 0.50,
+    bondScale: 0.12,
     outlineWidth: 0,
-    ambientIntensity: 0.72,
-    lightIntensity: 1.28,
-    showLabels: true,
+    ambientIntensity: 0.62,
+    lightIntensity: 1.18,
+    showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 4,
   },
@@ -132,12 +141,12 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     id: 'thesis',
     labelKey: 'outThesis',
     canvasBgId: 'white',
-    renderPreset: 'ceramic',
-    atomScale: 0.44,
-    bondScale: 0.098,
+    renderPreset: 'matte-studio',
+    atomScale: 0.43,
+    bondScale: 0.095,
     outlineWidth: 0,
-    ambientIntensity: 0.68,
-    lightIntensity: 1.05,
+    ambientIntensity: 0.66,
+    lightIntensity: 1.02,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
@@ -150,11 +159,25 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     atomScale: 0.43,
     bondScale: 0.118,
     outlineWidth: 0,
-    ambientIntensity: 0.66,
-    lightIntensity: 1.24,
+    ambientIntensity: 0.64,
+    lightIntensity: 1.12,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
+  },
+  orbitals: {
+    id: 'orbitals',
+    labelKey: 'outOrbitals',
+    canvasBgId: 'deep-teal',
+    renderPreset: 'glossy-ball-stick',
+    atomScale: 0.36,
+    bondScale: 0.085,
+    outlineWidth: 0,
+    ambientIntensity: 0.58,
+    lightIntensity: 1.22,
+    showLabels: false,
+    sphereQuality: 'high',
+    recommendedPngScale: 4,
   },
 };
 
@@ -166,28 +189,35 @@ export const OUTPUT_PRESET_ORDER: OutputPresetId[] = [
   'poster',
   'thesis',
   'classic-studio',
+  'orbitals',
 ];
 
 export const CANVAS_BGS: Record<Exclude<CanvasBgId, 'custom'>, CanvasBgConfig> = {
-  slate: { id: 'slate', labelKey: 'bgSlate', hex: '#12151e', isLight: false },
-  dark: { id: 'dark', labelKey: 'bgDark', hex: '#090b10', isLight: false },
   white: { id: 'white', labelKey: 'bgWhite', hex: '#ffffff', isLight: true },
   'warm-paper': { id: 'warm-paper', labelKey: 'bgWarmPaper', hex: '#f5f1e8', isLight: true },
-  'lavender-blue': { id: 'lavender-blue', labelKey: 'bgLavender', hex: '#a3adc7', isLight: true },
+  'lavender-blue': { id: 'lavender-blue', labelKey: 'bgLavender', hex: '#e6ecf5', isLight: true },
+  sage: { id: 'sage', labelKey: 'bgSage', hex: '#eaf2ee', isLight: true },
+  'mid-slate': { id: 'mid-slate', labelKey: 'bgMidSlate', hex: '#2c3648', isLight: false },
+  charcoal: { id: 'charcoal', labelKey: 'bgCharcoal', hex: '#1f242d', isLight: false },
+  'deep-teal': { id: 'deep-teal', labelKey: 'bgDeepTeal', hex: '#0f1f24', isLight: false },
+  dark: { id: 'dark', labelKey: 'bgDark', hex: '#090b10', isLight: false },
 };
 
 export const CANVAS_BG_ORDER: Exclude<CanvasBgId, 'custom'>[] = [
-  'slate',
-  'dark',
   'white',
   'warm-paper',
   'lavender-blue',
+  'sage',
+  'mid-slate',
+  'charcoal',
+  'deep-teal',
+  'dark',
 ];
 
 export function resolveCanvasBgHex(canvasBgId: CanvasBgId, override: string | null): string {
   if (canvasBgId === 'custom' && override) return override;
   const preset = canvasBgId !== 'custom' ? CANVAS_BGS[canvasBgId] : null;
-  return preset ? preset.hex : override || '#12151e';
+  return preset ? preset.hex : override || '#ffffff';
 }
 
 export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
@@ -216,8 +246,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'pastel',
     material: 'matte',
-    bondColorLight: '#aeb6c4',
-    bondColorDark: '#5b6476',
+    bondColorLight: '#6e7787',
+    bondColorDark: '#7a8496',
   },
   'glossy-ball-stick': {
     id: 'glossy-ball-stick',
@@ -230,8 +260,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'cpk',
     material: 'glossy',
-    bondColorLight: '#cbd5e1',
-    bondColorDark: '#7c8598',
+    bondColorLight: '#7a8599',
+    bondColorDark: '#8792a6',
   },
   'split-ball-stick': {
     id: 'split-ball-stick',
@@ -245,7 +275,7 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'classic-split',
     material: 'glossy',
-    bondColorLight: '#969696',
+    bondColorLight: '#6e7787',
     bondColorDark: '#969696',
   },
   ceramic: {
@@ -259,8 +289,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'pastel',
     material: 'ceramic',
-    bondColorLight: '#d8dde6',
-    bondColorDark: '#8892a4',
+    bondColorLight: '#7c8698',
+    bondColorDark: '#8e98aa',
   },
   metallic: {
     id: 'metallic',
@@ -273,8 +303,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'cpk',
     material: 'metallic',
-    bondColorLight: '#b4bcc9',
-    bondColorDark: '#8c95a6',
+    bondColorLight: '#6f798a',
+    bondColorDark: '#929bad',
   },
   glass: {
     id: 'glass',
@@ -287,7 +317,7 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'cpk',
     material: 'glass',
-    bondColorLight: '#cbd5e1',
+    bondColorLight: '#6b778c',
     bondColorDark: '#8e9ab0',
   },
   licorice: {
@@ -301,8 +331,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: true,
     palette: 'cpk',
     material: 'matte',
-    bondColorLight: '#b9c1cf',
-    bondColorDark: '#6f798d',
+    bondColorLight: '#6a7486',
+    bondColorDark: '#7a8498',
   },
   wireframe: {
     id: 'wireframe',
@@ -315,8 +345,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: true,
     palette: 'cpk',
     material: 'matte',
-    bondColorLight: '#7b8496',
-    bondColorDark: '#94a0b8',
+    bondColorLight: '#566073',
+    bondColorDark: '#9aa6bd',
   },
   spacefill: {
     id: 'spacefill',
@@ -329,8 +359,8 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     uniformLicorice: false,
     palette: 'cpk',
     material: 'glossy',
-    bondColorLight: '#cbd5e1',
-    bondColorDark: '#7c8598',
+    bondColorLight: '#7a8599',
+    bondColorDark: '#8792a6',
   },
 };
 
@@ -348,14 +378,14 @@ export const PRESET_ORDER: RenderPresetId[] = [
 ];
 
 export const CLASSIC_SPLIT_COLORS: Record<string, string> = {
-  H: '#efefef',
-  C: '#8c8c8c',
+  H: '#e2e7ef',
+  C: '#5f6878',
   N: '#3050f8',
-  O: '#ff1f1f',
-  F: '#90e050',
-  P: '#ff8000',
-  S: '#e6d226',
-  Cl: '#1fd63d',
+  O: '#e62e2e',
+  F: '#4fc95f',
+  P: '#f07800',
+  S: '#d4be1c',
+  Cl: '#1eb838',
   Br: '#a62929',
   I: '#940094',
   Si: '#e6be8a',

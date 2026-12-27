@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   computeFormula,
   measureAngle,
@@ -19,6 +19,10 @@ import {
   setDihedralAngle,
 } from './chemistry/geometryEdit';
 import {
+  parseClipboardStructure,
+  type ImportedMoleculeResult,
+} from './chemistry/moleculeImport';
+import {
   addAutoHydrogens,
   applyBondWithValence,
   attachAtomWithValence,
@@ -28,6 +32,7 @@ import { runUffInWorker } from './workers/computeClient';
 import { evaluateEspGrid, evaluateMoGrid, formatMoTag } from './chemistry/moEvaluator';
 import { BottomDrawer } from './components/BottomDrawer';
 import { CompChemModal } from './components/CompChemModal';
+import { ImportMoleculeModal } from './components/ImportMoleculeModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
 import { LogAnalysisView } from './components/LogAnalysisView';
 import { RightInfoSidebar } from './components/RightInfoSidebar';
@@ -78,21 +83,21 @@ const PREFS_KEY = 'eigenblick:prefs:v3';
 const INITIAL_SETTINGS: RenderSettings = {
   preset: 'glossy-ball-stick',
   outputPreset: 'standard',
-  canvasBgId: 'slate',
+  canvasBgId: 'white',
   atomScale: RENDER_PRESETS['glossy-ball-stick'].defaultAtomScale,
   bondScale: RENDER_PRESETS['glossy-ball-stick'].defaultBondScale,
   outlineWidth: RENDER_PRESETS['glossy-ball-stick'].defaultOutlineWidth,
-  ambientIntensity: 0.55,
-  lightIntensity: 1.1,
+  ambientIntensity: 0.62,
+  lightIntensity: 1.08,
   showLabels: false,
   labelMode: 'symbol-index',
-  showDipole: true,
+  showDipole: false,
   showIso: true,
   isoValue: 0.045,
   isoOpacity: 0.68,
   isoPosColor: '#4f7cff',
   isoNegColor: '#e85a5a',
-  showModeVectors: true,
+  showModeVectors: false,
   modeAmplitude: 1.0,
   modeSpeed: 1.0,
   customColors: {},
@@ -133,7 +138,7 @@ export default function App() {
   const saved = useRef(loadSavedPrefs()).current;
 
   const [lang, setLang] = useState<Lang>(saved.lang ?? 'es');
-  const [themeMode, setThemeMode] = useState<ThemeMode>(saved.themeMode ?? 'dark');
+  const [themeMode, setThemeMode] = useState<ThemeMode>(saved.themeMode ?? 'light');
   const [customThemes, setCustomThemes] = useState<CustomThemes>(
     saved.customThemes ?? { dark: {}, light: {} }
   );
@@ -143,12 +148,12 @@ export default function App() {
   const [uiScale, setUiScale] = useState<number>(saved.uiScale ?? 100);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [compChemOpen, setCompChemOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [closePromptTarget, setClosePromptTarget] = useState<'app' | string | null>(null);
   const [activeView, setActiveView] = useState<'viewer' | 'log'>('viewer');
   const [projection, setProjection] = useState<CameraProjection>(saved.projection ?? 'perspective');
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
-  const [modeTabsOpen, setModeTabsOpen] = useState(true);
   const [projectTabsOpen, setProjectTabsOpen] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('pes');
@@ -227,7 +232,7 @@ export default function App() {
     const safeBg: CanvasBgId =
       rawBg === 'custom' || (rawBg && rawBg in CANVAS_BGS)
         ? (rawBg as CanvasBgId)
-        : 'slate';
+        : 'white';
     return {
       ...INITIAL_SETTINGS,
       outputPreset: safeOp,
@@ -625,6 +630,83 @@ export default function App() {
     [openDocInWorkspace]
   );
 
+  const handleImportedMolecule = useCallback(
+    (result: ImportedMoleculeResult) => {
+      const doc = docFromDataset(result.dataset, 0);
+      doc.customBonds = result.bonds;
+      openDocInWorkspace(doc);
+      setToolMode('orbit');
+      setActiveView('viewer');
+      showToast(`${t(lang, 'importLoadedToast')}: ${result.dataset.name} (${result.sourceLabel})`);
+      if (result.needsUffRelax && result.dataset.frames[0]?.atoms.length >= 2) {
+        const initialAtoms = result.dataset.frames[0].atoms;
+        void runUffInWorker(initialAtoms, result.bonds ?? undefined, 90).then((relaxed) => {
+          applyAtomsRaw(relaxed.atoms, result.bonds);
+        });
+      }
+    },
+    [openDocInWorkspace, showToast, lang, applyAtomsRaw]
+  );
+
+  const loadPastedText = useCallback(
+    (rawText: string, silentIfInvalid = false): boolean => {
+      const parsed = parseClipboardStructure(rawText);
+      if (!parsed) {
+        if (!silentIfInvalid) {
+          showToast(t(lang, 'ctxNoClipboardMol'), true);
+        }
+        return false;
+      }
+      const doc = docFromDataset(parsed.dataset, parsed.dataset.frames.length - 1);
+      doc.customBonds = parsed.bonds;
+      openDocInWorkspace(doc);
+      setToolMode('orbit');
+      setActiveView('viewer');
+      showToast(`${t(lang, 'pastedToast')} (${parsed.dataset.summary.formula || parsed.dataset.name})`);
+      return true;
+    },
+    [openDocInWorkspace, showToast, lang]
+  );
+
+  const handleContextPasteXyz = useCallback(() => {
+    if (!navigator.clipboard?.readText) {
+      showToast(t(lang, 'ctxNoClipboardMol'), true);
+      return;
+    }
+    void navigator.clipboard
+      .readText()
+      .then((text) => {
+        loadPastedText(text, false);
+      })
+      .catch(() => {
+        showToast(t(lang, 'ctxNoClipboardMol'), true);
+      });
+  }, [loadPastedText, showToast, lang]);
+
+  // Global Ctrl/Cmd+V paste listener for instant XYZ / MOL / PDB loading
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (settingsOpen || compChemOpen || importOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain');
+      if (!text) return;
+      if (loadPastedText(text, true)) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [settingsOpen, compChemOpen, importOpen, loadPastedText]);
+
   const handleStartBuilding = useCallback(() => {
     setShowWelcomeOverlay(false);
     setToolMode('add');
@@ -836,6 +918,86 @@ export default function App() {
       return Array.from(set);
     });
   }, [selectedAtoms]);
+
+  const handleContextReplaceElement = useCallback(
+    (atomIdx: number, el: string) => {
+      if (!atoms[atomIdx]) return;
+      updateCurrentAtoms(atoms.map((a, i) => (i === atomIdx ? { ...a, element: el } : a)));
+    },
+    [atoms, updateCurrentAtoms]
+  );
+
+  const handleContextAttachAtom = useCallback(
+    (atomIdx: number) => {
+      if (!atoms[atomIdx]) return;
+      if (activeFragment) {
+        const res = attachFragmentWithValence(atoms, customBonds, activeFragment, atomIdx, autoAdjustH);
+        updateCurrentAtoms(res.atoms, res.customBonds);
+        return;
+      }
+      const res = attachAtomWithValence(atoms, customBonds, atomIdx, activeElement, autoAdjustH);
+      updateCurrentAtoms(res.atoms, res.customBonds);
+    },
+    [atoms, customBonds, activeFragment, activeElement, autoAdjustH, updateCurrentAtoms]
+  );
+
+  const handleContextToggleFreeze = useCallback((atomIdx: number) => {
+    setFrozenAtoms((prev) =>
+      prev.includes(atomIdx) ? prev.filter((i) => i !== atomIdx) : [...prev, atomIdx]
+    );
+  }, []);
+
+  const handleContextSelectAtom = useCallback(
+    (atomIdx: number) => {
+      setSelectedAtoms((prev) => {
+        if (prev[prev.length - 1] === atomIdx) return prev;
+        const next = prev.includes(atomIdx) ? prev.filter((i) => i !== atomIdx) : [...prev, atomIdx];
+        if (next.length >= 2) {
+          const slice = next.slice(-Math.min(4, next.length));
+          let newMeas: Measurement | null = null;
+          if (slice.length === 2) {
+            newMeas = {
+              id: `${Date.now()}-${Math.random()}`,
+              kind: 'distance',
+              atoms: slice,
+              value: measureDistance(atoms[slice[0]], atoms[slice[1]]),
+              visible: true,
+            };
+          } else if (slice.length === 3) {
+            newMeas = {
+              id: `${Date.now()}-${Math.random()}`,
+              kind: 'angle',
+              atoms: slice,
+              value: measureAngle(atoms[slice[0]], atoms[slice[1]], atoms[slice[2]]),
+              visible: true,
+            };
+          } else if (slice.length === 4) {
+            newMeas = {
+              id: `${Date.now()}-${Math.random()}`,
+              kind: 'dihedral',
+              atoms: slice,
+              value: measureDihedral(atoms[slice[0]], atoms[slice[1]], atoms[slice[2]], atoms[slice[3]]),
+              visible: true,
+            };
+          }
+          if (newMeas) setMeasurements((ms) => [...ms, newMeas!]);
+          return slice.length === 4 ? [] : slice;
+        }
+        return next;
+      });
+    },
+    [atoms]
+  );
+
+  const handleContextDeleteAtom = useCallback(
+    (atomIdx: number) => {
+      if (!atoms[atomIdx]) return;
+      setSelectedAtoms([]);
+      setBondStartAtom(null);
+      updateCurrentAtoms(atoms.filter((_, i) => i !== atomIdx), null);
+    },
+    [atoms, updateCurrentAtoms]
+  );
 
   const handleAddAtomEmpty = useCallback(
     (pos: Vec3) => {
@@ -1075,46 +1237,6 @@ export default function App() {
     setSettings(INITIAL_SETTINGS);
   }, []);
 
-  const modeTabsBar = modeTabsOpen ? (
-    <div className="mode-tabs-bar">
-      <div className="mode-tabs">
-        <button
-          type="button"
-          className={`mode-tab ${activeView === 'viewer' ? 'active' : ''}`}
-          onClick={() => setActiveView('viewer')}
-        >
-          <Box size={16} />
-          <span>{t(lang, 'tabView3D')}</span>
-        </button>
-        <button
-          type="button"
-          className={`mode-tab ${activeView === 'log' ? 'active' : ''}`}
-          onClick={() => setActiveView('log')}
-        >
-          <FileText size={16} />
-          <span>{t(lang, 'tabLogAnalysis')}</span>
-        </button>
-      </div>
-      <button
-        type="button"
-        className="icon-xs mode-tabs-collapse"
-        onClick={() => setModeTabsOpen(false)}
-        title={t(lang, 'collapsePanel')}
-      >
-        <ChevronUp size={15} />
-      </button>
-    </div>
-  ) : (
-    <button
-      type="button"
-      className="mode-tabs-expand-rail"
-      onClick={() => setModeTabsOpen(true)}
-      title={t(lang, 'expandPanel')}
-    >
-      <ChevronDown size={15} />
-    </button>
-  );
-
   return (
     <div className={`app theme-${effectiveTheme}`}>
       <TopBar
@@ -1124,7 +1246,10 @@ export default function App() {
         onToggleTheme={() => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark')}
         uiScale={uiScale}
         onChangeUiScale={setUiScale}
+        activeView={activeView}
+        onChangeActiveView={setActiveView}
         onNewMolecule={handleNewMolecule}
+        onOpenImport={() => setImportOpen(true)}
         onOpenCompChem={() => setCompChemOpen(true)}
         onOpenFile={handleOpenFile}
         onExportPng={handleExportPng}
@@ -1201,7 +1326,6 @@ export default function App() {
             )}
 
             <main className="center-stage">
-              {modeTabsBar}
               <Viewport3D
                 ref={viewportRef}
                 lang={lang}
@@ -1214,6 +1338,7 @@ export default function App() {
                 fitKey={dataset.id}
                 settings={settings}
                 toolMode={toolMode}
+                activeElement={activeElement}
                 activeFragmentLabel={
                   activeFragment
                     ? FRAGMENT_TEMPLATES.find((f) => f.id === activeFragment)?.label ?? null
@@ -1240,6 +1365,15 @@ export default function App() {
                 onDropFile={handleOpenFile}
                 onLoadDemo={handleLoadDemo}
                 onStartBuilding={handleStartBuilding}
+                onOpenImport={() => setImportOpen(true)}
+                onContextReplaceElement={handleContextReplaceElement}
+                onContextAttachAtom={handleContextAttachAtom}
+                onContextToggleFreeze={handleContextToggleFreeze}
+                onContextSelectAtom={handleContextSelectAtom}
+                onContextDeleteAtom={handleContextDeleteAtom}
+                onContextPasteXyz={handleContextPasteXyz}
+                onAutoH={handleAutoH}
+                onOptimizeUff={handleOptimizeUff}
                 showEmptyOverlay={showWelcomeOverlay}
               />
 
@@ -1256,7 +1390,9 @@ export default function App() {
                 onToggleTrajPlay={() => setTrajPlaying((p) => !p)}
                 energyUnit={energyUnit}
                 onChangeEnergyUnit={setEnergyUnit}
+                activeModeIndex={activeModeIndex}
                 onSelectMode={(idx) => { setActiveModeIndex(idx); setModePlaying(idx !== null); }}
+                onNotify={(msg) => showToast(msg)}
               />
 
               {projectTabsOpen ? (
@@ -1355,23 +1491,22 @@ export default function App() {
           </>
         ) : (
           <div className="log-view-stage">
-            {modeTabsBar}
             <LogAnalysisView
-            lang={lang}
-            dataset={dataset}
-            frameIndex={frameIndex}
-            energyUnit={energyUnit}
-            onJumpToFrame={(i) => {
-              setFrameIndex(i);
-              setCustomBonds(null);
-              setActiveView('viewer');
-            }}
-            onJumpToMode={(idx) => {
-              setActiveModeIndex(idx);
-              setModePlaying(true);
-              setActiveView('viewer');
-            }}
-            onNotify={(msg) => showToast(msg)}
+              lang={lang}
+              dataset={dataset}
+              frameIndex={frameIndex}
+              energyUnit={energyUnit}
+              onJumpToFrame={(i) => {
+                setFrameIndex(i);
+                setCustomBonds(null);
+                setActiveView('viewer');
+              }}
+              onJumpToMode={(idx) => {
+                setActiveModeIndex(idx);
+                setModePlaying(true);
+                setActiveView('viewer');
+              }}
+              onNotify={(msg) => showToast(msg)}
             />
           </div>
         )}
@@ -1416,6 +1551,13 @@ export default function App() {
         defaultCharge={dataset.summary.charge ?? 0}
         defaultMult={dataset.summary.multiplicity ?? 1}
         onNotify={(msg) => showToast(msg)}
+      />
+
+      <ImportMoleculeModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        lang={lang}
+        onImported={handleImportedMolecule}
       />
 
       {closePromptTarget !== null && (

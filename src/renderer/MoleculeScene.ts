@@ -54,6 +54,12 @@ export interface SelectionBoxRect {
   h: number;
 }
 
+export interface SceneContextMenuInfo {
+  atomIndex: number | null;
+  x: number;
+  y: number;
+}
+
 export interface SceneCallbacks {
   onAtomClick: (atomIndex: number, shiftKey: boolean, direction?: Vec3) => void;
   onAtomsMoveEnd: (updates: { idx: number; pos: Vec3 }[]) => void;
@@ -61,6 +67,8 @@ export interface SceneCallbacks {
   onBoxSelectRect: (rect: SelectionBoxRect | null) => void;
   onBoxSelectEnd: (atomIndices: number[], additive: boolean) => void;
   onProjectedLabels: (labels: ProjectedLabel[]) => void;
+  onContextMenu?: (info: SceneContextMenuInfo) => void;
+  onCameraStart?: () => void;
 }
 
 export class MoleculeScene {
@@ -95,7 +103,6 @@ export class MoleculeScene {
   private toonGradient: THREE.DataTexture;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl = false;
-  private lastSoftwareRender = 0;
 
   private baseAtoms: Atom[] = [];
   private displacedAtoms: Atom[] = [];
@@ -130,11 +137,17 @@ export class MoleculeScene {
 
   private settings: RenderSettings;
   private rafId = 0;
+  private afterDrawTimer = 0;
+  private renderBusy = false;
+  private renderDirty = false;
+  private dampingFrames = 0;
   private lastTime = 0;
+  private lastHoverRaycast = 0;
   private labelFrameCounter = 0;
   private lastLabelSignature = '';
   private resizeObserver: ResizeObserver;
   private pointerDownPos = { x: 0, y: 0 };
+  private rightDownPos: { x: number; y: number } | null = null;
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private disposed = false;
@@ -232,15 +245,40 @@ export class MoleculeScene {
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
     this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored, false);
+
+    this.controls.addEventListener('change', this.handleControlsChange);
+    this.controls.addEventListener('start', this.handleControlsStart);
+    this.controls.addEventListener('end', this.handleControlsEnd);
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
 
     this.lastTime = performance.now();
-    this.animate(this.lastTime);
+    this.requestRender();
   }
+
+  private handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  private handleControlsStart = () => {
+    this.callbacks.onCameraStart?.();
+    this.requestRender();
+  };
+
+  private handleControlsChange = () => {
+    this.requestRender();
+  };
+
+  private handleControlsEnd = () => {
+    if (this.controls.enableDamping) {
+      this.dampingFrames = 26;
+      this.requestRender();
+    }
+  };
 
   private setPointerNdc(e: PointerEvent) {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -257,6 +295,7 @@ export class MoleculeScene {
     this.perspCamera.updateProjectionMatrix();
     this.updateOrthoFrustum(width / height);
     this.emitLabels();
+    this.requestRender();
   }
 
   private updateOrthoFrustum(aspect: number) {
@@ -282,12 +321,14 @@ export class MoleculeScene {
     this.rebuildModeVectors();
     this.rebuildOverlays();
     this.rebuildIsosurface(true);
+    this.requestRender();
   };
 
   private clearHover() {
     if (this.hoveredAtomIdx !== null) {
       this.hoveredAtomIdx = null;
       this.clearGroup(this.hoverGroup);
+      this.requestRender();
     }
   }
 
@@ -318,6 +359,7 @@ export class MoleculeScene {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(a.x, a.y, a.z);
     this.hoverGroup.add(mesh);
+    this.requestRender();
   }
 
   private updateAddPreview(origin: THREE.Vector3, target: THREE.Vector3) {
@@ -354,6 +396,7 @@ export class MoleculeScene {
     const sphere = new THREE.Mesh(sphereGeo, sphereMat);
     sphere.position.copy(tip);
     this.previewGroup.add(sphere);
+    this.requestRender();
   }
 
   private handlePointerLeave = () => {
@@ -386,6 +429,10 @@ export class MoleculeScene {
 
   private handlePointerDown = (e: PointerEvent) => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    if (e.button === 2) {
+      this.rightDownPos = { x: e.clientX, y: e.clientY };
+      return;
+    }
 
     if (e.button === 0 && this.toolMode === 'select') {
       const rect = this.renderer.domElement.getBoundingClientRect();
@@ -527,11 +574,12 @@ export class MoleculeScene {
         this.syncAtomPositions();
         this.rebuildSelection();
         this.rebuildOverlays();
+        this.requestRender();
       }
       return;
     }
 
-    // Subtle hover highlight in interactive editing tools when no button is pressed
+    // Subtle hover highlight in interactive editing tools when no button is pressed (throttled)
     if (
       e.buttons === 0 &&
       this.atomMeshes.length > 0 &&
@@ -541,6 +589,9 @@ export class MoleculeScene {
         this.toolMode === 'delete' ||
         this.toolMode === 'select')
     ) {
+      const now = performance.now();
+      if (now - this.lastHoverRaycast < 36) return;
+      this.lastHoverRaycast = now;
       this.setPointerNdc(e);
       this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
       const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
@@ -666,6 +717,31 @@ export class MoleculeScene {
       return;
     }
 
+    if (e.button === 2) {
+      const down = this.rightDownPos;
+      this.rightDownPos = null;
+      if (down && this.callbacks.onContextMenu) {
+        const rdx = e.clientX - down.x;
+        const rdy = e.clientY - down.y;
+        if (rdx * rdx + rdy * rdy <= 25) {
+          this.setPointerNdc(e);
+          this.raycaster.setFromCamera(this.pointerNdc, this.activeCamera);
+          const hits = this.raycaster.intersectObjects(this.atomMeshes, false);
+          const atomIndex =
+            hits.length > 0 && typeof hits[0].object.userData.atomIndex === 'number'
+              ? (hits[0].object.userData.atomIndex as number)
+              : null;
+          const rect = this.renderer.domElement.getBoundingClientRect();
+          this.callbacks.onContextMenu({
+            atomIndex,
+            x: e.clientX - rect.left,
+            y: e.clientY - rect.top,
+          });
+        }
+      }
+      return;
+    }
+
     if (e.button !== 0) return;
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
@@ -783,6 +859,7 @@ export class MoleculeScene {
     }
     this.controls.update();
     this.emitLabels();
+    this.requestRender();
   }
 
   public setCameraAxis(axis: 'x' | 'y' | 'z' | 'fit') {
@@ -823,6 +900,27 @@ export class MoleculeScene {
     }
     this.controls.update();
     this.emitLabels();
+    this.requestRender();
+  }
+
+  public focusAtom(idx: number) {
+    const atom = this.displacedAtoms[idx];
+    if (!atom) return;
+    const target = new THREE.Vector3(atom.x, atom.y, atom.z);
+    const offset = this.activeCamera.position.clone().sub(this.controls.target);
+    const desiredDist = Math.min(Math.max(offset.length(), 3.6), 6.5);
+    if (offset.lengthSq() < 0.01) offset.set(0.3, 0.25, 1);
+    offset.normalize().multiplyScalar(desiredDist);
+    this.controls.target.copy(target);
+    this.activeCamera.position.copy(target).add(offset);
+    if (this.projection === 'orthographic') {
+      this.updateOrthoFrustum(
+        Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight)
+      );
+    }
+    this.controls.update();
+    this.emitLabels();
+    this.requestRender();
   }
 
   public setTheme(_theme: 'dark' | 'light') {
@@ -832,12 +930,14 @@ export class MoleculeScene {
     this.rebuildSelection();
     this.rebuildModeVectors();
     this.rebuildOverlays();
+    this.requestRender();
   }
 
   public refreshAccent() {
     this.rebuildSelection();
     this.rebuildModeVectors();
     this.rebuildOverlays();
+    this.requestRender();
   }
 
   private getEffectiveBgHex(): string {
@@ -907,6 +1007,7 @@ export class MoleculeScene {
     this.rebuildModeVectors();
     this.rebuildOverlays();
     this.emitLabels();
+    this.requestRender();
   }
 
   public setGeometry(atoms: Atom[], dipoleVector?: Vec3, shouldFit = false, bondsOverride?: Bond[] | null) {
@@ -922,6 +1023,7 @@ export class MoleculeScene {
     this.rebuildOverlays();
     if (shouldFit) this.setCameraAxis('fit');
     this.emitLabels();
+    this.requestRender();
   }
 
   public setCube(cube: CubeVolume | null) {
@@ -929,22 +1031,26 @@ export class MoleculeScene {
     this.lastIsoKey = '';
     this.lastIsoCube = null;
     this.rebuildIsosurface(true);
+    this.requestRender();
   }
 
   public setSelectedAtoms(indices: number[]) {
     this.selectedAtoms = indices;
     this.rebuildSelection();
+    this.requestRender();
   }
 
   public setFrozenAtoms(indices: number[]) {
     this.frozenAtoms = indices;
     this.rebuildSelection();
+    this.requestRender();
   }
 
   public setMeasurements(measurements: Measurement[]) {
     this.measurements = measurements;
     this.rebuildOverlays();
     this.emitLabels();
+    this.requestRender();
   }
 
   public setVibrationalMode(mode: VibrationalMode | null, playing: boolean) {
@@ -955,9 +1061,11 @@ export class MoleculeScene {
       this.displacedAtoms = this.baseAtoms.map((a) => ({ ...a }));
       this.syncAtomPositions();
     }
+    this.lastTime = performance.now();
     this.rebuildModeVectors();
     this.rebuildOverlays();
     this.emitLabels();
+    this.requestRender();
   }
 
   private clearGroup(group: THREE.Group) {
@@ -1461,6 +1569,7 @@ export class MoleculeScene {
         mesh.userData = { lobeSign: job.sign };
         this.isoGroup.add(mesh);
       });
+      this.requestRender();
     });
   }
 
@@ -1472,6 +1581,7 @@ export class MoleculeScene {
         else if (child.userData.lobeSign === -1) child.material.color.set(this.settings.isoNegColor);
       }
     }
+    this.requestRender();
   }
 
   private computeProjectedLabels(): ProjectedLabel[] {
@@ -1561,42 +1671,95 @@ export class MoleculeScene {
     this.callbacks.onProjectedLabels(labels);
   }
 
-  private animate = (now: number) => {
+  private afterDraw(cb: () => void) {
     if (this.disposed) return;
-    this.rafId = requestAnimationFrame(this.animate);
-    if (this.isSoftwareGl && now - this.lastSoftwareRender < 32) {
-      return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (gl && typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.afterDrawTimer = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.afterDrawTimer = window.setTimeout(cb, 80);
+        }
+      };
+      this.afterDrawTimer = window.setTimeout(poll, 5);
+    } else {
+      this.afterDrawTimer = window.setTimeout(cb, 80);
     }
-    this.lastSoftwareRender = now;
-    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
-    this.lastTime = now;
+  }
 
-    if (
+  private isModeAnimating(): boolean {
+    return Boolean(
       this.activeMode &&
       this.modePlaying &&
       this.draggingAtomIdx === null &&
       this.activeMode.displacements.length === this.baseAtoms.length
-    ) {
-      this.modePhase += dt * 4.2 * this.settings.modeSpeed;
-      const amp = Math.sin(this.modePhase) * 0.65 * this.settings.modeAmplitude;
-      for (let i = 0; i < this.baseAtoms.length; i += 1) {
-        const b = this.baseAtoms[i];
-        const d = this.activeMode.displacements[i];
-        this.displacedAtoms[i].x = b.x + d[0] * amp;
-        this.displacedAtoms[i].y = b.y + d[1] * amp;
-        this.displacedAtoms[i].z = b.z + d[2] * amp;
+    );
+  }
+
+  public requestRender = () => {
+    if (this.disposed) return;
+    if (this.renderBusy) {
+      this.renderDirty = true;
+      return;
+    }
+    this.renderBusy = true;
+    this.rafId = requestAnimationFrame((now) => {
+      if (this.disposed) return;
+      this.renderDirty = false;
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      this.lastTime = now;
+
+      const animatingMode = this.isModeAnimating();
+      if (animatingMode && this.activeMode) {
+        this.modePhase += dt * 4.2 * this.settings.modeSpeed;
+        const amp = Math.sin(this.modePhase) * 0.65 * this.settings.modeAmplitude;
+        for (let i = 0; i < this.baseAtoms.length; i += 1) {
+          const b = this.baseAtoms[i];
+          const d = this.activeMode.displacements[i];
+          this.displacedAtoms[i].x = b.x + d[0] * amp;
+          this.displacedAtoms[i].y = b.y + d[1] * amp;
+          this.displacedAtoms[i].z = b.z + d[2] * amp;
+        }
+        this.syncAtomPositions();
+        this.rebuildSelection();
       }
-      this.syncAtomPositions();
-      this.rebuildSelection();
-    }
 
-    this.controls.update();
-    this.renderer.render(this.scene, this.activeCamera);
+      this.controls.update();
+      this.renderer.render(this.scene, this.activeCamera);
 
-    this.labelFrameCounter += 1;
-    if (this.labelFrameCounter % 2 === 0) {
-      this.emitLabels();
-    }
+      this.labelFrameCounter += 1;
+      if (!animatingMode || this.labelFrameCounter % 2 === 0) {
+        this.emitLabels();
+      }
+
+      if (this.dampingFrames > 0) {
+        this.dampingFrames -= 1;
+        this.renderDirty = true;
+      }
+
+      const done = () => {
+        if (this.disposed) return;
+        this.renderBusy = false;
+        if (this.renderDirty || this.isModeAnimating()) {
+          this.requestRender();
+        }
+      };
+
+      if (this.isSoftwareGl) {
+        this.afterDraw(done);
+      } else {
+        done();
+      }
+    });
   };
 
   public exportPng(options: ExportOptions): string {
@@ -1754,12 +1917,17 @@ export class MoleculeScene {
     this.isoRequestId += 1;
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    window.clearTimeout(this.afterDrawTimer);
     this.resizeObserver.disconnect();
+    this.controls.removeEventListener('change', this.handleControlsChange);
+    this.controls.removeEventListener('start', this.handleControlsStart);
+    this.controls.removeEventListener('end', this.handleControlsEnd);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
     this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost, false);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.controls.dispose();

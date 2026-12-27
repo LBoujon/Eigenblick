@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Activity, CheckCircle2, Copy, FileText, Layers, Search, Sparkles, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, Copy, FileSpreadsheet, FileText, Layers, Search, Sparkles, XCircle } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree } from '../chemistry/units';
+import { downloadCsv, sanitizeFilename } from '../export/dataExport';
 import { t } from '../i18n';
 import type { ChemDataset, EnergyUnit, Lang } from '../types';
 
@@ -61,6 +62,94 @@ export function LogAnalysisView({
     } catch {
       onNotify(t(lang, 'copiedXyz'));
     }
+  };
+
+  const baseName = sanitizeFilename(dataset.name, 'eigenblick');
+
+  const exportEnergiesCsv = () => {
+    downloadCsv(
+      `${baseName}_energies.csv`,
+      ['Frame', 'Label', 'SCF_Ha', `Delta_E_${energyUnit}`],
+      frames.map((f, idx) => {
+        const rel = f.energy !== undefined ? convertEnergy(f.energy - minEnergy, energyUnit) : '';
+        return [
+          idx + 1,
+          f.label ?? `Step ${idx + 1}`,
+          f.energy !== undefined ? f.energy.toFixed(8) : '',
+          typeof rel === 'number' ? rel.toFixed(6) : '',
+        ];
+      })
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
+  };
+
+  const exportMullikenCsv = () => {
+    downloadCsv(
+      `${baseName}_mulliken.csv`,
+      ['Index', 'Element', 'Mulliken_Charge_e'],
+      currentAtoms.map((a, idx) => [idx + 1, a.element, a.charge !== undefined ? a.charge.toFixed(5) : ''])
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
+  };
+
+  const exportCoordsCsv = () => {
+    const headers = hasCharges
+      ? ['Index', 'Element', 'X_Angstrom', 'Y_Angstrom', 'Z_Angstrom', 'Mulliken_Charge_e']
+      : ['Index', 'Element', 'X_Angstrom', 'Y_Angstrom', 'Z_Angstrom'];
+    downloadCsv(
+      `${baseName}_coordinates.csv`,
+      headers,
+      currentAtoms.map((a, idx) =>
+        hasCharges
+          ? [idx + 1, a.element, a.x.toFixed(6), a.y.toFixed(6), a.z.toFixed(6), a.charge !== undefined ? a.charge.toFixed(5) : '']
+          : [idx + 1, a.element, a.x.toFixed(6), a.y.toFixed(6), a.z.toFixed(6)]
+      )
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
+  };
+
+  const exportConvergenceCsv = () => {
+    downloadCsv(
+      `${baseName}_convergence.csv`,
+      ['Step', 'Max_Force', 'Max_Force_OK', 'RMS_Force', 'RMS_Force_OK', 'Max_Disp', 'Max_Disp_OK', 'RMS_Disp', 'RMS_Disp_OK', 'Delta_E_Ha'],
+      convSteps.map((c) => [
+        c.step,
+        c.maxForce ?? '',
+        c.maxForceConverged ?? '',
+        c.rmsForce ?? '',
+        c.rmsForceConverged ?? '',
+        c.maxDisp ?? '',
+        c.maxDispConverged ?? '',
+        c.rmsDisp ?? '',
+        c.rmsDispConverged ?? '',
+        c.energyChange ?? '',
+      ])
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
+  };
+
+  const exportModesCsv = () => {
+    downloadCsv(
+      `${baseName}_frequencies.csv`,
+      ['Mode', 'Frequency_cm-1', 'Imaginary', 'IR_Intensity_km_mol'],
+      modes.map((m) => [m.index, m.frequency.toFixed(2), m.frequency < 0, m.irIntensity.toFixed(4)])
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
+  };
+
+  const exportTddftCsv = () => {
+    downloadCsv(
+      `${baseName}_tddft.csv`,
+      ['State', 'Energy_eV', 'Wavelength_nm', 'Oscillator_Strength', 'Label'],
+      excitedStates.map((st) => [
+        `S${st.state}`,
+        st.energyEv.toFixed(4),
+        st.wavelengthNm.toFixed(2),
+        st.oscillatorStrength.toFixed(5),
+        st.label ?? '',
+      ])
+    );
+    onNotify(t(lang, 'exportedCsvToast'));
   };
 
   return (
@@ -158,7 +247,13 @@ export function LogAnalysisView({
               <div className="log-card">
                 <div className="log-card-head">
                   <h3>{t(lang, 'energiesTable')}</h3>
-                  <span className="count-pill">{frames.length}</span>
+                  <div className="log-head-actions">
+                    <span className="mono-sm muted-meta">{frames.length}</span>
+                    <button type="button" className="mini-btn" onClick={exportEnergiesCsv}>
+                      <FileSpreadsheet size={12} />
+                      <span>{t(lang, 'exportCsv')}</span>
+                    </button>
+                  </div>
                 </div>
                 <table className="log-table">
                   <thead>
@@ -196,6 +291,10 @@ export function LogAnalysisView({
               <div className="log-card">
                 <div className="log-card-head">
                   <h3>{t(lang, 'mullikenTitle')}</h3>
+                  <button type="button" className="mini-btn" onClick={exportMullikenCsv}>
+                    <FileSpreadsheet size={12} />
+                    <span>{t(lang, 'exportCsv')}</span>
+                  </button>
                 </div>
                 <table className="log-table">
                   <thead>
@@ -239,10 +338,16 @@ export function LogAnalysisView({
           <div className="log-card">
             <div className="log-card-head">
               <h3>{t(lang, 'coordsTitle')}</h3>
-              <button type="button" className="mini-btn" onClick={handleCopyXyz}>
-                <Copy size={12} />
-                <span>{t(lang, 'copyXyz')}</span>
-              </button>
+              <div className="log-head-actions">
+                <button type="button" className="mini-btn" onClick={handleCopyXyz}>
+                  <Copy size={12} />
+                  <span>{t(lang, 'copyXyz')}</span>
+                </button>
+                <button type="button" className="mini-btn" onClick={exportCoordsCsv}>
+                  <FileSpreadsheet size={12} />
+                  <span>{t(lang, 'exportCsv')}</span>
+                </button>
+              </div>
             </div>
             <table className="log-table">
               <thead>
@@ -279,7 +384,13 @@ export function LogAnalysisView({
           <div className="log-card">
             <div className="log-card-head">
               <h3>{t(lang, 'convergenceTitle')}</h3>
-              <span className="count-pill">{convSteps.length}</span>
+              <div className="log-head-actions">
+                <span className="mono-sm muted-meta">{convSteps.length}</span>
+                <button type="button" className="mini-btn" onClick={exportConvergenceCsv}>
+                  <FileSpreadsheet size={12} />
+                  <span>{t(lang, 'exportCsv')}</span>
+                </button>
+              </div>
             </div>
             <table className="log-table">
               <thead>
@@ -328,6 +439,10 @@ export function LogAnalysisView({
           <div className="log-card">
             <div className="log-card-head">
               <h3>{t(lang, 'modes')}</h3>
+              <button type="button" className="mini-btn" onClick={exportModesCsv}>
+                <FileSpreadsheet size={12} />
+                <span>{t(lang, 'exportCsv')}</span>
+              </button>
             </div>
             <table className="log-table">
               <thead>
@@ -366,6 +481,10 @@ export function LogAnalysisView({
           <div className="log-card">
             <div className="log-card-head">
               <h3>{t(lang, 'excitedStatesTitle')}</h3>
+              <button type="button" className="mini-btn" onClick={exportTddftCsv}>
+                <FileSpreadsheet size={12} />
+                <span>{t(lang, 'exportCsv')}</span>
+              </button>
             </div>
             <table className="log-table">
               <thead>

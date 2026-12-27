@@ -259,15 +259,15 @@ test('uffOptimizer lowers stretched bond energy and addAutoHydrogens saturates c
   assert.equal(withH.filter((a) => a.element === 'H').length, 4);
 });
 
-test('gifEncoder produces valid GIF89a animated header and Radicraft themes are loaded', () => {
+test('gifEncoder produces valid GIF89a animated header and Eigenblick themes are loaded', () => {
   const frameA = new Uint8ClampedArray(4 * 4 * 4).fill(255);
   const frameB = new Uint8ClampedArray(4 * 4 * 4);
   for (let i = 0; i < frameB.length; i += 4) { frameB[i] = 93; frameB[i + 1] = 110; frameB[i + 2] = 229; frameB[i + 3] = 255; }
   const gif = encodeAnimatedGif(4, 4, [frameA, frameB], 100);
   assert.equal(String.fromCharCode(...gif.slice(0, 6)), 'GIF89a');
   assert.equal(gif[gif.length - 1], 0x3b);
-  assert.equal(DARK_THEME_PRESETS.length, 5);
-  assert.equal(LIGHT_THEME_PRESETS.length, 5);
+  assert.equal(DARK_THEME_PRESETS.length, 6);
+  assert.equal(LIGHT_THEME_PRESETS.length, 6);
 });
 
 test('periodic table has all 118 elements and searchElements finds by symbol, Spanish/English name, and Z', () => {

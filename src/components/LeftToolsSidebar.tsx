@@ -115,7 +115,7 @@ export function LeftToolsSidebar({
 }: LeftToolsSidebarProps) {
   const [openSec, setOpenSec] = useState({
     tools: true,
-    style: true,
+    style: false,
     visual: false,
     orbital: true,
   });
@@ -225,143 +225,151 @@ export function LeftToolsSidebar({
                 </div>
               )}
 
-              {/* Explicit Bond Type Selector */}
-              <div className="bond-selector-block">
-                <div className="sub-label">{t(lang, 'bondOptions')}</div>
-                <div className="bond-kind-grid">
-                  {bondKinds.map((bk) => (
-                    <button
-                      key={bk.id}
-                      type="button"
-                      className={`bond-kind-btn ${toolMode === 'bond' && bondToolKind === bk.id ? 'active' : ''}`}
-                      onClick={() => {
-                        onChangeBondToolKind(bk.id);
-                        onChangeToolMode('bond');
-                      }}
-                      title={t(lang, bk.labelKey)}
-                    >
-                      <span className="bond-glyph">{bk.glyph}</span>
-                      <span>{t(lang, bk.labelKey)}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Pinned Quick Elements Palette */}
-              <div className="el-palette">
-                {pinnedElements.map((sym) => {
-                  const isDefault = DEFAULT_PINNED_ELEMENTS.includes(sym);
-                  return (
-                    <div key={sym} className="el-btn-wrap">
+              {/* Contextual Bond Type Selector: shown only when Bond tool is active */}
+              {toolMode === 'bond' && (
+                <div className="bond-selector-block">
+                  <div className="sub-label">{t(lang, 'bondOptions')}</div>
+                  <div className="bond-kind-grid">
+                    {bondKinds.map((bk) => (
                       <button
+                        key={bk.id}
                         type="button"
-                        className={`el-btn ${activeElement === sym && !activeFragment ? 'active' : ''}`}
+                        className={`bond-kind-btn ${bondToolKind === bk.id ? 'active' : ''}`}
                         onClick={() => {
-                          onSelectFragment(null);
-                          onChangeActiveElement(sym);
-                          if (toolMode === 'orbit') onChangeToolMode('add');
+                          onChangeBondToolKind(bk.id);
+                          onChangeToolMode('bond');
                         }}
-                        title={`${sym} — ${lang === 'es' ? getElement(sym).nameEs : getElement(sym).name}`}
+                        title={t(lang, bk.labelKey)}
                       >
-                        {sym}
+                        <span className="bond-glyph">{bk.glyph}</span>
+                        <span>{t(lang, bk.labelKey)}</span>
                       </button>
-                      {!isDefault && (
-                        <button
-                          type="button"
-                          className="el-unpin"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onTogglePinElement(sym);
-                          }}
-                          title={t(lang, 'unpinElement')}
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-              {/* Any-element Periodic Table Search & Pin */}
-              <div className="el-search-wrap">
-                <label className="el-search-box">
-                  <Search size={13} />
-                  <input
-                    type="text"
-                    value={elQuery}
-                    onChange={(e) => setElQuery(e.target.value)}
-                    placeholder={t(lang, 'searchElement')}
-                  />
-                  {elQuery && (
-                    <button type="button" className="icon-xs" onClick={() => setElQuery('')}>
-                      <X size={12} />
-                    </button>
-                  )}
-                </label>
-
-                {searchHits.length > 0 && (
-                  <div className="el-search-results">
-                    {searchHits.map((el) => {
-                      const pinned = pinnedElements.includes(el.symbol);
+              {/* Contextual Elements & Fragments: shown when Add tool is active or atoms are selected */}
+              {(toolMode === 'add' || selectedCount > 0) && (
+                <>
+                  <div className="el-palette">
+                    {pinnedElements.map((sym) => {
+                      const isDefault = DEFAULT_PINNED_ELEMENTS.includes(sym);
                       return (
-                        <div key={el.z} className="el-hit-row">
+                        <div key={sym} className="el-btn-wrap">
                           <button
                             type="button"
-                            className="el-hit-main"
+                            className={`el-btn ${activeElement === sym && !activeFragment ? 'active' : ''}`}
                             onClick={() => {
                               onSelectFragment(null);
-                              onChangeActiveElement(el.symbol);
+                              onChangeActiveElement(sym);
                               if (toolMode === 'orbit') onChangeToolMode('add');
-                              setElQuery('');
                             }}
+                            title={`${sym} — ${lang === 'es' ? getElement(sym).nameEs : getElement(sym).name}`}
                           >
-                            <span className="el-hit-dot" style={{ background: el.cpkColor }} />
-                            <strong>{el.symbol}</strong>
-                            <span className="el-hit-name">
-                              {lang === 'es' ? el.nameEs : el.name}
-                            </span>
-                            <span className="mono-sm el-hit-z">Z={el.z}</span>
+                            {sym}
                           </button>
-                          <button
-                            type="button"
-                            className={`icon-xs ${pinned ? 'pinned-active' : ''}`}
-                            onClick={() => onTogglePinElement(el.symbol)}
-                            title={pinned ? t(lang, 'unpinElement') : t(lang, 'pinElement')}
-                          >
-                            <Pin size={12} />
-                          </button>
+                          {!isDefault && (
+                            <button
+                              type="button"
+                              className="el-unpin"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTogglePinElement(sym);
+                              }}
+                              title={t(lang, 'unpinElement')}
+                            >
+                              ×
+                            </button>
+                          )}
                         </div>
                       );
                     })}
                   </div>
-                )}
-              </div>
 
-              {/* Quick 3D Fragments */}
-              <div className="bond-selector-block">
-                <div className="sub-label">{t(lang, 'quickFragments')}</div>
-                <div className="frag-grid">
-                  {FRAGMENT_TEMPLATES.map((fr) => (
-                    <button
-                      key={fr.id}
-                      type="button"
-                      className={`frag-btn ${toolMode === 'add' && activeFragment === fr.id ? 'active' : ''}`}
-                      onClick={() => {
-                        if (toolMode === 'add' && activeFragment === fr.id) {
-                          onSelectFragment(null);
-                        } else {
-                          onSelectFragment(fr.id);
-                          onChangeToolMode('add');
-                        }
-                      }}
-                      title={`${fr.label} — ${t(lang, 'fragmentHint')}`}
-                    >
-                      {fr.label}
-                    </button>
-                  ))}
+                  {/* Any-element Periodic Table Search & Pin */}
+                  <div className="el-search-wrap">
+                    <label className="el-search-box">
+                      <Search size={13} />
+                      <input
+                        type="text"
+                        value={elQuery}
+                        onChange={(e) => setElQuery(e.target.value)}
+                        placeholder={t(lang, 'searchElement')}
+                      />
+                      {elQuery && (
+                        <button type="button" className="icon-xs" onClick={() => setElQuery('')}>
+                          <X size={12} />
+                        </button>
+                      )}
+                    </label>
+
+                    {searchHits.length > 0 && (
+                      <div className="el-search-results">
+                        {searchHits.map((el) => {
+                          const pinned = pinnedElements.includes(el.symbol);
+                          return (
+                            <div key={el.z} className="el-hit-row">
+                              <button
+                                type="button"
+                                className="el-hit-main"
+                                onClick={() => {
+                                  onSelectFragment(null);
+                                  onChangeActiveElement(el.symbol);
+                                  if (toolMode === 'orbit') onChangeToolMode('add');
+                                  setElQuery('');
+                                }}
+                              >
+                                <span className="el-hit-dot" style={{ background: el.cpkColor }} />
+                                <strong>{el.symbol}</strong>
+                                <span className="el-hit-name">
+                                  {lang === 'es' ? el.nameEs : el.name}
+                                </span>
+                                <span className="mono-sm el-hit-z">Z={el.z}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className={`icon-xs ${pinned ? 'pinned-active' : ''}`}
+                                onClick={() => onTogglePinElement(el.symbol)}
+                                title={pinned ? t(lang, 'unpinElement') : t(lang, 'pinElement')}
+                              >
+                                <Pin size={12} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* Quick 3D Fragments: shown only when Add tool is active */}
+              {toolMode === 'add' && (
+                <div className="bond-selector-block">
+                  <div className="sub-label">{t(lang, 'quickFragments')}</div>
+                  <div className="frag-grid">
+                    {FRAGMENT_TEMPLATES.map((fr) => (
+                      <button
+                        key={fr.id}
+                        type="button"
+                        className={`frag-btn ${activeFragment === fr.id ? 'active' : ''}`}
+                        onClick={() => {
+                          if (activeFragment === fr.id) {
+                            onSelectFragment(null);
+                          } else {
+                            onSelectFragment(fr.id);
+                            onChangeToolMode('add');
+                          }
+                        }}
+                        title={`${fr.label} — ${t(lang, 'fragmentHint')}`}
+                      >
+                        {fr.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {frozenCount > 0 && (
                 <div className="frozen-pill-row">

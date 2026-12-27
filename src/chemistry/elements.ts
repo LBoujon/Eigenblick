@@ -17,7 +17,7 @@ type RawEl = [number, string, string, string, number, number, number, string];
 
 // Complete periodic table (Z = 1..118)
 const RAW_ELEMENTS: RawEl[] = [
-  [1, 'H', 'Hydrogen', 'Hidrógeno', 1.008, 0.31, 1.20, '#f5f7fb'],
+  [1, 'H', 'Hydrogen', 'Hidrógeno', 1.008, 0.31, 1.20, '#dde3ec'],
   [2, 'He', 'Helium', 'Helio', 4.003, 0.28, 1.40, '#d9ffff'],
   [3, 'Li', 'Lithium', 'Litio', 6.941, 1.28, 1.82, '#cc80ff'],
   [4, 'Be', 'Beryllium', 'Berilio', 9.012, 0.96, 1.53, '#c2ff00'],
@@ -145,19 +145,33 @@ function blendHex(hex: string, target: number, amount: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+function hexLuminance(hex: string): number {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 export const ALL_ELEMENTS: ElementInfo[] = RAW_ELEMENTS.map(
-  ([z, symbol, name, nameEs, mass, covalentRadius, vdwRadius, cpkColor]) => ({
-    z,
-    symbol,
-    name,
-    nameEs,
-    mass,
-    covalentRadius,
-    vdwRadius,
-    cpkColor,
-    pastelColor: blendHex(cpkColor, 225, 0.22),
-    inkColor: blendHex(cpkColor, 240, 0.14),
-  })
+  ([z, symbol, name, nameEs, mass, covalentRadius, vdwRadius, cpkColor]) => {
+    const lum = hexLuminance(cpkColor);
+    // Keep pastel & ink palettes legible on light canvases (avoid washing bright atoms into white)
+    const pastelColor = lum > 0.72 ? blendHex(cpkColor, 130, 0.2) : blendHex(cpkColor, 195, 0.16);
+    const inkColor = lum > 0.7 ? blendHex(cpkColor, 95, 0.22) : blendHex(cpkColor, 28, 0.16);
+    return {
+      z,
+      symbol,
+      name,
+      nameEs,
+      mass,
+      covalentRadius,
+      vdwRadius,
+      cpkColor,
+      pastelColor,
+      inkColor,
+    };
+  }
 );
 
 export const ELEMENTS_BY_SYMBOL: Record<string, ElementInfo> = {};

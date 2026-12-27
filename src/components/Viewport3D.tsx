@@ -1,8 +1,31 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Activity, Atom as AtomIcon, FolderOpen, Hand, Maximize2, Orbit, TrendingUp, Upload, Waves } from 'lucide-react';
+import {
+  Activity,
+  Atom as AtomIcon,
+  ClipboardPaste,
+  Crosshair,
+  FolderOpen,
+  Globe,
+  Hand,
+  Maximize2,
+  Orbit,
+  PlusCircle,
+  Ruler,
+  Snowflake,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Upload,
+  Waves,
+} from 'lucide-react';
+import { getElement } from '../chemistry/elements';
 import { DEMOS, type DemoEntry } from '../demos';
 import { t } from '../i18n';
-import { MoleculeScene, type SelectionBoxRect } from '../renderer/MoleculeScene';
+import {
+  MoleculeScene,
+  type SceneContextMenuInfo,
+  type SelectionBoxRect,
+} from '../renderer/MoleculeScene';
 import { resolveCanvasBgHex } from '../renderer/presets';
 import type {
   Atom,
@@ -24,6 +47,7 @@ export interface Viewport3DHandle {
   exportPng: (opts: ExportOptions) => string | null;
   exportGif: (mode: GifExportMode, trajFrames?: Atom[][]) => Uint8Array | null;
   fitView: () => void;
+  focusAtom: (idx: number) => void;
 }
 
 interface Viewport3DProps {
@@ -37,6 +61,7 @@ interface Viewport3DProps {
   fitKey: string;
   settings: RenderSettings;
   toolMode: ToolMode;
+  activeElement: string;
   activeFragmentLabel?: string | null;
   selectedAtoms: number[];
   frozenAtoms: number[];
@@ -53,8 +78,19 @@ interface Viewport3DProps {
   onDropFile: (file: File) => void;
   onLoadDemo?: (demoId: DemoEntry['id']) => void;
   onStartBuilding?: () => void;
+  onOpenImport?: () => void;
+  onContextReplaceElement?: (atomIdx: number, el: string) => void;
+  onContextAttachAtom?: (atomIdx: number) => void;
+  onContextToggleFreeze?: (atomIdx: number) => void;
+  onContextSelectAtom?: (atomIdx: number) => void;
+  onContextDeleteAtom?: (atomIdx: number) => void;
+  onContextPasteXyz?: () => void;
+  onAutoH?: () => void;
+  onOptimizeUff?: () => void;
   showEmptyOverlay?: boolean;
 }
+
+const CTX_QUICK_ELEMENTS = ['C', 'H', 'N', 'O', 'S', 'F', 'Cl'];
 
 export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function Viewport3D(
   {
@@ -68,6 +104,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     fitKey,
     settings,
     toolMode,
+    activeElement,
     activeFragmentLabel,
     selectedAtoms,
     frozenAtoms,
@@ -84,16 +121,28 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onDropFile,
     onLoadDemo,
     onStartBuilding,
+    onOpenImport,
+    onContextReplaceElement,
+    onContextAttachAtom,
+    onContextToggleFreeze,
+    onContextSelectAtom,
+    onContextDeleteAtom,
+    onContextPasteXyz,
+    onAutoH,
+    onOptimizeUff,
     showEmptyOverlay = false,
   },
   ref
 ) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   const emptyFileInputRef = useRef<HTMLInputElement | null>(null);
   const sceneRef = useRef<MoleculeScene | null>(null);
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [boxRect, setBoxRect] = useState<SelectionBoxRect | null>(null);
   const [dragOver, setDragOver] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<SceneContextMenuInfo | null>(null);
   const lastFitKeyRef = useRef('');
 
   const callbacksRef = useRef({ onAtomClick, onAtomsMoveEnd, onAddAtomEmpty, onBoxSelectEnd });
@@ -103,17 +152,26 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     exportPng: (opts: ExportOptions) => sceneRef.current?.exportPng(opts) ?? null,
     exportGif: (mode: GifExportMode, trajFrames?: Atom[][]) => sceneRef.current?.exportGif(mode, trajFrames) ?? null,
     fitView: () => sceneRef.current?.setCameraAxis('fit'),
+    focusAtom: (idx: number) => sceneRef.current?.focusAtom(idx),
   }));
 
   useEffect(() => {
     if (!hostRef.current) return;
     const scene = new MoleculeScene(hostRef.current, settings, effectiveTheme, {
-      onAtomClick: (idx, shiftKey, direction) => callbacksRef.current.onAtomClick(idx, shiftKey, direction),
+      onAtomClick: (idx, shiftKey, direction) => {
+        setCtxMenu(null);
+        callbacksRef.current.onAtomClick(idx, shiftKey, direction);
+      },
       onAtomsMoveEnd: (updates) => callbacksRef.current.onAtomsMoveEnd(updates),
-      onAddAtomEmpty: (pos, direction) => callbacksRef.current.onAddAtomEmpty(pos, direction),
+      onAddAtomEmpty: (pos, direction) => {
+        setCtxMenu(null);
+        callbacksRef.current.onAddAtomEmpty(pos, direction);
+      },
       onBoxSelectRect: (rect) => setBoxRect(rect),
       onBoxSelectEnd: (indices, additive) => callbacksRef.current.onBoxSelectEnd(indices, additive),
       onProjectedLabels: (next) => setLabels(next),
+      onContextMenu: (info) => setCtxMenu(info),
+      onCameraStart: () => setCtxMenu(null),
     });
     sceneRef.current = scene;
     return () => {
@@ -122,6 +180,25 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Dismiss context menu on outside click or Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (ctxMenuRef.current && !ctxMenuRef.current.contains(e.target as Node)) {
+        setCtxMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
 
   useEffect(() => {
     sceneRef.current?.setTheme(effectiveTheme);
@@ -188,14 +265,36 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           toolMode === 'orbit' ? 'orbitHint'
             : toolMode === 'pan' ? 'panHint'
               : toolMode === 'move' ? 'moveHint'
-              : toolMode === 'add' ? 'addHint'
-                : toolMode === 'bond' ? 'bondHint'
-                  : toolMode === 'delete' ? 'deleteHint'
-                    : 'clickAtomsHint'
+                : toolMode === 'add' ? 'addHint'
+                  : toolMode === 'bond' ? 'bondHint'
+                    : toolMode === 'delete' ? 'deleteHint'
+                      : 'clickAtomsHint'
         );
+
+  // Clamp context menu coordinates inside viewport bounds
+  const ctxPos = (() => {
+    if (!ctxMenu) return null;
+    const w = wrapRef.current?.clientWidth ?? 800;
+    const h = wrapRef.current?.clientHeight ?? 600;
+    const menuW = 228;
+    const menuH = ctxMenu.atomIndex !== null ? 276 : 210;
+    return {
+      left: Math.max(8, Math.min(ctxMenu.x, w - menuW - 8)),
+      top: Math.max(8, Math.min(ctxMenu.y, h - menuH - 8)),
+    };
+  })();
+
+  const ctxAtom =
+    ctxMenu && ctxMenu.atomIndex !== null && atoms[ctxMenu.atomIndex]
+      ? atoms[ctxMenu.atomIndex]
+      : null;
+  const ctxAtomElInfo = ctxAtom ? getElement(ctxAtom.element) : null;
+  const ctxAtomFrozen =
+    ctxMenu && ctxMenu.atomIndex !== null ? frozenAtoms.includes(ctxMenu.atomIndex) : false;
 
   return (
     <div
+      ref={wrapRef}
       className={`viewport-wrap ${isLightViewport ? 'vp-light' : 'vp-dark'}`}
       onDragOver={(e) => {
         e.preventDefault();
@@ -281,6 +380,180 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </button>
       </div>
 
+      {/* Right-click contextual menu (solid surface, zero backdrop-filter over WebGL) */}
+      {ctxMenu && ctxPos && (
+        <div
+          ref={ctxMenuRef}
+          className="vp-context-menu"
+          role="menu"
+          style={{ left: `${ctxPos.left}px`, top: `${ctxPos.top}px` }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {ctxAtom && ctxMenu.atomIndex !== null && ctxAtomElInfo ? (
+            <>
+              <div className="ctx-head">
+                <span className="ctx-el-dot" style={{ background: ctxAtomElInfo.cpkColor }} />
+                <strong>
+                  {ctxAtom.element}
+                  {ctxMenu.atomIndex + 1}
+                </strong>
+                <span className="ctx-meta">
+                  · {lang === 'es' ? ctxAtomElInfo.nameEs : ctxAtomElInfo.name}
+                </span>
+              </div>
+
+              <div className="ctx-section-label">{t(lang, 'ctxChangeElement')}</div>
+              <div className="ctx-el-row">
+                {CTX_QUICK_ELEMENTS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    className={`ctx-el-btn ${ctxAtom.element === sym ? 'active' : ''}`}
+                    onClick={() => {
+                      onContextReplaceElement?.(ctxMenu.atomIndex!, sym);
+                      setCtxMenu(null);
+                    }}
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+
+              <div className="ctx-divider" />
+
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onContextAttachAtom?.(ctxMenu.atomIndex!);
+                  setCtxMenu(null);
+                }}
+              >
+                <PlusCircle size={14} />
+                <span>
+                  {t(lang, 'ctxAttach')} {activeFragmentLabel ?? activeElement}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onContextToggleFreeze?.(ctxMenu.atomIndex!);
+                  setCtxMenu(null);
+                }}
+              >
+                <Snowflake size={14} />
+                <span>{ctxAtomFrozen ? t(lang, 'ctxUnfreeze') : t(lang, 'ctxFreeze')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  onContextSelectAtom?.(ctxMenu.atomIndex!);
+                  setCtxMenu(null);
+                }}
+              >
+                <Ruler size={14} />
+                <span>{t(lang, 'ctxMeasure')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  sceneRef.current?.focusAtom(ctxMenu.atomIndex!);
+                  setCtxMenu(null);
+                }}
+              >
+                <Crosshair size={14} />
+                <span>{t(lang, 'ctxFocusAtom')}</span>
+              </button>
+
+              <div className="ctx-divider" />
+
+              <button
+                type="button"
+                className="ctx-item danger"
+                onClick={() => {
+                  onContextDeleteAtom?.(ctxMenu.atomIndex!);
+                  setCtxMenu(null);
+                }}
+              >
+                <Trash2 size={14} />
+                <span>{t(lang, 'ctxDeleteAtom')}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ctx-item"
+                onClick={() => {
+                  setCtxMenu(null);
+                  onContextPasteXyz?.();
+                }}
+              >
+                <ClipboardPaste size={14} />
+                <span>{t(lang, 'ctxPasteXyz')}</span>
+              </button>
+              {onOpenImport && (
+                <button
+                  type="button"
+                  className="ctx-item"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    onOpenImport();
+                  }}
+                >
+                  <Globe size={14} />
+                  <span>{t(lang, 'ctxImportMol')}</span>
+                </button>
+              )}
+              {atoms.length > 0 && (
+                <>
+                  <div className="ctx-divider" />
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      onAutoH?.();
+                    }}
+                  >
+                    <PlusCircle size={14} />
+                    <span>{t(lang, 'autoH')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      onOptimizeUff?.();
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    <span>{t(lang, 'optimizeUff')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ctx-item"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      sceneRef.current?.setCameraAxis('fit');
+                    }}
+                  >
+                    <Maximize2 size={14} />
+                    <span>{t(lang, 'fitView')}</span>
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {showEmptyOverlay && atoms.length === 0 && !dragOver && (
         <div className="empty-stage-overlay">
           <div className="empty-card">
@@ -297,6 +570,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
                 <FolderOpen size={15} />
                 <span>{t(lang, 'openFile')}</span>
               </button>
+              {onOpenImport && (
+                <button
+                  type="button"
+                  className="mini-btn empty-secondary-btn"
+                  onClick={onOpenImport}
+                >
+                  <Globe size={15} />
+                  <span>{t(lang, 'importTitle')}</span>
+                </button>
+              )}
               {onStartBuilding && (
                 <button
                   type="button"
@@ -355,7 +638,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
 
       <div className="viewport-hint">
         <span>{atoms.length} {t(lang, 'atomsCount')}</span>
-        <span>•</span>
+        <span>·</span>
         <span>{toolHintText}</span>
       </div>
 

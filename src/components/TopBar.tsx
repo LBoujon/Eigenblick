@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Box,
   Camera,
   ChevronDown,
   FilePlus2,
+  FileText,
   Film,
   FolderOpen,
+  Globe,
   Moon,
   PanelLeft,
   PanelRight,
@@ -26,7 +29,10 @@ interface TopBarProps {
   onToggleTheme: () => void;
   uiScale: number;
   onChangeUiScale: (scale: number) => void;
+  activeView: 'viewer' | 'log';
+  onChangeActiveView: (view: 'viewer' | 'log') => void;
   onNewMolecule: () => void;
+  onOpenImport: () => void;
   onOpenCompChem: () => void;
   onOpenFile: (file: File) => void;
   onExportPng: (opts: ExportOptions) => void;
@@ -53,7 +59,10 @@ export function TopBar({
   onToggleTheme,
   uiScale,
   onChangeUiScale,
+  activeView,
+  onChangeActiveView,
   onNewMolecule,
+  onOpenImport,
   onOpenCompChem,
   onOpenFile,
   onExportPng,
@@ -103,36 +112,73 @@ export function TopBar({
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <button
-          type="button"
-          className={`icon-btn ${leftOpen ? 'active' : ''}`}
-          onClick={onToggleLeft}
-          title={t(lang, 'toolsPanel')}
-        >
-          <PanelLeft size={17} />
-        </button>
+        {activeView === 'viewer' && (
+          <button
+            type="button"
+            className={`icon-btn ${leftOpen ? 'active' : ''}`}
+            onClick={onToggleLeft}
+            title={t(lang, 'toolsPanel')}
+          >
+            <PanelLeft size={17} />
+          </button>
+        )}
 
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 36 36" fill="none">
-              <rect x="2" y="2" width="32" height="32" rx="9" fill="currentColor" fillOpacity="0.12" stroke="currentColor" strokeOpacity="0.38" strokeWidth="1.4" />
+            <svg viewBox="0 0 256 256" fill="none">
+              <rect x="8" y="8" width="240" height="240" rx="56" fill="var(--side)" stroke="var(--line)" strokeWidth="8" />
               <path
-                d="M6.5 18C9.8 12.6 13.7 10.2 18 10.2C22.3 10.2 26.2 12.6 29.5 18C26.2 23.4 22.3 25.8 18 25.8C13.7 25.8 9.8 23.4 6.5 18Z"
-                stroke="currentColor"
-                strokeWidth="1.8"
+                d="M30 128C62 128 82 58 128 58C174 58 194 128 226 128"
+                stroke="var(--accent)"
+                strokeWidth="12.5"
+                strokeLinecap="round"
                 strokeLinejoin="round"
               />
-              <path d="M18 18C15.5 15.5 13.5 13.2 14.3 12.4C15.1 11.6 17.4 13.6 18 18Z" fill="currentColor" fillOpacity="0.92" />
-              <path d="M18 18C20.5 20.5 22.5 22.8 21.7 23.6C20.9 24.4 18.6 22.4 18 18Z" fill="currentColor" fillOpacity="0.92" />
-              <path d="M18 18C20.5 15.5 22.8 13.5 23.6 14.3C24.4 15.1 22.4 17.4 18 18Z" fill="currentColor" fillOpacity="0.42" stroke="currentColor" strokeWidth="0.9" />
-              <path d="M18 18C15.5 20.5 13.2 22.5 12.4 21.7C11.6 20.9 13.6 18.6 18 18Z" fill="currentColor" fillOpacity="0.42" stroke="currentColor" strokeWidth="0.9" />
-              <circle cx="18" cy="18" r="1.45" fill="currentColor" />
+              <path
+                d="M30 128C62 128 82 198 128 198C174 198 194 128 226 128"
+                stroke="var(--ink)"
+                strokeWidth="12.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <g transform="translate(128 128) rotate(45) scale(0.84) translate(-128 -128)">
+                <path d="M128 128C118 114 108 98 112 84C115 74 122 69 128 69C134 69 141 74 144 84C148 98 138 114 128 128Z" fill="var(--accent)" />
+                <path d="M128 128C118 142 108 158 112 172C115 182 122 187 128 187C134 187 141 182 144 172C148 158 138 142 128 128Z" fill="var(--accent)" />
+                <path d="M128 128C114 118 98 108 84 112C74 115 69 122 69 128C69 134 74 141 84 144C98 148 114 138 128 128Z" fill="var(--ink)" />
+                <path d="M128 128C142 118 158 108 172 112C182 115 187 122 187 128C187 134 182 141 172 144C158 148 142 138 128 128Z" fill="var(--ink)" />
+              </g>
+              <circle cx="30" cy="128" r="4.5" fill="var(--ink)" />
+              <circle cx="226" cy="128" r="4.5" fill="var(--ink)" />
+              <circle cx="128" cy="128" r="11.5" fill="var(--side)" />
+              <circle cx="128" cy="128" r="4.5" fill="var(--ink)" />
             </svg>
           </div>
-          <div>
-            <strong>Eigenblick</strong>
-            <small>{t(lang, 'tagline')}</small>
-          </div>
+          <strong>Eigenblick</strong>
+        </div>
+
+        <div className="tb-sep" />
+
+        <div className="view-switch" role="tablist" aria-label="Workspace view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'viewer'}
+            className={`view-switch-btn ${activeView === 'viewer' ? 'active' : ''}`}
+            onClick={() => onChangeActiveView('viewer')}
+          >
+            <Box size={14} />
+            <span>{t(lang, 'tabView3D')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'log'}
+            className={`view-switch-btn ${activeView === 'log' ? 'active' : ''}`}
+            onClick={() => onChangeActiveView('log')}
+          >
+            <FileText size={14} />
+            <span>{t(lang, 'tabLogAnalysis')}</span>
+          </button>
         </div>
       </div>
 
@@ -175,6 +221,11 @@ export function TopBar({
         >
           <FolderOpen size={15} />
           <span>{t(lang, 'openFile')}</span>
+        </button>
+
+        <button type="button" className="tb-btn" onClick={onOpenImport} title={t(lang, 'importTitle')}>
+          <Globe size={15} />
+          <span>{t(lang, 'importBtn')}</span>
         </button>
 
         <button type="button" className="tb-btn" onClick={onOpenCompChem} title={t(lang, 'compChemTitle')}>
@@ -303,7 +354,6 @@ export function TopBar({
           )}
         </div>
 
-        {/* Font / UI Scale button Aa right beside language & theme (like Radicraft) */}
         <div className="export-wrap" ref={scaleWrapRef}>
           <button
             type="button"
@@ -349,14 +399,16 @@ export function TopBar({
           <Settings size={17} />
         </button>
 
-        <button
-          type="button"
-          className={`icon-btn ${rightOpen ? 'active' : ''}`}
-          onClick={onToggleRight}
-          title={t(lang, 'infoPanel')}
-        >
-          <PanelRight size={17} />
-        </button>
+        {activeView === 'viewer' && (
+          <button
+            type="button"
+            className={`icon-btn ${rightOpen ? 'active' : ''}`}
+            onClick={onToggleRight}
+            title={t(lang, 'infoPanel')}
+          >
+            <PanelRight size={17} />
+          </button>
+        )}
       </div>
     </header>
   );
