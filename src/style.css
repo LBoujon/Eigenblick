@@ -2704,9 +2704,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* ── Contextual TS Fixer Bar (Right Info Sidebar) ────────────────── */
 .ts-fixer-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.45rem;
+  gap: 0.4rem;
+  max-width: 100%;
   padding: 0.42rem 0.55rem;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
