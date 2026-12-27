@@ -28,11 +28,11 @@
 
 ---
 
-## Why Eigenblick?
+## Overview
 
-Most 3D molecular viewers either feel stuck in the 1990s, split building and output analysis across several tools, or require heavy desktop suites just to inspect a calculation and make a clean figure.
+**Eigenblick** is an open source 3D molecular builder, visualizer, and computational chemistry log analyzer designed around an intuitive, modern interface.
 
-Eigenblick is lightweight, offline-first, and built for everyday computational chemistry. The workspace stays uncluttered, with 12 curated light and dark themes and full English/Spanish support, so you can build structures, prepare Gaussian or ORCA inputs, inspect `.log`/`.out` results, and export publication-ready figures, tables, and animations in one place.
+It lets you build structures from scratch or import them directly from common chemical formats, inspect quantum chemistry outputs alongside their 3D geometries, and export publication-ready assets—including vector graphics, animated GIFs, and log-derived charts and tables in multiple formats. With flexible rendering presets, customizable shortcuts, themes, and export layouts, the workspace adapts cleanly to different research and presentation workflows.
 
 ---
 
