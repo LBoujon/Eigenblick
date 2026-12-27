@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="build/icon.svg" alt="Eigenblick logo" width="84" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./build/icon.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./build/icon-light.svg" />
+    <img src="./build/icon.svg" alt="Eigenblick logo" width="84" />
+  </picture>
 </p>
 
 <h1 align="center">Eigenblick</h1>
@@ -8,19 +12,19 @@
   <strong>Molecular visualization at a glance.</strong>
 </p>
 
-**Eigenblick** is a 3D molecular visualizer, builder, and computational chemistry analyzer that runs 100% locally in your browser or as a native desktop app on Linux and Windows. No accounts, no telemetry, no cloud lock-in.
+**Eigenblick** is an open source 3D molecular visualizer, builder, and computational chemistry analyzer that runs 100% locally in your browser or as a native desktop app on Linux and Windows.
 
 <p align="center">
   <img src="docs/screenshots/sn2-dark.gif" alt="Eigenblick dark theme and dark canvas animating an SN2 transition state IRC reaction pathway with energy profile and vibrational modes" width="100%" />
 </p>
 
-| 3D Molecular Orbitals & TD-DFT UV-Vis | Dihedral PES Scan & Interactive Trajectory |
+| Interactive 3D Builder & Fragment Library | 3D Molecular Orbitals & TD-DFT UV-Vis |
 | :---: | :---: |
-| <img src="docs/screenshots/orbital-cube.png" alt="Volumetric pi molecular orbital isosurface from a cube file with TD-DFT UV-Vis spectrum" width="100%" /> | <img src="docs/screenshots/butane-scan.png" alt="n-Butane dihedral potential energy surface scan with interactive trajectory steps" width="100%" /> |
+| <img src="docs/screenshots/builder.png" alt="Building benzoic acid in 3D with the periodic table, quick fragments, Auto-H, and UFF relaxation on a spacious canvas" width="100%" /> | <img src="docs/screenshots/orbital-cube.png" alt="Volumetric pi molecular orbital isosurface from a cube file with TD-DFT UV-Vis spectrum" width="100%" /> |
 
-| Log Analysis, Thermochemistry & SI Export | Clean Start Screen & Built-in Demos |
+| Dihedral PES Scan & Interactive Trajectory | Log Analysis, Thermochemistry & SI Export |
 | :---: | :---: |
-| <img src="docs/screenshots/log-analysis.png" alt="Gaussian and ORCA log analysis view with thermochemistry, Boltzmann comparator, and Supporting Information export" width="100%" /> | <img src="docs/screenshots/overview.png" alt="Eigenblick welcome screen with built-in interactive demos" width="100%" /> |
+| <img src="docs/screenshots/butane-scan.png" alt="n-Butane dihedral potential energy surface scan with interactive trajectory steps" width="100%" /> | <img src="docs/screenshots/log-analysis.png" alt="Gaussian and ORCA log analysis view with thermochemistry, Boltzmann comparator, and Supporting Information export" width="100%" /> |
 
 ---
 
@@ -32,25 +36,30 @@ Eigenblick is lightweight, offline-first, and built for everyday computational c
 
 ---
 
-## What you can do with it
+## Key Features
 
-### Publication-ready 3D rendering and volumetric orbitals
-Inspect molecules in 10 rendering styles (including `paper-ink`, `glossy`, `matte-studio`, `split-ball-stick`, `ceramic`, `licorice`, and `space-filling`) with perspective or orthographic cameras, depth cueing, and studio shadows. Load Gaussian `.cube` (including multi-MO cubes), `.molden`, and `.fchk` files to render molecular orbitals and on-the-fly ESP mapped surfaces via Marching Tetrahedra in a background Web Worker.
+### 3D Visualization & Rendering
+- **10 rendering styles** (including `ball-and-stick`, `split-ball-stick`, `licorice`, `space-filling`, `wireframe`, and editorial presets) with perspective/orthographic camera, depth cueing, and studio shadows.
+- **Volumetric orbitals & ESP maps**: render Gaussian `.cube` files (including multi-MO cubes), `.molden`, and `.fchk` files via Marching Tetrahedra isosurfaces running in a Web Worker, plus on-the-fly point-charge ESP mapped surfaces.
+- **Publication export**: high-resolution PNG export (2×–4×) with optional transparent background, labels, and scale bar, clipboard copy, animated **GIF89a** export (turntable / vibration / trajectory), and `.xyz` export.
 
-### Interactive 3D builder, fragments, and UFF relaxation
-Build molecules directly in 3D with a full 118-element periodic table, valence-aware Auto-H saturation, and an expanded 3D fragment library (organic groups, rings, and coordination ligands). Relax geometries off the main thread with a VSEPR-aware UFF optimizer that respects frozen atoms, or edit bond distances, angles, and dihedrals directly.
+### Interactive 3D Builder & Geometry Editing
+- Full **118-element periodic table** with bilingual (EN/ES) search and valence-aware **Auto-H** saturation.
+- **Expanded 3D fragment library** (organic groups, rings, and coordination ligands) with bond rotation.
+- **VSEPR-aware UFF relaxation** with support for frozen atoms, running off the main thread in a Web Worker.
+- **Direct geometry tools**: measure and edit bond distances, angles, and dihedrals; invert enantiomers; align principal axes; displace along imaginary TS normal modes; detect **point group symmetry** (`C1`, `C2v`, `C2h`, `Td`, `D6h`, `D∞h`, `C∞v`, …); and perform **Kabsch 3D superposition / RMSD** overlays.
+- **Multi-tab workspace** with undo/redo, right-click quick actions, and customizable keyboard shortcuts.
 
-### Computational output analysis (Gaussian & ORCA)
-Drop `.log`, `.out`, `.xyz`, `.mol`/`.sdf`, `.pdb`, or `.cif` files onto the canvas. Eigenblick parses Gaussian and ORCA 5/6 outputs to show optimization convergence, termination diagnostics, full thermochemistry (`E(SCF)`, `ZPE`, `H`, `G`), HOMO–LUMO gaps, dipoles, Mulliken charges, GIAO NMR shielding tensors, vibrational modes, IR spectra, and TD-DFT UV-Vis transitions.
+### Computational Chemistry Analysis
+- **Multi-format parsers**: `.xyz`, `.mol` / `.sdf` (V2000), `.pdb`, `.cif`, Gaussian `.log` (`.out`), ORCA 5 & 6 `.out`, Gaussian `.cube`, `.molden`, and `.fchk`.
+- **Log analysis view**: SCF/optimization convergence, termination diagnostics, **full thermochemistry** (`E(SCF)`, `ZPE`, `H`, `G`), HOMO–LUMO gaps, dipoles, Mulliken charges, GIAO NMR shielding tensors, vibrational modes / IR spectra, and TD-DFT UV-Vis transitions.
+- **Boltzmann conformer comparator** and one-click **Supporting Information (SI)** export in Markdown and LaTeX.
+- **Publication chart & table exporters**: customizable SVG/CSV spectrum & PES charts, plus Excel (`.xls` SpreadsheetML), LaTeX (`.tex`), and CSV tables.
+- **Input builder**: generate Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) inputs with charge/multiplicity parity checks, TS/IRC/Scan presets, frozen atoms, and GenECP options.
 
-### Symmetry, 3D superposition, and transition-state tools
-Detect molecular point groups (`C2v`, `C2h`, `D3h`, `D6h`, `Td`, `D∞h`, `C∞v`, …), run Kabsch 3D superposition with RMSD overlays, invert enantiomers, align principal axes, and displace structures along imaginary vibrational modes to troubleshoot transition states.
-
-### From 3D geometry to Gaussian 16 and ORCA 5/6 inputs
-Generate ready-to-run Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) input files straight from your 3D structure, with automatic electron parity checks, TS/IRC/Scan presets, frozen atom blocks, solvation, dispersion, and GenECP options.
-
-### Figures, animations, tables, and Supporting Information
-Export 2×–4× PNGs (with optional transparency, labels, and scale bar), copy directly to clipboard, or record looping **GIF89a** animations of turntables, vibrations, and IRC trajectories. Export customizable SVG/CSV spectra and PES plots, Excel (`.xls`), LaTeX (`.tex`), and CSV tables, Boltzmann conformer comparisons, and one-click Supporting Information (Markdown or LaTeX).
+### Privacy & Themes
+- **100% local & offline-first**: zero telemetry and zero automatic network requests. An explicit **offline mode** (airplane toggle) gates optional lookups by name, CAS, SMILES, or InChI.
+- **12 curated themes** (6 dark + 6 light) and full **English / Spanish** interface parity.
 
 ---
 
@@ -103,6 +112,18 @@ npm run build
 
 ---
 
-## Privacy
-
-Eigenblick is **100% local and offline-first**, with zero telemetry and zero automatic network requests. An explicit offline mode toggle (airplane icon in the top bar) gates optional lookups when importing molecules by name, CAS, SMILES, or InChI.
+## Project Structure
+```text
+src/
+  chemistry/    # Elements, UFF/VSEPR optimizer, geometry edits, symmetry/RMSD, thermochemistry, input builder
+  parsers/      # XYZ, MOL/SDF, PDB, CIF, Gaussian, ORCA 5/6, Cube, Molden, FCHK
+  renderer/     # Three.js MoleculeScene, visual presets, Marching Tetrahedra
+  components/   # TopBar, sidebars, Viewport3D, BottomDrawer, LogAnalysisView, modals
+  export/       # GIF89a encoder, publication SVG chart exporter, Excel/LaTeX/CSV table exporter
+  workers/      # Web Worker for isosurface extraction and UFF relaxation
+  themes.ts     # 6 dark + 6 light token-based themes
+  i18n.ts       # Full EN / ES translations
+  shortcuts.ts  # Customizable keyboard shortcut map
+tests/          # Unit tests (41 passing)
+docs/           # Release screenshots
+```
