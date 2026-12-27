@@ -1,0 +1,167 @@
+export type Lang = 'en' | 'es';
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type SphereQuality = 'low' | 'medium' | 'high';
+export type RenderPresetId =
+  | 'paper-ink'
+  | 'matte-studio'
+  | 'glossy-ball-stick'
+  | 'split-ball-stick'
+  | 'ceramic'
+  | 'metallic'
+  | 'glass'
+  | 'licorice'
+  | 'wireframe'
+  | 'spacefill';
+export type OutputPresetId =
+  | 'standard'
+  | 'publication'
+  | 'presentation'
+  | 'dark-presentation'
+  | 'poster'
+  | 'thesis'
+  | 'classic-studio';
+export type CanvasBgId = 'slate' | 'dark' | 'white' | 'warm-paper' | 'lavender-blue' | 'custom';
+export type ToolMode = 'orbit' | 'pan' | 'select' | 'move' | 'add' | 'bond' | 'delete';
+export type BondToolKind = 'single' | 'double' | 'triple' | 'partial' | 'remove';
+export type CameraProjection = 'perspective' | 'orthographic';
+export type EnergyUnit = 'kcal' | 'kj' | 'hartree' | 'ev';
+export type DrawerTab = 'pes' | 'ir' | 'uv';
+export type GifExportMode = 'rotate' | 'mode' | 'trajectory';
+
+export type Vec3 = [number, number, number];
+
+export interface Atom {
+  element: string;
+  x: number;
+  y: number;
+  z: number;
+  charge?: number; // Mulliken / partial charge
+}
+
+export interface Bond {
+  a: number;
+  b: number;
+  order?: number;
+  partial?: boolean;
+}
+
+export interface Frame {
+  label?: string;
+  atoms: Atom[];
+  energy?: number; // Hartree
+  scanCoordinate?: number;
+  scanLabel?: string;
+}
+
+export interface VibrationalMode {
+  index: number;
+  frequency: number; // cm^-1 (negative for imaginary)
+  irIntensity: number; // km/mol
+  displacements: Vec3[]; // Cartesian displacement per atom
+}
+
+export interface ExcitedState {
+  state: number;
+  energyEv: number;
+  wavelengthNm: number;
+  oscillatorStrength: number;
+  label?: string;
+}
+
+export interface CubeVolume {
+  title: string;
+  atoms: Atom[];
+  nx: number;
+  ny: number;
+  nz: number;
+  origin: Vec3; // Angstroms
+  ax: Vec3;     // step vector X (Angstroms)
+  ay: Vec3;     // step vector Y (Angstroms)
+  az: Vec3;     // step vector Z (Angstroms)
+  data: Float32Array;
+  maxAbs: number;
+  hasNegative: boolean;
+}
+
+export interface SummaryInfo {
+  method?: string;
+  formula?: string;
+  charge?: number;
+  multiplicity?: number;
+  scfEnergy?: number;       // Hartree
+  zpe?: number;             // Hartree
+  gibbsFreeEnergy?: number; // Hartree
+  homoEv?: number;
+  lumoEv?: number;
+  homoLumoGapEv?: number;
+  dipoleDebye?: number;
+  dipoleVector?: Vec3;      // Debye components [x, y, z]
+  imaginaryCount?: number;
+}
+
+export interface ChemDataset {
+  id: string;
+  name: string;
+  source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube';
+  description?: string;
+  rawText?: string;
+  frames: Frame[];
+  modes: VibrationalMode[];
+  excitedStates: ExcitedState[];
+  cube?: CubeVolume;
+  summary: SummaryInfo;
+  scanAxisLabel?: string;
+}
+
+export type MeasurementKind = 'distance' | 'angle' | 'dihedral';
+
+export interface Measurement {
+  id: string;
+  kind: MeasurementKind;
+  atoms: number[];
+  value: number; // Å or degrees
+  visible: boolean;
+}
+
+export interface RenderSettings {
+  preset: RenderPresetId;
+  outputPreset: OutputPresetId;
+  canvasBgId: CanvasBgId;
+  atomScale: number;
+  bondScale: number;
+  outlineWidth: number;
+  ambientIntensity: number;
+  lightIntensity: number;
+  showLabels: boolean;
+  labelMode: 'symbol-index' | 'index' | 'symbol' | 'charge';
+  showDipole: boolean;
+  showIso: boolean;
+  isoValue: number;
+  isoOpacity: number;
+  isoPosColor: string;
+  isoNegColor: string;
+  showModeVectors: boolean;
+  modeAmplitude: number;
+  modeSpeed: number;
+  customColors: Record<string, string>;
+  canvasBgOverride: string | null;
+  showAxes: boolean;
+  showGrid: boolean;
+  showPartialBonds: boolean;
+  sphereQuality: SphereQuality;
+}
+
+export interface ExportOptions {
+  scale: 2 | 3 | 4;
+  transparent: boolean;
+  includeLabels: boolean;
+}
+
+export interface ProjectedLabel {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  kind: 'atom' | 'measurement' | 'charge' | 'dipole';
+  color?: string;
+}

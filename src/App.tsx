@@ -1,0 +1,1373 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Box, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Plus, X } from 'lucide-react';
+import {
+  computeFormula,
+  measureAngle,
+  measureDihedral,
+  measureDistance,
+} from './chemistry/elements';
+import {
+  attachFragmentWithValence,
+  FRAGMENT_TEMPLATES,
+  placeFragmentAtPosition,
+  type FragmentId,
+} from './chemistry/fragments';
+import {
+  formatXyz,
+  setBondAngle,
+  setBondDistance,
+  setDihedralAngle,
+} from './chemistry/geometryEdit';
+import {
+  addAutoHydrogens,
+  applyBondWithValence,
+  attachAtomWithValence,
+  optimizeGeometryUff,
+  placeAtomWithValence,
+} from './chemistry/uffOptimizer';
+import { BottomDrawer } from './components/BottomDrawer';
+import { CompChemModal } from './components/CompChemModal';
+import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
+import { LogAnalysisView } from './components/LogAnalysisView';
+import { RightInfoSidebar } from './components/RightInfoSidebar';
+import { SettingsModal } from './components/SettingsModal';
+import { TopBar } from './components/TopBar';
+import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
+import { DEMOS } from './demos';
+import { t } from './i18n';
+import { parseQuantumFile } from './parsers';
+import {
+  docFromDataset,
+  loadPersistedProjects,
+  PROJECTS_KEY,
+  serializeProjectDoc,
+  type ProjectDoc,
+  type ProjectMeta,
+} from './projects';
+import { CANVAS_BGS, OUTPUT_PRESETS, RENDER_PRESETS } from './renderer/presets';
+import {
+  getResolvedPalette,
+  resolveEffectiveTheme,
+  type CustomThemes,
+} from './themes';
+import type {
+  Atom,
+  Bond,
+  BondToolKind,
+  CameraProjection,
+  CanvasBgId,
+  ChemDataset,
+  DrawerTab,
+  EnergyUnit,
+  ExportOptions,
+  GifExportMode,
+  Lang,
+  Measurement,
+  OutputPresetId,
+  RenderPresetId,
+  RenderSettings,
+  ThemeMode,
+  ToolMode,
+  Vec3,
+} from './types';
+
+const PREFS_KEY = 'eigenblick:prefs:v3';
+
+const INITIAL_SETTINGS: RenderSettings = {
+  preset: 'glossy-ball-stick',
+  outputPreset: 'standard',
+  canvasBgId: 'slate',
+  atomScale: RENDER_PRESETS['glossy-ball-stick'].defaultAtomScale,
+  bondScale: RENDER_PRESETS['glossy-ball-stick'].defaultBondScale,
+  outlineWidth: RENDER_PRESETS['glossy-ball-stick'].defaultOutlineWidth,
+  ambientIntensity: 0.55,
+  lightIntensity: 1.1,
+  showLabels: false,
+  labelMode: 'symbol-index',
+  showDipole: true,
+  showIso: true,
+  isoValue: 0.045,
+  isoOpacity: 0.68,
+  isoPosColor: '#4f7cff',
+  isoNegColor: '#e85a5a',
+  showModeVectors: true,
+  modeAmplitude: 1.0,
+  modeSpeed: 1.0,
+  customColors: {},
+  canvasBgOverride: null,
+  showAxes: false,
+  showGrid: false,
+  showPartialBonds: true,
+  sphereQuality: 'medium',
+};
+
+function loadSavedPrefs(): Partial<{
+  lang: Lang;
+  themeMode: ThemeMode;
+  customThemes: CustomThemes;
+  uiScale: number;
+  energyUnit: EnergyUnit;
+  projection: CameraProjection;
+  outputPreset: OutputPresetId;
+  canvasBgId: CanvasBgId;
+  canvasBgOverride: string | null;
+  showAxes: boolean;
+  showGrid: boolean;
+  showPartialBonds: boolean;
+  sphereQuality: RenderSettings['sphereQuality'];
+  pinnedElements: string[];
+  autoAdjustH: boolean;
+}> {
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export default function App() {
+  const viewportRef = useRef<Viewport3DHandle | null>(null);
+  const saved = useRef(loadSavedPrefs()).current;
+
+  const [lang, setLang] = useState<Lang>(saved.lang ?? 'es');
+  const [themeMode, setThemeMode] = useState<ThemeMode>(saved.themeMode ?? 'dark');
+  const [customThemes, setCustomThemes] = useState<CustomThemes>(
+    saved.customThemes ?? { dark: {}, light: {} }
+  );
+  const effectiveTheme = resolveEffectiveTheme(themeMode);
+  const palette = getResolvedPalette(effectiveTheme, customThemes);
+
+  const [uiScale, setUiScale] = useState<number>(saved.uiScale ?? 100);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [compChemOpen, setCompChemOpen] = useState(false);
+  const [closePromptTarget, setClosePromptTarget] = useState<'app' | string | null>(null);
+  const [activeView, setActiveView] = useState<'viewer' | 'log'>('viewer');
+  const [projection, setProjection] = useState<CameraProjection>(saved.projection ?? 'perspective');
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [modeTabsOpen, setModeTabsOpen] = useState(true);
+  const [projectTabsOpen, setProjectTabsOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('pes');
+  const [energyUnit, setEnergyUnit] = useState<EnergyUnit>(saved.energyUnit ?? 'kcal');
+
+  // ── Excel-style project tabs ───────────────────────────────────────────
+  // Bootstrap: restore persisted project tabs, or fall back to the first demo.
+  // If no projects are persisted, respect the newProjectBehavior preference
+  // stored in localStorage ('blank' = empty canvas, 'example' = first demo).
+  const PREF_NEW_PROJECT = 'eigenblick:newProjectBehavior';
+  const getNewProjectBehavior = () => {
+    try {
+      const v = window.localStorage.getItem(PREF_NEW_PROJECT);
+      return v === 'example' ? 'example' : 'blank';
+    } catch {
+      return 'blank';
+    }
+  };
+  const newProjectBehavior = getNewProjectBehavior();
+
+  const [initialDocs] = useState(() => {
+    const persisted = loadPersistedProjects();
+    if (persisted.length > 0) return persisted;
+
+    // No persisted projects: respect the new-project behavior preference
+    if (newProjectBehavior === 'example') {
+      // Open the first demo as the initial project
+      const ds = DEMOS[0].load();
+      return [docFromDataset(ds, DEMOS[0].initialFrameIndex ?? 0)];
+    }
+    // Default: open an empty blank canvas
+    return [docFromDataset({ id: 'new', name: t(lang, 'newMoleculeName'), source: 'xyz', frames: [{ label: 'Frame 1', atoms:[] }], modes: [], excitedStates: [], summary: { formula: '', charge: 0, multiplicity: 1 } }, 0)];
+  });
+
+  // Live state below is the single source of truth for the ACTIVE project;
+  // every doc is mirrored into projectStore by the sync effect and persisted.
+  const projectStore = useRef<Map<string, ProjectDoc>>(
+    new Map(initialDocs.map((d) => [d.id, d]))
+  );
+  const [projects, setProjects] = useState<ProjectMeta[]>(() =>
+    initialDocs.map((d) => ({ id: d.id, name: d.name, dirty: d.dirty }))
+  );
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialDocs[0].id);
+
+  const [dataset, setDataset] = useState<ChemDataset>(initialDocs[0].dataset);
+  const [frameIndex, setFrameIndex] = useState<number>(initialDocs[0].frameIndex);
+  const [customBonds, setCustomBonds] = useState<Bond[] | null>(initialDocs[0].customBonds);
+  const [activeModeIndex, setActiveModeIndex] = useState<number | null>(initialDocs[0].activeModeIndex);
+  const [modePlaying, setModePlaying] = useState(false);
+  const [trajPlaying, setTrajPlaying] = useState(false);
+
+  const [toolMode, setToolMode] = useState<ToolMode>('orbit');
+  const [bondToolKind, setBondToolKind] = useState<BondToolKind>('single');
+  const [activeElement, setActiveElement] = useState<string>('C');
+  const [activeFragment, setActiveFragment] = useState<FragmentId | null>(null);
+  const [pinnedElements, setPinnedElements] = useState<string[]>(
+    saved.pinnedElements && saved.pinnedElements.length > 0 ? saved.pinnedElements : DEFAULT_PINNED_ELEMENTS
+  );
+  const [autoAdjustH, setAutoAdjustH] = useState<boolean>(saved.autoAdjustH ?? true);
+  const [bondStartAtom, setBondStartAtom] = useState<number | null>(null);
+  const [undoStack, setUndoStack] = useState<{ atoms: Atom[]; customBonds: Bond[] | null }[]>(initialDocs[0].undo);
+  const [redoStack, setRedoStack] = useState<{ atoms: Atom[]; customBonds: Bond[] | null }[]>(initialDocs[0].redo);
+
+  const [settings, setSettings] = useState<RenderSettings>(() => {
+    const rawOp = saved.outputPreset as string | undefined;
+    const safeOp: OutputPresetId =
+      rawOp && rawOp in OUTPUT_PRESETS
+        ? (rawOp as OutputPresetId)
+        : 'standard';
+    const rawBg = saved.canvasBgId as string | undefined;
+    const safeBg: CanvasBgId =
+      rawBg === 'custom' || (rawBg && rawBg in CANVAS_BGS)
+        ? (rawBg as CanvasBgId)
+        : 'slate';
+    return {
+      ...INITIAL_SETTINGS,
+      outputPreset: safeOp,
+      canvasBgId: safeBg,
+      canvasBgOverride: safeBg === 'custom' ? saved.canvasBgOverride ?? null : null,
+      showAxes: saved.showAxes ?? false,
+      showGrid: saved.showGrid ?? false,
+      showPartialBonds: saved.showPartialBonds ?? true,
+      sphereQuality: saved.sphereQuality ?? 'medium',
+    };
+  });
+  const [selectedAtoms, setSelectedAtoms] = useState<number[]>(initialDocs[0].selectedAtoms);
+  const [frozenAtoms, setFrozenAtoms] = useState<number[]>(initialDocs[0].frozenAtoms);
+  const [dirty, setDirty] = useState<boolean>(initialDocs[0].dirty);
+  const [measurements, setMeasurements] = useState<Measurement[]>(initialDocs[0].measurements);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const currentFrame = dataset.frames[Math.min(frameIndex, Math.max(0, dataset.frames.length - 1))];
+  const atoms = currentFrame?.atoms ?? [];
+  const activeMode = activeModeIndex !== null ? dataset.modes[activeModeIndex] ?? null : null;
+
+  // Propagate theme tokens & root font-size globally so EVERY element and Three.js read the exact same accent
+  useEffect(() => {
+    const root = document.documentElement;
+    const bg =
+      effectiveTheme === 'dark'
+        ? `color-mix(in srgb, ${palette.side} 72%, #000)`
+        : `color-mix(in srgb, ${palette.soft} 85%, #fff)`;
+    const surface =
+      effectiveTheme === 'dark'
+        ? `color-mix(in srgb, ${palette.side} 55%, ${palette.soft})`
+        : `color-mix(in srgb, ${palette.side} 60%, ${palette.soft})`;
+
+    root.style.setProperty('--accent', palette.accent);
+    root.style.setProperty('--accent-soft', `color-mix(in srgb, ${palette.accent} 18%, transparent)`);
+    root.style.setProperty('--side', palette.side);
+    root.style.setProperty('--soft', palette.soft);
+    root.style.setProperty('--ink', palette.ink);
+    root.style.setProperty('--line', palette.line);
+    root.style.setProperty('--bg', bg);
+    root.style.setProperty('--surface', surface);
+    root.style.setProperty('--ui-scale', String(uiScale / 100));
+    // Base font size increased from 15px to 17.25px so that 100% = previous 115%.
+    root.style.fontSize = `${(17.25 * uiScale) / 100}px`;
+  }, [effectiveTheme, palette, uiScale]);
+
+  const showToast = useCallback((msg: string, isError = false) => {
+    setToast(isError ? `!${msg}` : msg);
+    setTimeout(() => setToast((cur) => (cur === (isError ? `!${msg}` : msg) ? null : cur)), 3200);
+  }, []);
+
+  const applyAtomsRaw = useCallback(
+    (nextAtoms: Atom[], nextBonds?: Bond[] | null) => {
+      setDataset((prev) => {
+        const frames = prev.frames.slice();
+        const idx = Math.min(frameIndex, Math.max(0, frames.length - 1));
+        frames[idx] = { ...frames[idx], atoms: nextAtoms };
+        return {
+          ...prev,
+          frames,
+          summary: {
+            ...prev.summary,
+            formula: computeFormula(nextAtoms),
+          },
+        };
+      });
+      if (nextBonds !== undefined) setCustomBonds(nextBonds);
+    },
+    [frameIndex]
+  );
+
+  const pushHistory = useCallback(() => {
+    setUndoStack((prev) => [
+      ...prev.slice(-39),
+      {
+        atoms: atoms.map((a) => ({ ...a })),
+        customBonds: customBonds ? customBonds.map((b) => ({ ...b })) : null,
+      },
+    ]);
+    setRedoStack([]);
+  }, [atoms, customBonds]);
+
+  const updateCurrentAtoms = useCallback(
+    (nextAtoms: Atom[], nextBonds?: Bond[] | null) => {
+      pushHistory();
+      setDirty(true);
+      applyAtomsRaw(nextAtoms, nextBonds);
+    },
+    [pushHistory, applyAtomsRaw]
+  );
+
+  // Sync unsaved-changes guard with Electron desktop bridge (styled modal) or browser beforeunload.
+  // Any dirty project tab arms the guard.
+  const anyDirty = projects.some((p) => p.dirty);
+  useEffect(() => {
+    const w = window as unknown as {
+      eigenblickDesktop?: {
+        isDesktop?: boolean;
+        setCloseGuard?: (flag: boolean) => void;
+        onCloseRequested?: (cb: () => void) => () => void;
+      };
+    };
+    w.eigenblickDesktop?.setCloseGuard?.(anyDirty);
+
+    if (w.eigenblickDesktop?.isDesktop) {
+      const unsub = w.eigenblickDesktop.onCloseRequested?.(() => {
+        setClosePromptTarget('app');
+      });
+      return () => {
+        unsub?.();
+        w.eigenblickDesktop?.setCloseGuard?.(false);
+      };
+    }
+
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!anyDirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [anyDirty]);
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const prevEntry = undoStack[undoStack.length - 1];
+    setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((s) => [
+      ...s.slice(-39),
+      {
+        atoms: atoms.map((a) => ({ ...a })),
+        customBonds: customBonds ? customBonds.map((b) => ({ ...b })) : null,
+      },
+    ]);
+    setSelectedAtoms([]);
+    setBondStartAtom(null);
+    applyAtomsRaw(prevEntry.atoms, prevEntry.customBonds);
+  }, [undoStack, atoms, customBonds, applyAtomsRaw]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const nextEntry = redoStack[redoStack.length - 1];
+    setRedoStack((s) => s.slice(0, -1));
+    setUndoStack((s) => [
+      ...s.slice(-39),
+      {
+        atoms: atoms.map((a) => ({ ...a })),
+        customBonds: customBonds ? customBonds.map((b) => ({ ...b })) : null,
+      },
+    ]);
+    setSelectedAtoms([]);
+    setBondStartAtom(null);
+    applyAtomsRaw(nextEntry.atoms, nextEntry.customBonds);
+  }, [redoStack, atoms, customBonds, applyAtomsRaw]);
+
+  // Global keyboard shortcuts: Ctrl/Cmd+Z, Ctrl/Cmd+Y, Delete, Space (play/pause), F (fit), 1-6 (tools)
+  useEffect(() => {
+    const toolKeys: Record<string, ToolMode> = {
+      '1': 'orbit',
+      '2': 'select',
+      '3': 'move',
+      '4': 'add',
+      '5': 'bond',
+      '6': 'delete',
+      '7': 'pan',
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault();
+        handleRedo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAtoms.length > 0 && activeView === 'viewer') {
+        e.preventDefault();
+        const del = new Set(selectedAtoms);
+        setSelectedAtoms([]);
+        updateCurrentAtoms(atoms.filter((_, i) => !del.has(i)), null);
+      } else if (e.key === ' ' && activeView === 'viewer' && !settingsOpen && !compChemOpen) {
+        e.preventDefault();
+        if (activeMode) setModePlaying((p) => !p);
+        else if (dataset.frames.length > 1) setTrajPlaying((p) => !p);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && activeView === 'viewer') {
+        viewportRef.current?.fitView();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && toolKeys[e.key] && activeView === 'viewer') {
+        setToolMode(toolKeys[e.key]);
+        setBondStartAtom(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, selectedAtoms, activeView, atoms, updateCurrentAtoms, activeMode, dataset.frames.length, settingsOpen, compChemOpen]);
+
+  useEffect(() => {
+    setMeasurements((prev) =>
+      prev
+        .filter((m) => m.atoms.every((idx) => idx < atoms.length))
+        .map((m) => {
+          if (m.kind === 'distance' && m.atoms.length === 2) {
+            return { ...m, value: measureDistance(atoms[m.atoms[0]], atoms[m.atoms[1]]) };
+          }
+          if (m.kind === 'angle' && m.atoms.length === 3) {
+            return { ...m, value: measureAngle(atoms[m.atoms[0]], atoms[m.atoms[1]], atoms[m.atoms[2]]) };
+          }
+          if (m.kind === 'dihedral' && m.atoms.length === 4) {
+            return { ...m, value: measureDihedral(atoms[m.atoms[0]], atoms[m.atoms[1]], atoms[m.atoms[2]], atoms[m.atoms[3]]) };
+          }
+          return m;
+        })
+    );
+  }, [atoms]);
+
+  useEffect(() => {
+    if (!trajPlaying || dataset.frames.length <= 1) return;
+    const id = window.setInterval(() => {
+      setFrameIndex((i) => (i + 1) % dataset.frames.length);
+    }, 280);
+    return () => window.clearInterval(id);
+  }, [trajPlaying, dataset.frames.length]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          lang,
+          themeMode,
+          customThemes,
+          uiScale,
+          energyUnit,
+          projection,
+          outputPreset: settings.outputPreset,
+          canvasBgId: settings.canvasBgId,
+          canvasBgOverride: settings.canvasBgOverride,
+          showAxes: settings.showAxes,
+          showGrid: settings.showGrid,
+          showPartialBonds: settings.showPartialBonds,
+          sphereQuality: settings.sphereQuality,
+          pinnedElements,
+          autoAdjustH,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.sphereQuality, pinnedElements, autoAdjustH]);
+
+  // ── Project-tab operations ──────────────────────────────────────────────
+
+  /** Loads a doc into all live state (the active-project mirror). */
+  const activateDoc = useCallback((doc: ProjectDoc) => {
+    setActiveProjectId(doc.id);
+    setDataset(doc.dataset);
+    setFrameIndex(doc.frameIndex);
+    setCustomBonds(doc.customBonds);
+    setSelectedAtoms(doc.selectedAtoms);
+    setFrozenAtoms(doc.frozenAtoms);
+    setMeasurements(doc.measurements);
+    setActiveModeIndex(doc.activeModeIndex);
+    setUndoStack(doc.undo);
+    setRedoStack(doc.redo);
+    setDirty(doc.dirty);
+    setBondStartAtom(null);
+    setModePlaying(false);
+    setTrajPlaying(false);
+    if (doc.dataset.cube) {
+      setSettings((prev) => ({
+        ...prev,
+        showIso: true,
+        isoValue: Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
+      }));
+    }
+    if (doc.dataset.frames.length > 1) setDrawerTab('pes');
+    else if (doc.dataset.modes.length > 0) setDrawerTab('ir');
+    else if (doc.dataset.excitedStates.length > 0) setDrawerTab('uv');
+  }, []);
+
+  /** Creates a new tab and switches to it. */
+  const addProjectTab = useCallback(
+    (doc: ProjectDoc) => {
+      projectStore.current.set(doc.id, doc);
+      setProjects((prev) => [...prev, { id: doc.id, name: doc.name, dirty: false }]);
+      activateDoc(doc);
+    },
+    [activateDoc]
+  );
+
+  // Mirror live state → store + tab-bar meta (name/dirty). Runs after every edit.
+  useEffect(() => {
+    const doc: ProjectDoc = {
+      id: activeProjectId,
+      name: dataset.name,
+      dataset,
+      frameIndex,
+      customBonds,
+      selectedAtoms,
+      frozenAtoms,
+      measurements,
+      activeModeIndex,
+      undo: undoStack,
+      redo: redoStack,
+      dirty,
+    };
+    projectStore.current.set(activeProjectId, doc);
+    setProjects((prev) => {
+      const idx = prev.findIndex((p) => p.id === activeProjectId);
+      if (idx < 0) return prev;
+      const cur = prev[idx];
+      if (cur.name === dataset.name && cur.dirty === dirty) return prev;
+      const next = prev.slice();
+      next[idx] = { ...cur, name: dataset.name, dirty };
+      return next;
+    });
+  }, [dataset, frameIndex, customBonds, selectedAtoms, frozenAtoms, measurements, activeModeIndex, undoStack, redoStack, dirty, activeProjectId]);
+
+  // Persist all project tabs to localStorage (debounced). rawText and undo
+  // stacks are session-only; on quota errors the cube volume is stripped.
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      const docs = projects
+        .map((p) => projectStore.current.get(p.id))
+        .filter((d): d is ProjectDoc => Boolean(d));
+      try {
+        window.localStorage.setItem(
+          PROJECTS_KEY,
+          JSON.stringify(docs.map((d) => serializeProjectDoc(d)))
+        );
+      } catch {
+        try {
+          window.localStorage.setItem(
+            PROJECTS_KEY,
+            JSON.stringify(docs.map((d) => serializeProjectDoc(d, true)))
+          );
+        } catch {
+          // storage unavailable/full: keep working in memory only
+        }
+      }
+    }, 450);
+    return () => window.clearTimeout(handle);
+  }, [projects, dataset, frameIndex, customBonds, selectedAtoms, frozenAtoms, measurements, activeModeIndex, dirty]);
+
+  const handleOpenFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseQuantumFile(file.name, text);
+        parsed.rawText = text;
+        addProjectTab(docFromDataset(parsed, parsed.frames.length - 1));
+      } catch (err) {
+        showToast(`${t(lang, 'parseError')}: ${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    },
+    [addProjectTab, showToast]
+  );
+
+  // Output / Document preset applies the complete look (canvas bg + atom style + radii + lighting + labels)
+  // while still letting the user customize background or atom style freely afterwards.
+  const handleSelectOutputPreset = useCallback((opId: OutputPresetId) => {
+    const cfg = OUTPUT_PRESETS[opId];
+    setSettings((prev) => ({
+      ...prev,
+      outputPreset: opId,
+      canvasBgId: cfg.canvasBgId,
+      canvasBgOverride: null,
+      preset: cfg.renderPreset,
+      atomScale: cfg.atomScale,
+      bondScale: cfg.bondScale,
+      outlineWidth: cfg.outlineWidth,
+      ambientIntensity: cfg.ambientIntensity,
+      lightIntensity: cfg.lightIntensity,
+      showLabels: cfg.showLabels,
+      sphereQuality: cfg.sphereQuality,
+    }));
+  }, []);
+
+  // Independent: Canvas background color
+  const handleSelectCanvasBg = useCallback((bgId: CanvasBgId, customHex?: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      canvasBgId: bgId,
+      canvasBgOverride: bgId === 'custom' ? customHex ?? prev.canvasBgOverride ?? '#12151e' : null,
+    }));
+  }, []);
+
+  // Independent: Atom rendering style (does NOT overwrite canvas background or document preset)
+  const handleSelectPreset = useCallback((presetId: RenderPresetId) => {
+    const cfg = RENDER_PRESETS[presetId];
+    setSettings((prev) => ({
+      ...prev,
+      preset: presetId,
+      atomScale: cfg.defaultAtomScale,
+      bondScale: cfg.defaultBondScale,
+      outlineWidth: cfg.defaultOutlineWidth,
+    }));
+  }, []);
+
+  const handleChangeSettings = useCallback((patch: Partial<RenderSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleAtomClick = useCallback(
+    (idx: number, shiftKey: boolean) => {
+      if (toolMode === 'delete') {
+        const nextAtoms = atoms.filter((_, i) => i !== idx);
+        setSelectedAtoms([]);
+        setBondStartAtom(null);
+        updateCurrentAtoms(nextAtoms, null);
+        return;
+      }
+
+      if (toolMode === 'add') {
+        if (activeFragment) {
+          const res = attachFragmentWithValence(atoms, customBonds, activeFragment, idx, autoAdjustH);
+          updateCurrentAtoms(res.atoms, res.customBonds);
+          return;
+        }
+        const res = attachAtomWithValence(atoms, customBonds, idx, activeElement, autoAdjustH);
+        updateCurrentAtoms(res.atoms, res.customBonds);
+        return;
+      }
+
+      if (toolMode === 'bond') {
+        if (bondStartAtom === null) {
+          setBondStartAtom(idx);
+          setSelectedAtoms([idx]);
+          return;
+        }
+        if (bondStartAtom === idx) {
+          setBondStartAtom(null);
+          setSelectedAtoms([]);
+          return;
+        }
+        const res = applyBondWithValence(atoms, customBonds, bondStartAtom, idx, bondToolKind, autoAdjustH);
+        updateCurrentAtoms(res.atoms, res.customBonds);
+        setBondStartAtom(null);
+        setSelectedAtoms([]);
+        return;
+      }
+
+      if (toolMode === 'select') {
+        setSelectedAtoms((prev) => {
+          if (shiftKey) {
+            return prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx];
+          }
+          if (prev.length === 1 && prev[0] === idx) return [];
+          return [idx];
+        });
+        return;
+      }
+
+      // Orbit mode: clicking 2–4 atoms measures distance / angle / dihedral
+      if (toolMode === 'orbit') {
+        setSelectedAtoms((prev) => {
+          if (prev[prev.length - 1] === idx) return prev;
+          const next = prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx];
+          if (next.length >= 2) {
+            const slice = next.slice(-Math.min(4, next.length));
+            let newMeas: Measurement | null = null;
+            if (slice.length === 2) {
+              newMeas = { id: `${Date.now()}-${Math.random()}`, kind: 'distance', atoms: slice, value: measureDistance(atoms[slice[0]], atoms[slice[1]]), visible: true };
+            } else if (slice.length === 3) {
+              newMeas = { id: `${Date.now()}-${Math.random()}`, kind: 'angle', atoms: slice, value: measureAngle(atoms[slice[0]], atoms[slice[1]], atoms[slice[2]]), visible: true };
+            } else if (slice.length === 4) {
+              newMeas = { id: `${Date.now()}-${Math.random()}`, kind: 'dihedral', atoms: slice, value: measureDihedral(atoms[slice[0]], atoms[slice[1]], atoms[slice[2]], atoms[slice[3]]), visible: true };
+            }
+            if (newMeas) setMeasurements((ms) => [...ms, newMeas!]);
+            return slice.length === 4 ? [] : slice;
+          }
+          return next;
+        });
+      }
+    },
+    [toolMode, bondToolKind, atoms, activeElement, activeFragment, autoAdjustH, bondStartAtom, customBonds, updateCurrentAtoms]
+  );
+
+  const handleBoxSelectEnd = useCallback((indices: number[], additive: boolean) => {
+    setSelectedAtoms((prev) => {
+      if (!additive) return indices;
+      const merged = new Set(prev);
+      for (const i of indices) merged.add(i);
+      return Array.from(merged);
+    });
+  }, []);
+
+  const handleTogglePinElement = useCallback((sym: string) => {
+    setPinnedElements((prev) => {
+      if (prev.includes(sym)) {
+        if (DEFAULT_PINNED_ELEMENTS.includes(sym)) return prev;
+        return prev.filter((s) => s !== sym);
+      }
+      return [...prev, sym];
+    });
+  }, []);
+
+  const handleReplaceSelectedElement = useCallback(
+    (el: string) => {
+      if (selectedAtoms.length === 0) return;
+      const sel = new Set(selectedAtoms);
+      updateCurrentAtoms(atoms.map((a, i) => (sel.has(i) ? { ...a, element: el } : a)));
+    },
+    [selectedAtoms, atoms, updateCurrentAtoms]
+  );
+
+  const handleDeleteSelected = useCallback(() => {
+    if (selectedAtoms.length === 0) return;
+    const sel = new Set(selectedAtoms);
+    setSelectedAtoms([]);
+    updateCurrentAtoms(atoms.filter((_, i) => !sel.has(i)), null);
+  }, [selectedAtoms, atoms, updateCurrentAtoms]);
+
+  const handleAtomsMoveEnd = useCallback(
+    (updates: { idx: number; pos: Vec3 }[]) => {
+      const map = new Map<number, Vec3>();
+      for (const u of updates) map.set(u.idx, u.pos);
+      const next = atoms.map((a, i) => {
+        const p = map.get(i);
+        return p ? { ...a, x: p[0], y: p[1], z: p[2] } : a;
+      });
+      updateCurrentAtoms(next);
+    },
+    [atoms, updateCurrentAtoms]
+  );
+
+  const handleToggleFreezeSelected = useCallback(() => {
+    if (selectedAtoms.length === 0) return;
+    setFrozenAtoms((prev) => {
+      const set = new Set(prev);
+      const allFrozen = selectedAtoms.every((i) => set.has(i));
+      if (allFrozen) {
+        selectedAtoms.forEach((i) => set.delete(i));
+      } else {
+        selectedAtoms.forEach((i) => set.add(i));
+      }
+      return Array.from(set);
+    });
+  }, [selectedAtoms]);
+
+  const handleAddAtomEmpty = useCallback(
+    (pos: Vec3) => {
+      if (activeFragment) {
+        updateCurrentAtoms(placeFragmentAtPosition(atoms, activeFragment, pos), null);
+        return;
+      }
+      const res = placeAtomWithValence(atoms, customBonds, activeElement, pos, autoAdjustH);
+      updateCurrentAtoms(res.atoms, res.customBonds);
+    },
+    [atoms, customBonds, activeElement, activeFragment, autoAdjustH, updateCurrentAtoms]
+  );
+
+  const handleAutoH = useCallback(() => {
+    updateCurrentAtoms(addAutoHydrogens(atoms, customBonds ?? undefined), null);
+  }, [atoms, customBonds, updateCurrentAtoms]);
+
+  const handleOptimizeUff = useCallback(() => {
+    const frozenSet = frozenAtoms.length > 0 ? new Set(frozenAtoms) : undefined;
+    const res = optimizeGeometryUff(atoms, customBonds ?? undefined, 100, frozenSet);
+    updateCurrentAtoms(res.atoms);
+    showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
+  }, [atoms, customBonds, frozenAtoms, updateCurrentAtoms, showToast, lang]);
+
+  const handleNewMolecule = useCallback(() => {
+    const blank: ChemDataset = {
+      id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: t(lang, 'newMoleculeName'),
+      source: 'xyz',
+      frames: [{ label: 'Frame 1', atoms: [] }],
+      modes: [],
+      excitedStates: [],
+      summary: { formula: '', charge: 0, multiplicity: 1 },
+    };
+    addProjectTab(docFromDataset(blank, 0));
+    setToolMode('add');
+    setActiveView('viewer');
+  }, [lang, addProjectTab]);
+
+  /** Removes a project tab from the bar and store, switching to a neighbor if needed. */
+  const removeProjectTab = useCallback(
+    (id: string) => {
+      setProjects((prev) => {
+        const idx = prev.findIndex((p) => p.id === id);
+        if (idx < 0) return prev;
+        const next = prev.filter((p) => p.id !== id);
+        projectStore.current.delete(id);
+        // If we closed the active tab, switch to a neighbor.
+        if (id === activeProjectId && next.length > 0) {
+          const neighbor = next[Math.min(idx, next.length - 1)];
+          const doc = projectStore.current.get(neighbor.id);
+          if (doc) activateDoc(doc);
+        }
+        return next;
+      });
+    },
+    [activeProjectId, activateDoc]
+  );
+
+  /** Actually removes a project tab, resetting to a blank tab if it was the last one. */
+  const finalizeCloseProjectTab = useCallback(
+    (id: string) => {
+      if (projects.length <= 1) {
+        const blank = {
+          id: 'new',
+          name: t(lang, 'newMoleculeName'),
+          source: 'xyz' as const,
+          frames: [{ label: 'Frame 1', atoms: [] }],
+          modes: [],
+          excitedStates: [],
+          summary: { formula: '', charge: 0, multiplicity: 1 },
+        };
+        removeProjectTab(id);
+        addProjectTab(docFromDataset(blank, 0));
+        setToolMode('add');
+        setActiveView('viewer');
+        return;
+      }
+      removeProjectTab(id);
+    },
+    [projects.length, lang, removeProjectTab, addProjectTab]
+  );
+
+  /** Closes a project tab; opens the styled unsaved-changes modal only if dirty. */
+  const handleCloseProjectTab = useCallback(
+    (id: string) => {
+      const meta = projects.find((p) => p.id === id);
+      if (!meta) return;
+      const doc = projectStore.current.get(id);
+      const isDirty = Boolean(meta.dirty || doc?.dirty);
+      if (isDirty) {
+        setClosePromptTarget(id);
+        return;
+      }
+      finalizeCloseProjectTab(id);
+    },
+    [projects, finalizeCloseProjectTab]
+  );
+
+  const exportDocXyz = useCallback((doc: ProjectDoc) => {
+    const f = doc.dataset.frames[Math.min(doc.frameIndex, Math.max(0, doc.dataset.frames.length - 1))];
+    const docAtoms = f?.atoms ?? [];
+    const text =
+      doc.dataset.frames.length > 1
+        ? doc.dataset.frames
+            .map((fr, i) =>
+              formatXyz(
+                fr.atoms,
+                `${doc.dataset.name} — ${fr.label ?? `Frame ${i + 1}`}${fr.energy !== undefined ? ` E = ${fr.energy.toFixed(6)}` : ''}`
+              )
+            )
+            .join('')
+        : formatXyz(docAtoms, doc.dataset.name);
+    const blob = new Blob([text], { type: 'chemical/x-xyz;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${doc.dataset.name.replace(/[^a-z0-9-_]+/gi, '_')}.xyz`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  }, []);
+
+  const handleExportXyz = useCallback(() => {
+    const text =
+      dataset.frames.length > 1
+        ? dataset.frames
+            .map((f, i) =>
+              formatXyz(
+                f.atoms,
+                `${dataset.name} — ${f.label ?? `Frame ${i + 1}`}${f.energy !== undefined ? ` E = ${f.energy.toFixed(6)}` : ''}`
+              )
+            )
+            .join('')
+        : formatXyz(atoms, dataset.name);
+    const blob = new Blob([text], { type: 'chemical/x-xyz;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${dataset.name.replace(/[^a-z0-9-_]+/gi, '_')}.xyz`;
+    a.click();
+    setDirty(false);
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  }, [atoms, dataset.frames, dataset.name]);
+
+  const handleEditMeasurementValue = useCallback(
+    (m: Measurement, value: number) => {
+      if (!Number.isFinite(value)) return;
+      if (m.kind === 'distance' && m.atoms.length === 2) {
+        updateCurrentAtoms(setBondDistance(atoms, customBonds, m.atoms[0], m.atoms[1], value));
+      } else if (m.kind === 'angle' && m.atoms.length === 3) {
+        updateCurrentAtoms(setBondAngle(atoms, customBonds, m.atoms[0], m.atoms[1], m.atoms[2], value));
+      } else if (m.kind === 'dihedral' && m.atoms.length === 4) {
+        updateCurrentAtoms(setDihedralAngle(atoms, customBonds, m.atoms[0], m.atoms[1], m.atoms[2], m.atoms[3], value));
+      }
+    },
+    [atoms, customBonds, updateCurrentAtoms]
+  );
+
+  const handleExportPng = useCallback(
+    (opts: ExportOptions) => {
+      const dataUrl = viewportRef.current?.exportPng(opts);
+      if (!dataUrl) return;
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `eigenblick-${dataset.name.replace(/[^a-z0-9-_]+/gi, '_')}-${opts.scale}x.png`;
+      a.click();
+    },
+    [dataset.name]
+  );
+
+  const handleExportGif = useCallback(
+    (mode: GifExportMode) => {
+      showToast(t(lang, 'gifGenerating'));
+      window.setTimeout(() => {
+        try {
+          const traj = mode === 'trajectory' ? dataset.frames.map((f) => f.atoms) : undefined;
+          const bytes = viewportRef.current?.exportGif(mode, traj);
+          if (!bytes) return;
+          const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: 'image/gif' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `eigenblick-${mode}.gif`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) {
+          showToast(String(err), true);
+        }
+      }, 40);
+    },
+    [dataset.frames, lang, showToast]
+  );
+
+  const handleResetDefaults = useCallback(() => {
+    setLang('es');
+    setThemeMode('dark');
+    setCustomThemes({ dark: {}, light: {} });
+    setUiScale(100);
+    setEnergyUnit('kcal');
+    setProjection('perspective');
+    setSettings(INITIAL_SETTINGS);
+  }, []);
+
+  const modeTabsBar = modeTabsOpen ? (
+    <div className="mode-tabs-bar">
+      <div className="mode-tabs">
+        <button
+          type="button"
+          className={`mode-tab ${activeView === 'viewer' ? 'active' : ''}`}
+          onClick={() => setActiveView('viewer')}
+        >
+          <Box size={16} />
+          <span>{t(lang, 'tabView3D')}</span>
+        </button>
+        <button
+          type="button"
+          className={`mode-tab ${activeView === 'log' ? 'active' : ''}`}
+          onClick={() => setActiveView('log')}
+        >
+          <FileText size={16} />
+          <span>{t(lang, 'tabLogAnalysis')}</span>
+        </button>
+      </div>
+      <button
+        type="button"
+        className="icon-xs mode-tabs-collapse"
+        onClick={() => setModeTabsOpen(false)}
+        title={t(lang, 'collapsePanel')}
+      >
+        <ChevronUp size={15} />
+      </button>
+    </div>
+  ) : (
+    <button
+      type="button"
+      className="mode-tabs-expand-rail"
+      onClick={() => setModeTabsOpen(true)}
+      title={t(lang, 'expandPanel')}
+    >
+      <ChevronDown size={15} />
+    </button>
+  );
+
+  return (
+    <div className={`app theme-${effectiveTheme}`}>
+      <TopBar
+        lang={lang}
+        onToggleLang={() => setLang((l) => (l === 'en' ? 'es' : 'en'))}
+        effectiveTheme={effectiveTheme}
+        onToggleTheme={() => setThemeMode(effectiveTheme === 'dark' ? 'light' : 'dark')}
+        uiScale={uiScale}
+        onChangeUiScale={setUiScale}
+        onNewMolecule={handleNewMolecule}
+        onOpenCompChem={() => setCompChemOpen(true)}
+        onOpenFile={handleOpenFile}
+        onExportPng={handleExportPng}
+        onExportGif={handleExportGif}
+        onExportXyz={handleExportXyz}
+        defaultPngScale={(OUTPUT_PRESETS[settings.outputPreset] ?? OUTPUT_PRESETS.standard).recommendedPngScale}
+        hasModes={dataset.modes.length > 0 && activeMode !== null}
+        hasTrajectory={dataset.frames.length > 1}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        leftOpen={leftOpen}
+        onToggleLeft={() => setLeftOpen((o) => !o)}
+        rightOpen={rightOpen}
+        onToggleRight={() => setRightOpen((o) => !o)}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <div className="workspace">
+        {activeView === 'viewer' ? (
+          <>
+            {leftOpen ? (
+              <LeftToolsSidebar
+                lang={lang}
+                atoms={atoms}
+                cube={dataset.cube ?? null}
+                toolMode={toolMode}
+                onChangeToolMode={(m) => {
+                  setToolMode(m);
+                  setBondStartAtom(null);
+                  if (m !== 'add') setActiveFragment(null);
+                  if (m !== 'select' && m !== 'orbit') setSelectedAtoms([]);
+                }}
+                bondToolKind={bondToolKind}
+                onChangeBondToolKind={setBondToolKind}
+                activeElement={activeElement}
+                onChangeActiveElement={setActiveElement}
+                pinnedElements={pinnedElements}
+                onTogglePinElement={handleTogglePinElement}
+                selectedCount={selectedAtoms.length}
+                frozenCount={frozenAtoms.length}
+                onToggleFreezeSelected={handleToggleFreezeSelected}
+                onClearFrozen={() => setFrozenAtoms([])}
+                activeFragment={activeFragment}
+                onSelectFragment={setActiveFragment}
+                onReplaceSelectedElement={handleReplaceSelectedElement}
+                onDeleteSelected={handleDeleteSelected}
+                onClearSelection={() => setSelectedAtoms([])}
+                onAutoH={handleAutoH}
+                autoAdjustH={autoAdjustH}
+                onToggleAutoAdjustH={() => setAutoAdjustH((v) => !v)}
+                onOptimizeUff={handleOptimizeUff}
+                onCenterMolecule={() => viewportRef.current?.fitView()}
+                settings={settings}
+                onChangeSettings={handleChangeSettings}
+                onSelectOutputPreset={handleSelectOutputPreset}
+                onSelectCanvasBg={handleSelectCanvasBg}
+                onSelectPreset={handleSelectPreset}
+                onCollapse={() => setLeftOpen(false)}
+                dipoleDebye={dataset.summary.dipoleDebye}
+                hasDipoleVector={Boolean(dataset.summary.dipoleVector)}
+              />
+            ) : (
+              <button
+                type="button"
+                className="sidebar-expand-rail left"
+                onClick={() => setLeftOpen(true)}
+                title={t(lang, 'expandPanel')}
+              >
+                <ChevronRight size={15} />
+              </button>
+            )}
+
+            <main className="center-stage">
+              {modeTabsBar}
+              <Viewport3D
+                ref={viewportRef}
+                lang={lang}
+                effectiveTheme={effectiveTheme}
+                accentColor={palette.accent}
+                atoms={atoms}
+                bondsOverride={customBonds}
+                dipoleVector={dataset.summary.dipoleVector}
+                cube={dataset.cube ?? null}
+                fitKey={dataset.id}
+                settings={settings}
+                toolMode={toolMode}
+                activeFragmentLabel={
+                  activeFragment
+                    ? FRAGMENT_TEMPLATES.find((f) => f.id === activeFragment)?.label ?? null
+                    : null
+                }
+                selectedAtoms={selectedAtoms}
+                frozenAtoms={frozenAtoms}
+                measurements={measurements}
+                activeMode={activeMode}
+                modePlaying={modePlaying}
+                projection={projection}
+                onChangeProjection={setProjection}
+                onChangeToolMode={(m) => {
+                  setToolMode(m);
+                  setBondStartAtom(null);
+                  if (m !== 'add') setActiveFragment(null);
+                  if (m !== 'select' && m !== 'orbit') setSelectedAtoms([]);
+                }}
+                onAtomClick={handleAtomClick}
+                onAtomsMoveEnd={handleAtomsMoveEnd}
+                onAddAtomEmpty={handleAddAtomEmpty}
+                onBoxSelectEnd={handleBoxSelectEnd}
+                onDropFile={handleOpenFile}
+              />
+
+              <BottomDrawer
+                lang={lang}
+                dataset={dataset}
+                open={drawerOpen}
+                onToggleOpen={() => setDrawerOpen((o) => !o)}
+                tab={drawerTab}
+                onChangeTab={setDrawerTab}
+                frameIndex={frameIndex}
+                onSelectFrame={(i) => { setTrajPlaying(false); setFrameIndex(i); setCustomBonds(null); }}
+                trajPlaying={trajPlaying}
+                onToggleTrajPlay={() => setTrajPlaying((p) => !p)}
+                energyUnit={energyUnit}
+                onChangeEnergyUnit={setEnergyUnit}
+                onSelectMode={(idx) => { setActiveModeIndex(idx); setModePlaying(idx !== null); }}
+              />
+
+              {/* Excel-style project tabs bar: centered in main stage, expands when sidebars collapse */}
+              {projectTabsOpen ? (
+                <div className="project-tabs">
+                  <div className="project-tabs-scroll">
+                    {projects.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`project-tab ${p.id === activeProjectId ? 'active' : ''}`}
+                        onClick={() => {
+                          const doc = projectStore.current.get(p.id);
+                          if (doc) activateDoc(doc);
+                        }}
+                        title={p.name}
+                      >
+                        <span className="project-tab-name">{p.name}</span>
+                        {p.dirty && <span className="project-tab-dot" />}
+                        {projects.length > 1 && (
+                          <span
+                            className="project-tab-close"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCloseProjectTab(p.id);
+                            }}
+                          >
+                            <X size={12} />
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="project-tab-add"
+                    onClick={handleNewMolecule}
+                    title={t(lang, 'newProjectTab')}
+                  >
+                    <Plus size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-xs project-tabs-collapse"
+                    onClick={() => setProjectTabsOpen(false)}
+                    title={t(lang, 'collapsePanel')}
+                  >
+                    <ChevronDown size={15} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="project-tabs-expand-rail"
+                  onClick={() => setProjectTabsOpen(true)}
+                  title={t(lang, 'expandPanel')}
+                >
+                  <ChevronUp size={15} />
+                </button>
+              )}
+            </main>
+
+            {rightOpen ? (
+              <RightInfoSidebar
+                lang={lang}
+                dataset={dataset}
+                atoms={atoms}
+                frameIndex={frameIndex}
+                onSelectFrame={(i) => { setTrajPlaying(false); setFrameIndex(i); setCustomBonds(null); }}
+                activeModeIndex={activeModeIndex}
+                modePlaying={modePlaying}
+                onSelectMode={(idx) => { setActiveModeIndex(idx); setModePlaying(idx !== null); }}
+                onToggleModePlay={() => setModePlaying((p) => !p)}
+                energyUnit={energyUnit}
+                settings={settings}
+                onChangeSettings={handleChangeSettings}
+                measurements={measurements}
+                onToggleMeasurement={(id) =>
+                  setMeasurements((ms) => ms.map((m) => (m.id === id ? { ...m, visible: !m.visible } : m)))
+                }
+                onEditMeasurementValue={handleEditMeasurementValue}
+                onDeleteMeasurement={(id) =>
+                  setMeasurements((ms) => ms.filter((m) => m.id !== id))
+                }
+                onClearMeasurements={() => { setMeasurements([]); setSelectedAtoms([]); }}
+                onCollapse={() => setRightOpen(false)}
+              />
+            ) : (
+              <button
+                type="button"
+                className="sidebar-expand-rail right"
+                onClick={() => setRightOpen(true)}
+                title={t(lang, 'expandPanel')}
+              >
+                <ChevronLeft size={15} />
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="log-view-stage">
+            {modeTabsBar}
+            <LogAnalysisView
+            lang={lang}
+            dataset={dataset}
+            frameIndex={frameIndex}
+            energyUnit={energyUnit}
+            onJumpToFrame={(i) => {
+              setFrameIndex(i);
+              setCustomBonds(null);
+              setActiveView('viewer');
+            }}
+            onJumpToMode={(idx) => {
+              setActiveModeIndex(idx);
+              setModePlaying(true);
+              setActiveView('viewer');
+            }}
+            onNotify={(msg) => showToast(msg)}
+            />
+          </div>
+        )}
+      </div>
+
+
+      {toast && (
+        <div className={`toast ${toast.startsWith('!') ? 'toast-error' : ''}`}>
+          {toast.startsWith('!') ? toast.slice(1) : toast}
+        </div>
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        lang={lang}
+        onChangeLang={setLang}
+        themeMode={themeMode}
+        onChangeThemeMode={setThemeMode}
+        customThemes={customThemes}
+        onChangeCustomThemes={setCustomThemes}
+        uiScale={uiScale}
+        onChangeUiScale={setUiScale}
+        settings={settings}
+        onChangeSettings={handleChangeSettings}
+        onSelectOutputPreset={handleSelectOutputPreset}
+        onSelectCanvasBg={handleSelectCanvasBg}
+        onSelectPreset={handleSelectPreset}
+        projection={projection}
+        onChangeProjection={setProjection}
+        energyUnit={energyUnit}
+        onChangeEnergyUnit={setEnergyUnit}
+        onResetDefaults={handleResetDefaults}
+      />
+
+      <CompChemModal
+        open={compChemOpen}
+        onClose={() => setCompChemOpen(false)}
+        lang={lang}
+        atoms={atoms}
+        title={dataset.name}
+        defaultCharge={dataset.summary.charge ?? 0}
+        defaultMult={dataset.summary.multiplicity ?? 1}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      {closePromptTarget !== null && (
+        <div className="modal-backdrop" onMouseDown={() => setClosePromptTarget(null)}>
+          <div className="confirm-modal" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>{t(lang, 'unsavedTitle')}</h3>
+            <p className="hint-text">{t(lang, 'unsavedDesc')}</p>
+            <div className="confirm-actions">
+              <button
+                type="button"
+                className="mini-btn exit-danger-btn"
+                onClick={() => {
+                  const target = closePromptTarget;
+                  setClosePromptTarget(null);
+                  if (target === 'app') {
+                    const w = window as unknown as { eigenblickDesktop?: { confirmClose?: () => void } };
+                    w.eigenblickDesktop?.confirmClose?.();
+                  } else {
+                    finalizeCloseProjectTab(target);
+                  }
+                }}
+              >
+                {t(lang, 'exitWithoutSaving')}
+              </button>
+              <div className="cc-footer-right">
+                <button type="button" className="mini-btn" onClick={() => setClosePromptTarget(null)}>
+                  {t(lang, 'cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={async () => {
+                    const target = closePromptTarget;
+                    if (target === 'app') {
+                      const w = window as unknown as {
+                        eigenblickDesktop?: {
+                          saveAndClose?: (p: { xyz: string; fileName: string }) => Promise<boolean>;
+                        };
+                      };
+                      const xyz = formatXyz(atoms, dataset.name);
+                      const fileName = `${dataset.name.replace(/[^a-z0-9-_]+/gi, '_') || 'eigenblick'}.xyz`;
+                      const savedOk = await w.eigenblickDesktop?.saveAndClose?.({ xyz, fileName });
+                      if (savedOk) setClosePromptTarget(null);
+                    } else {
+                      const doc = projectStore.current.get(target);
+                      if (doc) {
+                        exportDocXyz(doc);
+                        if (target === activeProjectId) setDirty(false);
+                      }
+                      setClosePromptTarget(null);
+                      finalizeCloseProjectTab(target);
+                    }
+                  }}
+                >
+                  {t(lang, 'saveAndExit')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,9 @@
+node_modules
+dist
+release
+shots
+__pycache__
+*.tsbuildinfo
+*.bak
+*.backup
+.DS_Store

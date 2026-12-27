@@ -1,0 +1,716 @@
+import { useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Link2,
+  MousePointer2,
+  Move,
+  Orbit,
+  PlusCircle,
+  Search,
+  Snowflake,
+  Sparkles,
+  Trash2,
+  X,
+  Pin,
+} from 'lucide-react';
+import { getElement, searchElements } from '../chemistry/elements';
+import { FRAGMENT_TEMPLATES, type FragmentId } from '../chemistry/fragments';
+import { t } from '../i18n';
+import {
+  CANVAS_BG_ORDER,
+  CANVAS_BGS,
+  OUTPUT_PRESET_ORDER,
+  OUTPUT_PRESETS,
+  PRESET_ORDER,
+  RENDER_PRESETS,
+  resolveCanvasBgHex,
+} from '../renderer/presets';
+import type {
+  Atom,
+  BondToolKind,
+  CanvasBgId,
+  CubeVolume,
+  Lang,
+  OutputPresetId,
+  RenderPresetId,
+  RenderSettings,
+  ToolMode,
+} from '../types';
+
+export const DEFAULT_PINNED_ELEMENTS = ['C', 'H', 'N', 'O', 'F', 'P', 'S', 'Cl', 'Br', 'I', 'Fe', 'Cu'];
+
+interface LeftToolsSidebarProps {
+  lang: Lang;
+  atoms: Atom[];
+  cube: CubeVolume | null;
+  toolMode: ToolMode;
+  onChangeToolMode: (m: ToolMode) => void;
+  bondToolKind: BondToolKind;
+  onChangeBondToolKind: (k: BondToolKind) => void;
+  activeElement: string;
+  onChangeActiveElement: (el: string) => void;
+  pinnedElements: string[];
+  onTogglePinElement: (el: string) => void;
+  selectedCount: number;
+  frozenCount: number;
+  onToggleFreezeSelected: () => void;
+  onClearFrozen: () => void;
+  activeFragment: FragmentId | null;
+  onSelectFragment: (id: FragmentId | null) => void;
+  onReplaceSelectedElement: (el: string) => void;
+  onDeleteSelected: () => void;
+  onClearSelection: () => void;
+  onAutoH: () => void;
+  autoAdjustH: boolean;
+  onToggleAutoAdjustH: () => void;
+  onOptimizeUff: () => void;
+  onCenterMolecule: () => void;
+  settings: RenderSettings;
+  onChangeSettings: (patch: Partial<RenderSettings>) => void;
+  onSelectOutputPreset: (op: OutputPresetId) => void;
+  onSelectCanvasBg: (bg: CanvasBgId, customHex?: string) => void;
+  onSelectPreset: (p: RenderPresetId) => void;
+  onCollapse: () => void;
+  dipoleDebye?: number;
+  hasDipoleVector: boolean;
+}
+
+export function LeftToolsSidebar({
+  lang,
+  atoms,
+  cube,
+  toolMode,
+  onChangeToolMode,
+  bondToolKind,
+  onChangeBondToolKind,
+  activeElement,
+  onChangeActiveElement,
+  pinnedElements,
+  onTogglePinElement,
+  selectedCount,
+  frozenCount,
+  onToggleFreezeSelected,
+  onClearFrozen,
+  activeFragment,
+  onSelectFragment,
+  onReplaceSelectedElement,
+  onDeleteSelected,
+  onClearSelection,
+  onAutoH,
+  autoAdjustH,
+  onToggleAutoAdjustH,
+  onOptimizeUff,
+  onCenterMolecule,
+  settings,
+  onChangeSettings,
+  onSelectOutputPreset,
+  onSelectCanvasBg,
+  onSelectPreset,
+  onCollapse,
+  dipoleDebye,
+  hasDipoleVector,
+}: LeftToolsSidebarProps) {
+  const [openSec, setOpenSec] = useState({
+    tools: true,
+    style: true,
+    visual: false,
+    orbital: true,
+  });
+  const [elQuery, setElQuery] = useState('');
+
+  const toggleSec = (k: keyof typeof openSec) =>
+    setOpenSec((prev) => ({ ...prev, [k]: !prev[k] }));
+
+  const searchHits = useMemo(() => searchElements(elQuery, 8), [elQuery]);
+  const uniqueElements = Array.from(new Set(atoms.map((a) => a.element))).sort();
+  const dipoleZero = !hasDipoleVector || (dipoleDebye !== undefined && Math.abs(dipoleDebye) < 0.02);
+
+  const tools: {
+    id: ToolMode;
+    icon: typeof MousePointer2;
+    labelKey: 'toolOrbit' | 'toolSelect' | 'toolMove' | 'toolAdd' | 'toolBond' | 'toolDelete';
+  }[] = [
+    { id: 'orbit', icon: Orbit, labelKey: 'toolOrbit' },
+    { id: 'select', icon: MousePointer2, labelKey: 'toolSelect' },
+    { id: 'move', icon: Move, labelKey: 'toolMove' },
+    { id: 'add', icon: PlusCircle, labelKey: 'toolAdd' },
+    { id: 'bond', icon: Link2, labelKey: 'toolBond' },
+    { id: 'delete', icon: Trash2, labelKey: 'toolDelete' },
+  ];
+
+  const bondKinds: { id: BondToolKind; glyph: string; labelKey: 'bondSingle' | 'bondDouble' | 'bondTriple' | 'bondPartial' | 'bondRemove' }[] = [
+    { id: 'single', glyph: '—', labelKey: 'bondSingle' },
+    { id: 'double', glyph: '=', labelKey: 'bondDouble' },
+    { id: 'triple', glyph: '≡', labelKey: 'bondTriple' },
+    { id: 'partial', glyph: '⋯', labelKey: 'bondPartial' },
+    { id: 'remove', glyph: '×', labelKey: 'bondRemove' },
+  ];
+
+  return (
+    <aside className="sidebar sidebar-left">
+      <div className="sidebar-head">
+        <span>{t(lang, 'toolsPanel')}</span>
+        <button type="button" className="icon-xs" onClick={onCollapse} title={t(lang, 'collapsePanel')}>
+          <ChevronLeft size={15} />
+        </button>
+      </div>
+      <div className="sidebar-scroll">
+        {/* 3D Tools */}
+        <section className="panel-section">
+          <button type="button" className="section-toggle" onClick={() => toggleSec('tools')}>
+            <span className="section-title">
+              {t(lang, 'buildTools')}
+            </span>
+            {openSec.tools ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+
+          {openSec.tools && (
+            <div className="section-body">
+              <div className="tool-grid-6">
+                {tools.map(({ id, icon: Icon, labelKey }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`tool-btn ${toolMode === id ? 'active' : ''}`}
+                    onClick={() => onChangeToolMode(id)}
+                    title={t(lang, labelKey)}
+                  >
+                    <Icon size={15} />
+                    <span>{t(lang, labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Contextual selection actions bar */}
+              {selectedCount > 0 && (
+                <div className="sel-bar">
+                  <span className="sel-count">{selectedCount} {t(lang, 'selectedCount')}</span>
+                  <div className="sel-actions">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={onToggleFreezeSelected}
+                      title={t(lang, 'freezeSelected')}
+                    >
+                      <Snowflake size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onReplaceSelectedElement(activeElement)}
+                      title={`${t(lang, 'replaceSelected')} ${activeElement}`}
+                    >
+                      → {activeElement}
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn danger-btn"
+                      onClick={onDeleteSelected}
+                      title={t(lang, 'deleteSelected')}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-xs"
+                      onClick={onClearSelection}
+                      title={t(lang, 'clearSelection')}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Explicit Bond Type Selector */}
+              <div className="bond-selector-block">
+                <div className="sub-label">{t(lang, 'bondOptions')}</div>
+                <div className="bond-kind-grid">
+                  {bondKinds.map((bk) => (
+                    <button
+                      key={bk.id}
+                      type="button"
+                      className={`bond-kind-btn ${toolMode === 'bond' && bondToolKind === bk.id ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeBondToolKind(bk.id);
+                        onChangeToolMode('bond');
+                      }}
+                      title={t(lang, bk.labelKey)}
+                    >
+                      <span className="bond-glyph">{bk.glyph}</span>
+                      <span>{t(lang, bk.labelKey)}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Pinned Quick Elements Palette */}
+              <div className="el-palette">
+                {pinnedElements.map((sym) => {
+                  const isDefault = DEFAULT_PINNED_ELEMENTS.includes(sym);
+                  return (
+                    <div key={sym} className="el-btn-wrap">
+                      <button
+                        type="button"
+                        className={`el-btn ${activeElement === sym && !activeFragment ? 'active' : ''}`}
+                        onClick={() => {
+                          onSelectFragment(null);
+                          onChangeActiveElement(sym);
+                          if (toolMode === 'orbit') onChangeToolMode('add');
+                        }}
+                        title={`${sym} — ${lang === 'es' ? getElement(sym).nameEs : getElement(sym).name}`}
+                      >
+                        {sym}
+                      </button>
+                      {!isDefault && (
+                        <button
+                          type="button"
+                          className="el-unpin"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePinElement(sym);
+                          }}
+                          title={t(lang, 'unpinElement')}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Any-element Periodic Table Search & Pin */}
+              <div className="el-search-wrap">
+                <label className="el-search-box">
+                  <Search size={13} />
+                  <input
+                    type="text"
+                    value={elQuery}
+                    onChange={(e) => setElQuery(e.target.value)}
+                    placeholder={t(lang, 'searchElement')}
+                  />
+                  {elQuery && (
+                    <button type="button" className="icon-xs" onClick={() => setElQuery('')}>
+                      <X size={12} />
+                    </button>
+                  )}
+                </label>
+
+                {searchHits.length > 0 && (
+                  <div className="el-search-results">
+                    {searchHits.map((el) => {
+                      const pinned = pinnedElements.includes(el.symbol);
+                      return (
+                        <div key={el.z} className="el-hit-row">
+                          <button
+                            type="button"
+                            className="el-hit-main"
+                            onClick={() => {
+                              onSelectFragment(null);
+                              onChangeActiveElement(el.symbol);
+                              if (toolMode === 'orbit') onChangeToolMode('add');
+                              setElQuery('');
+                            }}
+                          >
+                            <span className="el-hit-dot" style={{ background: el.cpkColor }} />
+                            <strong>{el.symbol}</strong>
+                            <span className="el-hit-name">
+                              {lang === 'es' ? el.nameEs : el.name}
+                            </span>
+                            <span className="mono-sm el-hit-z">Z={el.z}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`icon-xs ${pinned ? 'pinned-active' : ''}`}
+                            onClick={() => onTogglePinElement(el.symbol)}
+                            title={pinned ? t(lang, 'unpinElement') : t(lang, 'pinElement')}
+                          >
+                            <Pin size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick 3D Fragments */}
+              <div className="bond-selector-block">
+                <div className="sub-label">{t(lang, 'quickFragments')}</div>
+                <div className="frag-grid">
+                  {FRAGMENT_TEMPLATES.map((fr) => (
+                    <button
+                      key={fr.id}
+                      type="button"
+                      className={`frag-btn ${toolMode === 'add' && activeFragment === fr.id ? 'active' : ''}`}
+                      onClick={() => {
+                        if (toolMode === 'add' && activeFragment === fr.id) {
+                          onSelectFragment(null);
+                        } else {
+                          onSelectFragment(fr.id);
+                          onChangeToolMode('add');
+                        }
+                      }}
+                      title={`${fr.label} — ${t(lang, 'fragmentHint')}`}
+                    >
+                      {fr.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {frozenCount > 0 && (
+                <div className="frozen-pill-row">
+                  <span>
+                    <Snowflake size={12} /> {frozenCount} {t(lang, 'frozenLabel')}
+                  </span>
+                  <button type="button" className="link-btn" onClick={onClearFrozen}>
+                    {t(lang, 'unfreezeAll')}
+                  </button>
+                </div>
+              )}
+
+              <div className="quick-actions-row">
+                <button type="button" className="mini-btn" onClick={onAutoH} title={t(lang, 'autoH')}>
+                  <PlusCircle size={12} />
+                  <span>{t(lang, 'autoH')}</span>
+                </button>
+                <button type="button" className="mini-btn" onClick={onOptimizeUff} title={t(lang, 'optimizeUff')}>
+                  <Sparkles size={12} />
+                  <span>{t(lang, 'optimizeUff')}</span>
+                </button>
+                <button type="button" className="mini-btn" onClick={onCenterMolecule} title={t(lang, 'centerMol')}>
+                  <Crosshair size={12} />
+                </button>
+              </div>
+
+              <label className="switch-row" title={t(lang, 'autoAdjustHHint')}>
+                <span>{t(lang, 'autoAdjustH')}</span>
+                <input
+                  type="checkbox"
+                  checked={autoAdjustH}
+                  onChange={onToggleAutoAdjustH}
+                />
+              </label>
+            </div>
+          )}
+        </section>
+
+        {/* Style: output preset + canvas background + atom style in one section */}
+        <section className="panel-section">
+          <button type="button" className="section-toggle" onClick={() => toggleSec('style')}>
+            <span className="section-title">
+              {t(lang, 'styleSection')}
+            </span>
+            {openSec.style ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+
+          {openSec.style && (
+            <div className="section-body">
+              <div className="sub-label">{t(lang, 'style')}</div>
+              <div className="preset-grid">
+                {PRESET_ORDER.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`preset-btn ${settings.preset === id ? 'active' : ''}`}
+                    onClick={() => onSelectPreset(id)}
+                  >
+                    {t(lang, RENDER_PRESETS[id].labelKey)}
+                  </button>
+                ))}
+              </div>
+
+              <div className="sub-label">{t(lang, 'canvasBgTitle')}</div>
+              <div className="preset-grid">
+                {CANVAS_BG_ORDER.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`preset-btn bg-btn ${settings.canvasBgId === id ? 'active' : ''}`}
+                    onClick={() => onSelectCanvasBg(id)}
+                  >
+                    <span className="bg-dot" style={{ background: CANVAS_BGS[id].hex }} />
+                    <span>{t(lang, CANVAS_BGS[id].labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+              <label className="custom-bg-row">
+                <span>HEX</span>
+                <input
+                  type="color"
+                  value={resolveCanvasBgHex(settings.canvasBgId, settings.canvasBgOverride)}
+                  onChange={(e) => onSelectCanvasBg('custom', e.target.value)}
+                />
+                <span className="mono-sm">
+                  {resolveCanvasBgHex(settings.canvasBgId, settings.canvasBgOverride).toUpperCase()}
+                </span>
+              </label>
+
+              <div className="sub-label">{t(lang, 'outputPreset')}</div>
+              <div className="preset-grid">
+                {OUTPUT_PRESET_ORDER.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`preset-btn ${settings.outputPreset === id ? 'active' : ''}`}
+                    onClick={() => onSelectOutputPreset(id)}
+                  >
+                    {t(lang, OUTPUT_PRESETS[id].labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Visual Adjustments */}
+        <section className="panel-section">
+          <button type="button" className="section-toggle" onClick={() => toggleSec('visual')}>
+            <span className="section-title">
+              {t(lang, 'visualControls')}
+            </span>
+            {openSec.visual ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+
+          {openSec.visual && (
+            <div className="section-body">
+              <div className="slider-field">
+                <div className="slider-head">
+                  <span>{t(lang, 'atomRadius')}</span>
+                  <span className="mono-sm">{settings.atomScale.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.18}
+                  max={1.15}
+                  step={0.02}
+                  value={settings.atomScale}
+                  onChange={(e) => onChangeSettings({ atomScale: Number(e.target.value) })}
+                />
+              </div>
+
+              {(RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).showBonds && (
+                <div className="slider-field">
+                  <div className="slider-head">
+                    <span>{t(lang, 'bondRadius')}</span>
+                    <span className="mono-sm">{settings.bondScale.toFixed(3)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.04}
+                    max={0.22}
+                    step={0.005}
+                    value={settings.bondScale}
+                    onChange={(e) => onChangeSettings({ bondScale: Number(e.target.value) })}
+                  />
+                </div>
+              )}
+
+              {settings.preset === 'paper-ink' && (
+                <div className="slider-field">
+                  <div className="slider-head">
+                    <span>{t(lang, 'outlineWidth')}</span>
+                    <span className="mono-sm">{settings.outlineWidth.toFixed(3)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.08}
+                    step={0.004}
+                    value={settings.outlineWidth}
+                    onChange={(e) => onChangeSettings({ outlineWidth: Number(e.target.value) })}
+                  />
+                </div>
+              )}
+
+              <div className="slider-field">
+                <div className="slider-head">
+                  <span>{t(lang, 'ambientLight')}</span>
+                  <span className="mono-sm">{settings.ambientIntensity.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.15}
+                  max={1.4}
+                  step={0.05}
+                  value={settings.ambientIntensity}
+                  onChange={(e) => onChangeSettings({ ambientIntensity: Number(e.target.value) })}
+                />
+              </div>
+
+              <div className="slider-field">
+                <div className="slider-head">
+                  <span>{t(lang, 'keyLight')}</span>
+                  <span className="mono-sm">{settings.lightIntensity.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.3}
+                  max={2.0}
+                  step={0.05}
+                  value={settings.lightIntensity}
+                  onChange={(e) => onChangeSettings({ lightIntensity: Number(e.target.value) })}
+                />
+              </div>
+
+              <label className="switch-row">
+                <span>{t(lang, 'labels')}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showLabels}
+                  onChange={(e) => onChangeSettings({ showLabels: e.target.checked })}
+                />
+              </label>
+
+              {settings.showLabels && (
+                <div className="kv-row compact-select">
+                  <span>{t(lang, 'labelMode')}</span>
+                  <select
+                    value={settings.labelMode}
+                    onChange={(e) => onChangeSettings({ labelMode: e.target.value as RenderSettings['labelMode'] })}
+                  >
+                    <option value="symbol-index">C1, H2</option>
+                    <option value="symbol">C, H</option>
+                    <option value="index">1, 2</option>
+                    <option value="charge">Mulliken q</option>
+                  </select>
+                </div>
+              )}
+
+              <label
+                className={`switch-row ${dipoleZero ? 'is-disabled' : ''}`}
+                title={dipoleZero ? t(lang, hasDipoleVector ? 'dipoleZeroHint' : 'dipoleUnavailable') : undefined}
+              >
+                <span className="switch-label-group">
+                  <span>{t(lang, 'dipole')}</span>
+                  {dipoleZero && (
+                    <em className="inline-note">
+                      {t(lang, hasDipoleVector ? 'dipoleZeroHint' : 'dipoleUnavailable')}
+                    </em>
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={!dipoleZero && settings.showDipole}
+                  disabled={dipoleZero}
+                  onChange={(e) => onChangeSettings({ showDipole: e.target.checked })}
+                />
+              </label>
+
+              {/* CPK Element Colors */}
+              <div className="cpk-colors-section">
+                <div className="sub-label">{t(lang, 'elementColors')}</div>
+                {Object.keys(settings.customColors).length > 0 && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => onChangeSettings({ customColors: {} })}
+                  >
+                    {t(lang, 'resetColors')}
+                  </button>
+                )}
+                <div className="element-colors-grid">
+                  {uniqueElements.map((el) => {
+                    const info = getElement(el);
+                    const val = settings.customColors[el] ?? info.cpkColor;
+                    return (
+                      <label key={el} className="el-color-chip">
+                        <input
+                          type="color"
+                          value={val}
+                          onChange={(e) =>
+                            onChangeSettings({
+                              customColors: { ...settings.customColors, [el]: e.target.value },
+                            })
+                          }
+                        />
+                        <span>{el}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Molecular Orbital */}
+        {cube && (
+          <section className="panel-section">
+            <button type="button" className="section-toggle" onClick={() => toggleSec('orbital')}>
+              <span className="section-title">
+                {t(lang, 'orbital')}
+              </span>
+              {openSec.orbital ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+
+            {openSec.orbital && (
+              <div className="section-body">
+                <label className="switch-row">
+                  <span>{t(lang, 'showSurface')}</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.showIso}
+                    onChange={(e) => onChangeSettings({ showIso: e.target.checked })}
+                  />
+                </label>
+                <div className="slider-field">
+                  <div className="slider-head">
+                    <span>{t(lang, 'isoValue')}</span>
+                    <span className="mono-sm">{settings.isoValue.toFixed(3)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={Math.max(0.004, cube.maxAbs * 0.04)}
+                    max={Math.max(0.08, cube.maxAbs * 0.65)}
+                    step={0.002}
+                    value={settings.isoValue}
+                    onChange={(e) => onChangeSettings({ isoValue: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="slider-field">
+                  <div className="slider-head">
+                    <span>{t(lang, 'isoOpacity')}</span>
+                    <span className="mono-sm">{Math.round(settings.isoOpacity * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.15}
+                    max={0.95}
+                    step={0.05}
+                    value={settings.isoOpacity}
+                    onChange={(e) => onChangeSettings({ isoOpacity: Number(e.target.value) })}
+                  />
+                </div>
+                <div className="color-pair">
+                  <label>
+                    <span>{t(lang, 'posLobe')}</span>
+                    <input
+                      type="color"
+                      value={settings.isoPosColor}
+                      onChange={(e) => onChangeSettings({ isoPosColor: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    <span>{t(lang, 'negLobe')}</span>
+                    <input
+                      type="color"
+                      value={settings.isoNegColor}
+                      onChange={(e) => onChangeSettings({ isoNegColor: e.target.value })}
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+              </div>
+
+    </aside>
+  );
+}

@@ -1,0 +1,168 @@
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+app.setName('Eigenblick');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('disable-features', 'Vulkan,DefaultANGLEVulkan,VulkanFromANGLE');
+  app.commandLine.appendSwitch('use-angle', 'gl');
+  if (typeof app.setDesktopName === 'function') {
+    app.setDesktopName('eigenblick.desktop');
+  }
+}
+
+function getAppIcon() {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
+function getStateFilePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function loadWindowState() {
+  try {
+    const raw = fs.readFileSync(getStateFilePath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        width: Number.isFinite(parsed.width) && parsed.width >= 960 ? parsed.width : 1440,
+        height: Number.isFinite(parsed.height) && parsed.height >= 640 ? parsed.height : 880,
+        x: Number.isFinite(parsed.x) ? parsed.x : undefined,
+        y: Number.isFinite(parsed.y) ? parsed.y : undefined,
+        maximized: Boolean(parsed.maximized),
+      };
+    }
+  } catch {
+    // First launch
+  }
+  return { width: 1440, height: 880, maximized: false };
+}
+
+function saveWindowState(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const isMax = win.isMaximized();
+    const bounds = !isMax ? win.getBounds() : win.__normalBounds || win.getBounds();
+    fs.writeFileSync(
+      getStateFilePath(),
+      JSON.stringify({ width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y, maximized: isMax }, null, 2),
+      'utf8'
+    );
+  } catch {
+    // Ignore write errors
+  }
+}
+
+let closeGuardEnabled = false;
+let forceClosing = false;
+
+ipcMain.on('eigenblick:set-close-guard', (_e, payload) => {
+  closeGuardEnabled = typeof payload === 'boolean' ? payload : Boolean(payload && payload.dirty);
+});
+
+ipcMain.on('eigenblick:confirm-close', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  forceClosing = true;
+  closeGuardEnabled = false;
+  if (win && !win.isDestroyed()) {
+    saveWindowState(win);
+    win.destroy();
+  }
+});
+
+ipcMain.handle('eigenblick:save-and-close', (e, payload) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return false;
+  const fileName = payload && typeof payload.fileName === 'string' ? payload.fileName : 'eigenblick.xyz';
+  const xyz = payload && typeof payload.xyz === 'string' ? payload.xyz : '';
+  const savePath = dialog.showSaveDialogSync(win, {
+    title: 'Eigenblick — XYZ',
+    defaultPath: fileName,
+    filters: [{ name: 'XYZ Geometry', extensions: ['xyz'] }],
+  });
+  if (!savePath) return false;
+  try {
+    fs.writeFileSync(savePath, xyz, 'utf8');
+  } catch (err) {
+    dialog.showErrorBox('Error', String(err));
+    return false;
+  }
+  forceClosing = true;
+  closeGuardEnabled = false;
+  saveWindowState(win);
+  win.destroy();
+  return true;
+});
+
+function createWindow() {
+  const saved = loadWindowState();
+  const win = new BrowserWindow({
+    width: saved.width,
+    height: saved.height,
+    ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
+    minWidth: 960,
+    minHeight: 620,
+    title: 'Eigenblick — Quantum chemistry at a glance',
+    backgroundColor: '#12151e',
+    autoHideMenuBar: true,
+    show: false,
+    icon: getAppIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  if (saved.maximized) win.maximize();
+
+  win.once('ready-to-show', () => win.show());
+  win.on('resize', () => {
+    if (!win.isMaximized()) win.__normalBounds = win.getBounds();
+  });
+  win.on('move', () => {
+    if (!win.isMaximized()) win.__normalBounds = win.getBounds();
+  });
+  win.on('close', (e) => {
+    if (closeGuardEnabled && !forceClosing) {
+      e.preventDefault();
+      win.webContents.send('eigenblick:close-requested');
+      return;
+    }
+    saveWindowState(win);
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  const devUrl = process.env.EIGENBLICK_DEV_URL;
+  if (devUrl) {
+    win.loadURL(devUrl);
+  } else {
+    win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
