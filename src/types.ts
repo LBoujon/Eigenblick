@@ -83,6 +83,27 @@ export interface CubeVolume {
   hasNegative: boolean;
 }
 
+export type TerminationStatus = 'normal' | 'error' | 'unknown';
+
+export interface OptimizationStep {
+  step: number;
+  energy?: number;
+  maxForce?: number;
+  maxForceThresh?: number;
+  maxForceConverged?: boolean;
+  rmsForce?: number;
+  rmsForceThresh?: number;
+  rmsForceConverged?: boolean;
+  maxDisp?: number;
+  maxDispThresh?: number;
+  maxDispConverged?: boolean;
+  rmsDisp?: number;
+  rmsDispThresh?: number;
+  rmsDispConverged?: boolean;
+  energyChange?: number;
+  energyChangeConverged?: boolean;
+}
+
 export interface SummaryInfo {
   method?: string;
   formula?: string;
@@ -97,17 +118,20 @@ export interface SummaryInfo {
   dipoleDebye?: number;
   dipoleVector?: Vec3;      // Debye components [x, y, z]
   imaginaryCount?: number;
+  termination?: TerminationStatus;
+  terminationMessage?: string;
 }
 
 export interface ChemDataset {
   id: string;
   name: string;
-  source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube';
+  source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube' | 'mol' | 'sdf' | 'pdb' | 'cif';
   description?: string;
   rawText?: string;
   frames: Frame[];
   modes: VibrationalMode[];
   excitedStates: ExcitedState[];
+  convergence?: OptimizationStep[];
   cube?: CubeVolume;
   summary: SummaryInfo;
   scanAxisLabel?: string;

@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Activity, Copy, FileText, Layers, Search, Sparkles } from 'lucide-react';
+import { Activity, CheckCircle2, Copy, FileText, Layers, Search, Sparkles, XCircle } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree } from '../chemistry/units';
 import { t } from '../i18n';
 import type { ChemDataset, EnergyUnit, Lang } from '../types';
 
-type AnalysisSection = 'overview' | 'coords' | 'freqs' | 'tddft' | 'raw';
+type AnalysisSection = 'overview' | 'coords' | 'convergence' | 'freqs' | 'tddft' | 'raw';
 
 interface LogAnalysisViewProps {
   lang: Lang;
@@ -29,11 +29,12 @@ export function LogAnalysisView({
   const [section, setSection] = useState<AnalysisSection>('overview');
   const [rawQuery, setRawQuery] = useState('');
 
-  const { summary, frames, modes, excitedStates, rawText } = dataset;
+  const { summary, frames, modes, excitedStates, convergence, rawText } = dataset;
   const currentAtoms = frames[Math.min(frameIndex, Math.max(0, frames.length - 1))]?.atoms ?? [];
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
   const hasCharges = currentAtoms.some((a) => a.charge !== undefined);
+  const convSteps = convergence ?? [];
 
   const filteredLines = useMemo(() => {
     if (!rawText) return [];
@@ -69,6 +70,16 @@ export function LogAnalysisView({
         <div className="log-subnav-title">
           <strong>{dataset.name}</strong>
           <span className="source-badge">{dataset.source.toUpperCase()}</span>
+          {summary.termination && summary.termination !== 'unknown' && (
+            <span
+              className={`source-badge ${summary.termination === 'normal' ? 'text-ok' : 'text-danger'}`}
+              title={summary.terminationMessage}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              {summary.termination === 'normal' ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+              {summary.termination === 'normal' ? t(lang, 'terminationNormal') : t(lang, 'terminationError')}
+            </span>
+          )}
         </div>
         <div className="log-pills">
           <button type="button" className={`log-pill ${section === 'overview' ? 'active' : ''}`} onClick={() => setSection('overview')}>
@@ -79,6 +90,12 @@ export function LogAnalysisView({
             <Layers size={13} />
             <span>{t(lang, 'coordsTitle')}</span>
           </button>
+          {convSteps.length > 0 && (
+            <button type="button" className={`log-pill ${section === 'convergence' ? 'active' : ''}`} onClick={() => setSection('convergence')}>
+              <CheckCircle2 size={13} />
+              <span>{t(lang, 'convergenceTitle')} ({convSteps.length})</span>
+            </button>
+          )}
           {modes.length > 0 && (
             <button type="button" className={`log-pill ${section === 'freqs' ? 'active' : ''}`} onClick={() => setSection('freqs')}>
               <Activity size={13} />
@@ -253,6 +270,55 @@ export function LogAnalysisView({
                     )}
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {section === 'convergence' && (
+          <div className="log-card">
+            <div className="log-card-head">
+              <h3>{t(lang, 'convergenceTitle')}</h3>
+              <span className="count-pill">{convSteps.length}</span>
+            </div>
+            <table className="log-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>{t(lang, 'convMaxForce')}</th>
+                  <th>{t(lang, 'convRmsForce')}</th>
+                  <th>{t(lang, 'convMaxDisp')}</th>
+                  <th>{t(lang, 'convRmsDisp')}</th>
+                  {convSteps.some((c) => c.energyChange !== undefined) && <th>{t(lang, 'convDeltaE')}</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {convSteps.map((c) => {
+                  const fmtCell = (val?: number, ok?: boolean, thr?: number) => {
+                    if (val === undefined) return '—';
+                    return (
+                      <span
+                        className={ok === undefined ? '' : ok ? 'text-ok' : 'text-danger'}
+                        title={thr !== undefined ? `thr: ${thr}` : undefined}
+                      >
+                        {val.toExponential(2)}
+                        {ok !== undefined ? ` ${ok ? '✓' : '×'}` : ''}
+                      </span>
+                    );
+                  };
+                  return (
+                    <tr key={c.step}>
+                      <td className="mono-sm">{c.step}</td>
+                      <td className="mono-sm">{fmtCell(c.maxForce, c.maxForceConverged, c.maxForceThresh)}</td>
+                      <td className="mono-sm">{fmtCell(c.rmsForce, c.rmsForceConverged, c.rmsForceThresh)}</td>
+                      <td className="mono-sm">{fmtCell(c.maxDisp, c.maxDispConverged, c.maxDispThresh)}</td>
+                      <td className="mono-sm">{fmtCell(c.rmsDisp, c.rmsDispConverged, c.rmsDispThresh)}</td>
+                      {convSteps.some((s) => s.energyChange !== undefined) && (
+                        <td className="mono-sm">{fmtCell(c.energyChange, c.energyChangeConverged)}</td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

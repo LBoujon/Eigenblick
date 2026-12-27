@@ -140,7 +140,7 @@ export function TopBar({
         <input
           ref={fileRef}
           type="file"
-          accept=".log,.out,.xyz,.cube,.cub,.g16,.g09"
+          accept=".log,.out,.xyz,.cube,.cub,.g16,.g09,.mol,.sdf,.pdb,.ent,.cif"
           hidden
           onChange={(e) => {
             const file = e.target.files?.[0];

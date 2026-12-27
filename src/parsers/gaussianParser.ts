@@ -1,6 +1,6 @@
 import { computeFormula, getElement } from '../chemistry/elements';
 import { HARTREE_TO_EV } from '../chemistry/units';
-import type { Atom, ChemDataset, ExcitedState, Frame, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 function parseOrientationBlock(lines: string[], startIndex: number): Atom[] {
   const atoms: Atom[] = [];
@@ -41,7 +41,10 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   const modes: VibrationalMode[] = [];
   const excitedStates: ExcitedState[] = [];
   const mullikenCharges: number[] = [];
+  const convergence: OptimizationStep[] = [];
 
+  let termination: TerminationStatus = 'unknown';
+  let terminationMessage: string | undefined;
   let lastScfEnergy: number | undefined;
   let zpe: number | undefined;
   let gibbsFreeEnergy: number | undefined;
@@ -190,6 +193,43 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       });
     }
 
+    // Termination status
+    if (line.includes('Normal termination of Gaussian')) {
+      termination = 'normal';
+      terminationMessage = line.trim();
+    } else if (line.includes('Error termination')) {
+      termination = 'error';
+      terminationMessage = line.trim();
+    }
+
+    // Geometry optimization convergence criteria
+    if (line.includes('Item') && line.includes('Value') && line.includes('Threshold') && line.includes('Converged')) {
+      const stepObj: OptimizationStep = {
+        step: convergence.length + 1,
+        energy: lastScfEnergy,
+      };
+      let found = false;
+      for (let cj = i + 1; cj < Math.min(lines.length, i + 8); cj += 1) {
+        const cl = lines[cj].trim();
+        const cm = cl.match(/^(Maximum Force|RMS\s+Force|Maximum Displacement|RMS\s+Displacement)\s+(-?\d+\.\d+(?:[eEdD][+-]?\d+)?)\s+(\d+\.\d+(?:[eEdD][+-]?\d+)?)\s+(YES|NO)/i);
+        if (!cm) continue;
+        const val = Number(cm[2].replace(/[dD]/g, 'E'));
+        const thr = Number(cm[3].replace(/[dD]/g, 'E'));
+        const ok = cm[4].toUpperCase() === 'YES';
+        const key = cm[1].replace(/\s+/g, ' ').toLowerCase();
+        if (key === 'maximum force') {
+          stepObj.maxForce = val; stepObj.maxForceThresh = thr; stepObj.maxForceConverged = ok; found = true;
+        } else if (key === 'rms force') {
+          stepObj.rmsForce = val; stepObj.rmsForceThresh = thr; stepObj.rmsForceConverged = ok; found = true;
+        } else if (key === 'maximum displacement') {
+          stepObj.maxDisp = val; stepObj.maxDispThresh = thr; stepObj.maxDispConverged = ok; found = true;
+        } else if (key === 'rms displacement') {
+          stepObj.rmsDisp = val; stepObj.rmsDispThresh = thr; stepObj.rmsDispConverged = ok; found = true;
+        }
+      }
+      if (found) convergence.push(stepObj);
+    }
+
     // TD-DFT excited states + dominant MO transition composition
     const td = line.match(/Excited State\s+(\d+):\s+\S+\s+(-?\d+\.\d+)\s+eV\s+(-?\d+\.\d+)\s+nm\s+f=\s*(-?\d+\.\d+)/);
     if (td) {
@@ -250,6 +290,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     frames,
     modes,
     excitedStates,
+    convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,
       formula: computeFormula(lastAtoms),
@@ -264,6 +305,8 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       dipoleDebye,
       dipoleVector,
       imaginaryCount,
+      termination,
+      terminationMessage,
     },
   };
 }

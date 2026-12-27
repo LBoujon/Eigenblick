@@ -13,9 +13,13 @@ import {
 import { createButaneScanDemo } from '../src/demos/butaneScan.ts';
 import { createEthenePiCubeDemo } from '../src/demos/ethenePiCube.ts';
 import { createSn2Demo } from '../src/demos/sn2TransitionState.ts';
+import { parseCif } from '../src/parsers/cifParser.ts';
 import { parseCubeVolume } from '../src/parsers/cubeParser.ts';
 import { parseGaussianLog } from '../src/parsers/gaussianParser.ts';
+import { parseQuantumFile } from '../src/parsers/index.ts';
+import { parseMolOrSdf } from '../src/parsers/molParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
+import { parsePdb } from '../src/parsers/pdbParser.ts';
 import { parseXyz } from '../src/parsers/xyzParser.ts';
 import { buildCompChemInput } from '../src/chemistry/compChemBuilder.ts';
 import {
@@ -565,4 +569,125 @@ test('valence-aware builder: C -> CH4, attach -> CH3-CH3, bond edits -> C2H6/C2H
   assert.equal(computeFormula(toluene.atoms), 'C7H8');
   const methanol = attachFragmentWithValence(ch4.atoms, ch4.customBonds, 'oh', 0, true);
   assert.equal(computeFormula(methanol.atoms), 'CH4O');
+});
+
+test('parseMolOrSdf parses V2000 MOL and multi-record SDF with energy', () => {
+  const mol = [
+    'Water',
+    '  Eigenblick',
+    '',
+    '  3  2  0  0  0  0  0  0  0  0999 V2000',
+    '    0.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0',
+    '    0.7570    0.5860    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0',
+    '   -0.7570    0.5860    0.0000 H   0  0  0  0  0  0  0  0  0  0  0  0',
+    '  1  2  1  0',
+    '  1  3  1  0',
+    'M  END',
+  ].join('\n');
+  const dsMol = parseMolOrSdf(mol, 'water.mol');
+  assert.equal(dsMol.source, 'mol');
+  assert.equal(dsMol.frames.length, 1);
+  assert.equal(dsMol.summary.formula, 'H2O');
+
+  const sdf = `${mol}\n> <ENERGY>\n-76.4012\n\n$$$$\n${mol}\n> <ENERGY>\n-76.4100\n\n$$$$\n`;
+  const dsSdf = parseQuantumFile('waters.sdf', sdf);
+  assert.equal(dsSdf.source, 'sdf');
+  assert.equal(dsSdf.frames.length, 2);
+  assert.equal(dsSdf.frames[0].energy, -76.4012);
+  assert.equal(dsSdf.frames[1].energy, -76.41);
+});
+
+test('parsePdb parses multi-model PDB structures', () => {
+  const pdb = [
+    'MODEL        1',
+    'ATOM      1  O   HOH A   1       0.000   0.000   0.000  1.00  0.00           O',
+    'ATOM      2  H1  HOH A   1       0.757   0.586   0.000  1.00  0.00           H',
+    'ATOM      3  H2  HOH A   1      -0.757   0.586   0.000  1.00  0.00           H',
+    'ENDMDL',
+    'MODEL        2',
+    'HETATM    1  C1  LIG A   2       1.000   0.000   0.000  1.00  0.00           C',
+    'HETATM    2  O1  LIG A   2       2.200   0.000   0.000  1.00  0.00           O',
+    'ENDMDL',
+  ].join('\n');
+  const ds = parsePdb(pdb, 'sample.pdb');
+  assert.equal(ds.source, 'pdb');
+  assert.equal(ds.frames.length, 2);
+  assert.equal(ds.frames[0].atoms.length, 3);
+  assert.equal(ds.frames[1].atoms.length, 2);
+  assert.equal(ds.summary.formula, 'CO');
+});
+
+test('parseCif parses fractional coordinates with unit cell parameters', () => {
+  const cif = [
+    'data_nacl',
+    '_cell_length_a   5.640(2)',
+    '_cell_length_b   5.640(2)',
+    '_cell_length_c   5.640(2)',
+    '_cell_angle_alpha 90',
+    '_cell_angle_beta  90',
+    '_cell_angle_gamma 90',
+    'loop_',
+    '_atom_site_label',
+    '_atom_site_type_symbol',
+    '_atom_site_fract_x',
+    '_atom_site_fract_y',
+    '_atom_site_fract_z',
+    'Na1 Na 0.0 0.0 0.0',
+    'Cl1 Cl 0.5 0.5 0.5',
+  ].join('\n');
+  const ds = parseCif(cif, 'nacl.cif');
+  assert.equal(ds.source, 'cif');
+  assert.equal(ds.frames[0].atoms.length, 2);
+  assert.ok(Math.abs(ds.frames[0].atoms[1].x - 2.82) < 1e-4);
+  assert.ok(Math.abs(ds.frames[0].atoms[1].y - 2.82) < 1e-4);
+  assert.ok(Math.abs(ds.frames[0].atoms[1].z - 2.82) < 1e-4);
+});
+
+test('Gaussian and ORCA parsers extract optimization convergence and termination status', () => {
+  const gLog = `
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000    0.000000    0.000000
+      2          1           0        0.757000    0.586000    0.000000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RB3LYP) =  -76.420000     A.U. after   6 cycles
+         Item               Value     Threshold  Converged?
+ Maximum Force            0.000015     0.000450     YES
+ RMS     Force            0.000005     0.000300     YES
+ Maximum Displacement     0.000231     0.001800     YES
+ RMS     Displacement     0.000091     0.001200     YES
+ Normal termination of Gaussian 16 at Sun Dec 27 18:00:00 2026.
+`.trim();
+  const gDs = parseGaussianLog(gLog, 'opt.log');
+  assert.equal(gDs.summary.termination, 'normal');
+  assert.equal(gDs.convergence?.length, 1);
+  assert.equal(gDs.convergence?.[0].maxForceConverged, true);
+  assert.equal(gDs.convergence?.[0].rmsDisp, 0.000091);
+
+  const oOut = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  O      0.000000    0.000000    0.000000
+  H      0.757000    0.586000    0.000000
+FINAL SINGLE POINT ENERGY     -76.415000000
+          .--------------------.
+          |Geometry convergence|
+          '--------------------'
+Item                value                   Tolerance       Converged
+---------------------------------------------------------------------
+Energy change      -0.0000012345            0.0000050000      YES
+RMS gradient        0.0000123456            0.0001000000      YES
+MAX gradient        0.0000456789            0.0003000000      YES
+RMS step            0.0001234567            0.0020000000      YES
+MAX step            0.0003456789            0.0040000000      YES
+                       ****ORCA TERMINATED NORMALLY****
+`.trim();
+  const oDs = parseOrcaOut(oOut, 'opt.out');
+  assert.equal(oDs.summary.termination, 'normal');
+  assert.equal(oDs.convergence?.length, 1);
+  assert.equal(oDs.convergence?.[0].energyChangeConverged, true);
+  assert.equal(oDs.convergence?.[0].maxForce, 0.0000456789);
 });

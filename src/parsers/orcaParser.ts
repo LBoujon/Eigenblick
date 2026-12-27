@@ -1,5 +1,5 @@
 import { computeFormula, normalizeSymbol } from '../chemistry/elements';
-import type { Atom, ChemDataset, ExcitedState, Frame, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -10,7 +10,10 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
   const mullikenCharges: number[] = [];
+  const convergence: OptimizationStep[] = [];
 
+  let termination: TerminationStatus = 'unknown';
+  let terminationMessage: string | undefined;
   let lastEnergy: number | undefined;
   let zpe: number | undefined;
   let gibbsFreeEnergy: number | undefined;
@@ -179,6 +182,51 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       }
     }
 
+    // Termination & HURRAY status
+    if (line.includes('ORCA TERMINATED NORMALLY')) {
+      termination = 'normal';
+      terminationMessage = line.replace(/\*/g, '').trim();
+    } else if (line.includes('HURRAY') && termination === 'unknown') {
+      terminationMessage = 'THE OPTIMIZATION HAS CONVERGED (HURRAY)';
+    } else if (line.includes('ABORTING THE RUN') || line.includes('ORCA finished by error termination')) {
+      termination = 'error';
+      terminationMessage = line.trim();
+    }
+
+    // Geometry convergence table (ORCA 5 & 6)
+    if (/Geometry convergence/i.test(line)) {
+      const stepObj: OptimizationStep = {
+        step: convergence.length + 1,
+        energy: lastEnergy,
+      };
+      let found = false;
+      for (let cj = i + 1; cj < Math.min(lines.length, i + 14); cj += 1) {
+        const cl = lines[cj].trim();
+        if (!cl) {
+          if (found) break;
+          continue;
+        }
+        const cm = cl.match(/^(Energy change|RMS gradient|MAX gradient|RMS step|MAX step)\s+(-?\d+\.\d+(?:[eE][+-]?\d+)?)\s+(\d+\.\d+(?:[eE][+-]?\d+)?)\s+(YES|NO)/i);
+        if (!cm) continue;
+        const val = Number(cm[2]);
+        const thr = Number(cm[3]);
+        const ok = cm[4].toUpperCase() === 'YES';
+        const key = cm[1].toLowerCase();
+        if (key === 'energy change') {
+          stepObj.energyChange = val; stepObj.energyChangeConverged = ok; found = true;
+        } else if (key === 'rms gradient') {
+          stepObj.rmsForce = val; stepObj.rmsForceThresh = thr; stepObj.rmsForceConverged = ok; found = true;
+        } else if (key === 'max gradient') {
+          stepObj.maxForce = val; stepObj.maxForceThresh = thr; stepObj.maxForceConverged = ok; found = true;
+        } else if (key === 'rms step') {
+          stepObj.rmsDisp = val; stepObj.rmsDispThresh = thr; stepObj.rmsDispConverged = ok; found = true;
+        } else if (key === 'max step') {
+          stepObj.maxDisp = val; stepObj.maxDispThresh = thr; stepObj.maxDispConverged = ok; found = true;
+        }
+      }
+      if (found) convergence.push(stepObj);
+    }
+
     // TD-DFT absorption spectrum (supports both ORCA 5 and ORCA 6 formats)
     if (line.includes('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS')) {
       excitedStates.length = 0;
@@ -279,6 +327,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     frames,
     modes,
     excitedStates,
+    convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,
       formula: computeFormula(lastAtoms),
@@ -293,6 +342,8 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       dipoleDebye,
       dipoleVector,
       imaginaryCount: modes.filter((m) => m.frequency < 0).length,
+      termination,
+      terminationMessage,
     },
   };
 }
