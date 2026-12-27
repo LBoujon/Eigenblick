@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,8 @@ import {
   Move,
   Orbit,
   PlusCircle,
+  RotateCcw,
+  RotateCw,
   Search,
   Snowflake,
   Sparkles,
@@ -19,7 +22,8 @@ import {
   Pin,
 } from 'lucide-react';
 import { getElement, searchElements } from '../chemistry/elements';
-import { FRAGMENT_TEMPLATES, type FragmentId } from '../chemistry/fragments';
+import { FRAGMENT_TEMPLATES, type FragmentCategory, type FragmentId } from '../chemistry/fragments';
+import type { ValenceWarning } from '../chemistry/uffOptimizer';
 import { t } from '../i18n';
 import {
   CANVAS_BG_ORDER,
@@ -80,6 +84,9 @@ interface LeftToolsSidebarProps {
   onCollapse: () => void;
   dipoleDebye?: number;
   hasDipoleVector: boolean;
+  valenceWarnings?: ValenceWarning[];
+  onFocusAtom?: (idx: number) => void;
+  onRotateSelectedBond?: (deltaDeg: number) => void;
 }
 
 export function LeftToolsSidebar({
@@ -118,6 +125,9 @@ export function LeftToolsSidebar({
   onCollapse,
   dipoleDebye,
   hasDipoleVector,
+  valenceWarnings = [],
+  onFocusAtom,
+  onRotateSelectedBond,
 }: LeftToolsSidebarProps) {
   const [openSec, setOpenSec] = useState({
     tools: true,
@@ -126,8 +136,21 @@ export function LeftToolsSidebar({
     orbital: true,
   });
   const [elQuery, setElQuery] = useState('');
+  const [fragCategory, setFragCategory] = useState<FragmentCategory>('organic');
   const [geomMenuOpen, setGeomMenuOpen] = useState(false);
+  const [dismissedWarnKey, setDismissedWarnKey] = useState('');
   const geomMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const visibleFragments = useMemo(
+    () => FRAGMENT_TEMPLATES.filter((fr) => fr.category === fragCategory),
+    [fragCategory]
+  );
+
+  const warnSignature = useMemo(
+    () => valenceWarnings.map((w) => `${w.atomIndex}:${w.element}:${w.currentValence}`).join(','),
+    [valenceWarnings]
+  );
+  const showValenceWarn = valenceWarnings.length > 0 && dismissedWarnKey !== warnSignature;
 
   useEffect(() => {
     if (!geomMenuOpen) return;
@@ -239,6 +262,32 @@ export function LeftToolsSidebar({
                       title={t(lang, 'clearSelection')}
                     >
                       <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {selectedCount === 2 && onRotateSelectedBond && (
+                <div className="sel-twist-bar" title={t(lang, 'twistBondHint')}>
+                  <span className="sel-twist-label">{t(lang, 'twistBondLabel')}</span>
+                  <div className="sel-twist-btns">
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onRotateSelectedBond(-30)}
+                      title="-30°"
+                    >
+                      <RotateCcw size={11} />
+                      <span>30°</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-btn"
+                      onClick={() => onRotateSelectedBond(30)}
+                      title="+30°"
+                    >
+                      <RotateCw size={11} />
+                      <span>30°</span>
                     </button>
                   </div>
                 </div>
@@ -366,9 +415,25 @@ export function LeftToolsSidebar({
               {/* Quick 3D Fragments: shown only when Add tool is active */}
               {toolMode === 'add' && (
                 <div className="bond-selector-block">
-                  <div className="sub-label">{t(lang, 'quickFragments')}</div>
+                  <div className="frag-head-row">
+                    <div className="sub-label">{t(lang, 'quickFragments')}</div>
+                    <div className="frag-cat-tabs" role="tablist">
+                      {(['organic', 'rings', 'ligands'] as const).map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          role="tab"
+                          aria-selected={fragCategory === cat}
+                          className={`frag-cat-btn ${fragCategory === cat ? 'active' : ''}`}
+                          onClick={() => setFragCategory(cat)}
+                        >
+                          {t(lang, cat === 'organic' ? 'fragCatOrganic' : cat === 'rings' ? 'fragCatRings' : 'fragCatLigands')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="frag-grid">
-                    {FRAGMENT_TEMPLATES.map((fr) => (
+                    {visibleFragments.map((fr) => (
                       <button
                         key={fr.id}
                         type="button"
@@ -469,6 +534,42 @@ export function LeftToolsSidebar({
                   onChange={onToggleAutoAdjustH}
                 />
               </label>
+
+              {showValenceWarn && (
+                <div className="valence-warn-box" role="status">
+                  <div className="valence-warn-head">
+                    <span className="valence-warn-title">
+                      <AlertTriangle size={12} />
+                      <span>{t(lang, 'valenceWarnTitle')}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-xs"
+                      onClick={() => setDismissedWarnKey(warnSignature)}
+                      title={t(lang, 'valenceDismiss')}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <p className="valence-warn-hint">{t(lang, 'valenceWarnHint')}</p>
+                  <div className="valence-warn-chips">
+                    {valenceWarnings.slice(0, 6).map((w) => (
+                      <button
+                        key={`${w.atomIndex}-${w.element}`}
+                        type="button"
+                        className="valence-chip mono-sm"
+                        onClick={() => onFocusAtom?.(w.atomIndex)}
+                        title={`${w.element}${w.atomIndex + 1}: ${w.currentValence}/${w.maxValence}`}
+                      >
+                        {w.element}{w.atomIndex + 1} · {w.currentValence}/{w.maxValence}
+                      </button>
+                    ))}
+                    {valenceWarnings.length > 6 && (
+                      <span className="valence-more mono-sm">+{valenceWarnings.length - 6}</span>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -670,6 +771,24 @@ export function LeftToolsSidebar({
                   type="checkbox"
                   checked={settings.showHBonds}
                   onChange={(e) => onChangeSettings({ showHBonds: e.target.checked })}
+                />
+              </label>
+
+              <label className="switch-row" title={t(lang, 'depthCueingHint')}>
+                <span>{t(lang, 'depthCueing')}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.depthCueing ?? false}
+                  onChange={(e) => onChangeSettings({ depthCueing: e.target.checked })}
+                />
+              </label>
+
+              <label className="switch-row" title={t(lang, 'studioShadowsHint')}>
+                <span>{t(lang, 'studioShadows')}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.studioShadows ?? true}
+                  onChange={(e) => onChangeSettings({ studioShadows: e.target.checked })}
                 />
               </label>
 

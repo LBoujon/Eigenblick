@@ -86,9 +86,12 @@ export class MoleculeScene {
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
 
   private helpersGroup = new THREE.Group();
   private moleculeGroup = new THREE.Group();
+  private superposeGroup = new THREE.Group();
+  private contactShadowGroup = new THREE.Group();
   private overlayGroup = new THREE.Group();
   private isoGroup = new THREE.Group();
   private modeVecGroup = new THREE.Group();
@@ -104,11 +107,14 @@ export class MoleculeScene {
   private resolvedCharges: number[] = [];
   private maxAbsCharge = 0.5;
   private toonGradient: THREE.DataTexture;
+  private shadowDiscTexture: THREE.CanvasTexture | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl = false;
 
   private baseAtoms: Atom[] = [];
   private displacedAtoms: Atom[] = [];
+  private overlayAtoms: Atom[] | null = null;
+  private overlayColorHex = '#06b6d4';
   private bonds: Bond[] = [];
   private customBonds: Bond[] | null = null;
   private selectedAtoms: number[] = [];
@@ -154,6 +160,7 @@ export class MoleculeScene {
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private disposed = false;
+  private lastViewportSize = { width: 1280, height: 720 };
 
   constructor(
     container: HTMLElement,
@@ -172,6 +179,9 @@ export class MoleculeScene {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
+    if (container.clientWidth >= 2 && container.clientHeight >= 2) {
+      this.lastViewportSize = { width, height };
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -181,8 +191,11 @@ export class MoleculeScene {
     });
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     try {
@@ -190,7 +203,7 @@ export class MoleculeScene {
       const roomEnv = new RoomEnvironment();
       this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
       this.scene.environment = this.envRenderTarget.texture;
-      this.scene.environmentIntensity = 0.55;
+      this.scene.environmentIntensity = 0.58;
       roomEnv.dispose();
       pmrem.dispose();
     } catch {
@@ -207,7 +220,7 @@ export class MoleculeScene {
       (frustum * aspect) / 2,
       frustum / 2,
       -frustum / 2,
-      0.05,
+      -200,
       200
     );
     this.orthoCamera.position.copy(this.perspCamera.position);
@@ -221,17 +234,33 @@ export class MoleculeScene {
     this.controls.panSpeed = 0.9;
     this.controls.screenSpacePanning = true;
 
-    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
-    this.hemiLight = new THREE.HemisphereLight(0xf6f8ff, 0x262c3d, 0.45);
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.52);
+    this.hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0x262d40, 0.48);
+    this.keyLight = new THREE.DirectionalLight(0xfff9f0, 1.15);
     this.keyLight.position.set(7, 9, 10);
-    this.fillLight = new THREE.DirectionalLight(0xd8e2ff, 0.45);
-    this.fillLight.position.set(-8, -4, -6);
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 45;
+    this.fillLight = new THREE.DirectionalLight(0xd6e4ff, 0.44);
+    this.fillLight.position.set(-8, -3, 5);
+    this.rimLight = new THREE.DirectionalLight(0xeef5ff, 0.52);
+    this.rimLight.position.set(-5, 7, -11);
 
-    this.scene.add(this.ambientLight, this.hemiLight, this.keyLight, this.fillLight);
+    this.scene.add(
+      this.ambientLight,
+      this.hemiLight,
+      this.keyLight,
+      this.keyLight.target,
+      this.fillLight,
+      this.rimLight
+    );
     this.scene.add(
       this.helpersGroup,
+      this.contactShadowGroup,
       this.moleculeGroup,
+      this.superposeGroup,
       this.isoGroup,
       this.modeVecGroup,
       this.overlayGroup,
@@ -289,10 +318,22 @@ export class MoleculeScene {
     this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  private getViewportSize(): { width: number; height: number } {
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    if (cw >= 2 && ch >= 2) {
+      this.lastViewportSize = { width: cw, height: ch };
+      return { width: cw, height: ch };
+    }
+    return this.lastViewportSize;
+  }
+
   private handleResize() {
     if (this.disposed) return;
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
+    if (this.container.clientWidth < 2 || this.container.clientHeight < 2) return;
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    this.lastViewportSize = { width, height };
     this.renderer.setSize(width, height);
     this.perspCamera.aspect = width / height;
     this.perspCamera.updateProjectionMatrix();
@@ -302,8 +343,11 @@ export class MoleculeScene {
   }
 
   private updateOrthoFrustum(aspect: number) {
-    const dist = this.activeCamera.position.distanceTo(this.controls.target);
+    const dist = Math.max(0.5, this.activeCamera.position.distanceTo(this.controls.target));
     const viewHeight = 2 * dist * Math.tan(THREE.MathUtils.degToRad(this.perspCamera.fov * 0.5));
+    const clipSpan = Math.max(200, dist * 4);
+    this.orthoCamera.near = -clipSpan;
+    this.orthoCamera.far = clipSpan;
     this.orthoCamera.left = (-viewHeight * aspect) / 2;
     this.orthoCamera.right = (viewHeight * aspect) / 2;
     this.orthoCamera.top = viewHeight / 2;
@@ -842,22 +886,26 @@ export class MoleculeScene {
     const prevPos = this.activeCamera.position.clone();
     const prevTarget = this.controls.target.clone();
     const prevUp = this.activeCamera.up.clone();
+    const { width, height } = this.getViewportSize();
 
     if (proj === 'orthographic') {
+      this.orthoCamera.zoom = 1;
       this.activeCamera = this.orthoCamera;
       this.activeCamera.position.copy(prevPos);
       this.activeCamera.up.copy(prevUp);
       this.controls.object = this.activeCamera;
       this.controls.target.copy(prevTarget);
-      this.updateOrthoFrustum(
-        Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight)
-      );
+      this.updateOrthoFrustum(width / height);
     } else {
+      const orthoZoom = Math.max(0.05, this.orthoCamera.zoom || 1);
+      const offset = prevPos.clone().sub(prevTarget).multiplyScalar(1 / orthoZoom);
+      this.orthoCamera.zoom = 1;
       this.activeCamera = this.perspCamera;
-      this.activeCamera.position.copy(prevPos);
+      this.activeCamera.position.copy(prevTarget).add(offset);
       this.activeCamera.up.copy(prevUp);
       this.controls.object = this.activeCamera;
       this.controls.target.copy(prevTarget);
+      this.perspCamera.aspect = width / height;
       this.perspCamera.updateProjectionMatrix();
     }
     this.controls.update();
@@ -897,9 +945,9 @@ export class MoleculeScene {
       this.activeCamera.up.set(0, 1, 0);
     }
     if (this.projection === 'orthographic') {
-      this.updateOrthoFrustum(
-        Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight)
-      );
+      const { width, height } = this.getViewportSize();
+      this.orthoCamera.zoom = 1;
+      this.updateOrthoFrustum(width / height);
     }
     this.controls.update();
     this.emitLabels();
@@ -917,9 +965,9 @@ export class MoleculeScene {
     this.controls.target.copy(target);
     this.activeCamera.position.copy(target).add(offset);
     if (this.projection === 'orthographic') {
-      this.updateOrthoFrustum(
-        Math.max(1, this.container.clientWidth) / Math.max(1, this.container.clientHeight)
-      );
+      const { width, height } = this.getViewportSize();
+      this.orthoCamera.zoom = 1;
+      this.updateOrthoFrustum(width / height);
     }
     this.controls.update();
     this.emitLabels();
@@ -953,12 +1001,110 @@ export class MoleculeScene {
     return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b > 0.55;
   }
 
+  private getShadowDiscTexture(): THREE.CanvasTexture {
+    if (this.shadowDiscTexture) return this.shadowDiscTexture;
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+      grad.addColorStop(0, 'rgba(12, 16, 26, 0.55)');
+      grad.addColorStop(0.45, 'rgba(12, 16, 26, 0.22)');
+      grad.addColorStop(0.78, 'rgba(12, 16, 26, 0.05)');
+      grad.addColorStop(1, 'rgba(12, 16, 26, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.shadowDiscTexture = tex;
+    return tex;
+  }
+
+  private getMoleculeBounds(): { centroid: Vec3; radius: number; minY: number } {
+    if (this.displacedAtoms.length === 0) {
+      return { centroid: [0, 0, 0], radius: 2.0, minY: -1.0 };
+    }
+    const c = computeCentroid(this.displacedAtoms);
+    let maxR = 1.4;
+    let minY = Infinity;
+    for (const a of this.displacedAtoms) {
+      const d = Math.hypot(a.x - c[0], a.y - c[1], a.z - c[2]) + 0.7;
+      if (d > maxR) maxR = d;
+      if (a.y < minY) minY = a.y;
+    }
+    return { centroid: c, radius: maxR, minY: Number.isFinite(minY) ? minY : -1.0 };
+  }
+
+  private syncDepthFog() {
+    if (!this.settings.depthCueing || this.displacedAtoms.length === 0) {
+      this.scene.fog = null;
+      return;
+    }
+    const bgHex = this.getEffectiveBgHex();
+    const { centroid, radius } = this.getMoleculeBounds();
+    const centerVec = new THREE.Vector3(centroid[0], centroid[1], centroid[2]);
+    const camDist = this.activeCamera.position.distanceTo(centerVec);
+    const near = Math.max(0.4, camDist - radius * 0.45);
+    const far = Math.max(near + 2.5, camDist + radius * 2.15);
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.set(bgHex);
+      this.scene.fog.near = near;
+      this.scene.fog.far = far;
+    } else {
+      this.scene.fog = new THREE.Fog(bgHex, near, far);
+    }
+  }
+
+  private rebuildContactShadow() {
+    this.clearGroup(this.contactShadowGroup);
+    const { centroid, radius, minY } = this.getMoleculeBounds();
+    // Keep studio key light centered on the active molecule even for off-origin structures
+    const lightScale = Math.max(1, radius / 6);
+    this.keyLight.target.position.set(centroid[0], centroid[1], centroid[2]);
+    this.keyLight.target.updateMatrixWorld();
+    this.keyLight.position.set(
+      centroid[0] + 7 * lightScale,
+      centroid[1] + 9 * lightScale,
+      centroid[2] + 10 * lightScale
+    );
+
+    if (!this.settings.studioShadows || this.displacedAtoms.length === 0) return;
+    const discSize = Math.max(2.6, radius * 2.5);
+    const geo = new THREE.PlaneGeometry(discSize, discSize);
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.getShadowDiscTexture(),
+      transparent: true,
+      opacity: this.isViewportLight() ? 0.36 : 0.48,
+      depthWrite: false,
+    });
+    const plane = new THREE.Mesh(geo, mat);
+    plane.rotation.x = -Math.PI / 2;
+    plane.position.set(centroid[0], minY - 0.85, centroid[2]);
+    this.contactShadowGroup.add(plane);
+
+    // Update tight directional shadow camera frustum around molecule centroid
+    const d = Math.max(3.5, radius * 1.45);
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = Math.max(45, radius * 6);
+    this.keyLight.shadow.camera.updateProjectionMatrix();
+  }
+
   private applyBackground() {
     const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
     this.scene.background = new THREE.Color(this.getEffectiveBgHex());
     this.ambientLight.intensity = preset.material === 'toon' ? 0.95 : this.settings.ambientIntensity;
     this.keyLight.intensity = preset.material === 'toon' ? 0.72 : this.settings.lightIntensity;
-    this.fillLight.intensity = preset.material === 'matte' ? 0.6 : 0.42;
+    this.fillLight.intensity = preset.material === 'matte' ? 0.56 : 0.42;
+    this.rimLight.intensity = preset.material === 'toon' ? 0.2 : Math.max(0.28, this.settings.lightIntensity * 0.48);
+    this.keyLight.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows) && preset.material !== 'toon';
+    this.syncDepthFog();
   }
 
   private rebuildHelpers() {
@@ -983,7 +1129,7 @@ export class MoleculeScene {
 
   public updateSettings(settings: RenderSettings) {
     const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}`;
-    const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${JSON.stringify(this.settings.customColors)}`;
+    const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${Boolean(this.settings.studioShadows)}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
     this.settings = settings;
 
@@ -994,9 +1140,11 @@ export class MoleculeScene {
       this.rebuildHelpers();
     }
 
-    const newStyleKey = `${settings.preset}|${settings.canvasBgId}|${settings.canvasBgOverride}|${settings.atomScale}|${settings.bondScale}|${settings.outlineWidth}|${settings.showPartialBonds}|${settings.showHBonds}|${settings.colorByCharge}|${settings.sphereQuality}|${JSON.stringify(settings.customColors)}`;
+    const newStyleKey = `${settings.preset}|${settings.canvasBgId}|${settings.canvasBgOverride}|${settings.atomScale}|${settings.bondScale}|${settings.outlineWidth}|${settings.showPartialBonds}|${settings.showHBonds}|${settings.colorByCharge}|${settings.sphereQuality}|${Boolean(settings.studioShadows)}|${JSON.stringify(settings.customColors)}`;
     if (prevStyleKey !== newStyleKey) {
       this.rebuildMolecule();
+      this.rebuildContactShadow();
+      this.rebuildSuperposition();
       this.rebuildSelection();
     }
 
@@ -1021,12 +1169,80 @@ export class MoleculeScene {
     this.bonds = this.customBonds ?? inferBonds(this.baseAtoms);
     this.dipoleVector = dipoleVector;
     this.rebuildMolecule();
+    this.rebuildContactShadow();
     this.rebuildSelection();
     this.rebuildModeVectors();
     this.rebuildOverlays();
     if (shouldFit) this.setCameraAxis('fit');
+    this.syncDepthFog();
     this.emitLabels();
     this.requestRender();
+  }
+
+  public setOverlayAtoms(atoms: Atom[] | null, colorHex = '#06b6d4') {
+    this.overlayAtoms = atoms ? atoms.map((a) => ({ ...a })) : null;
+    this.overlayColorHex = colorHex;
+    this.rebuildSuperposition();
+    this.requestRender();
+  }
+
+  private rebuildSuperposition() {
+    this.clearGroup(this.superposeGroup);
+    if (!this.overlayAtoms || this.overlayAtoms.length === 0) return;
+
+    const color = new THREE.Color(this.overlayColorHex);
+    const atomMat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.35,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.46,
+      depthWrite: false,
+    });
+    const bondMat = new THREE.MeshStandardMaterial({
+      color,
+      roughness: 0.45,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+
+    for (const a of this.overlayAtoms) {
+      const info = getElement(a.element);
+      const radius = Math.max(0.14, info.covalentRadius * 0.72 + 0.14) * this.settings.atomScale;
+      const geo = new THREE.SphereGeometry(radius, 18, 14);
+      const mesh = new THREE.Mesh(geo, atomMat.clone());
+      mesh.position.set(a.x, a.y, a.z);
+      this.superposeGroup.add(mesh);
+    }
+
+    const overlayBonds = inferBonds(this.overlayAtoms);
+    const up = new THREE.Vector3(0, 1, 0);
+    const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 12, 1);
+    const r = Math.max(0.045, this.settings.bondScale * 0.75);
+
+    for (const b of overlayBonds) {
+      const aa = this.overlayAtoms[b.a];
+      const ab = this.overlayAtoms[b.b];
+      if (!aa || !ab) continue;
+      const p1 = new THREE.Vector3(aa.x, aa.y, aa.z);
+      const p2 = new THREE.Vector3(ab.x, ab.y, ab.z);
+      const dir = new THREE.Vector3().subVectors(p2, p1);
+      const len = dir.length();
+      if (len < 1e-4) continue;
+      const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+      const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.normalize());
+      const mesh = new THREE.Mesh(cylGeo.clone(), bondMat.clone());
+      mesh.position.copy(mid);
+      mesh.quaternion.copy(quat);
+      mesh.scale.set(r, len, r);
+      this.superposeGroup.add(mesh);
+    }
+
+    cylGeo.dispose();
+    atomMat.dispose();
+    bondMat.dispose();
   }
 
   public setCube(cube: CubeVolume | null) {
@@ -1204,6 +1420,8 @@ export class MoleculeScene {
       const mat = this.makeMaterial(this.getAtomColor(atom.element, idx));
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(atom.x, atom.y, atom.z);
+      mesh.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
+      mesh.receiveShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
       mesh.userData = { atomIndex: idx };
       this.moleculeGroup.add(mesh);
       this.atomMeshes.push(mesh);
@@ -1255,7 +1473,8 @@ export class MoleculeScene {
           continue;
         }
 
-        const order = Math.max(1, Math.min(3, Math.round(bond.order ?? 1)));
+        const rawOrder = bond.order ?? 1;
+        const order = rawOrder === 1.5 ? 1 : Math.max(1, Math.min(3, Math.round(rawOrder)));
         const meshes: THREE.Mesh[] = [];
         const outlines: THREE.Mesh[] = [];
         const halves = splitBonds ? 2 : 1;
@@ -1264,6 +1483,8 @@ export class MoleculeScene {
             const cHex = splitBonds ? (h === 0 ? colA : colB) : bondColor;
             const mat = this.makeMaterial(cHex);
             const mesh = new THREE.Mesh(cylGeo.clone(), mat);
+            mesh.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
+            mesh.receiveShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
             this.moleculeGroup.add(mesh);
             meshes.push(mesh);
 
@@ -1671,9 +1892,9 @@ export class MoleculeScene {
     this.requestRender();
   }
 
-  private computeProjectedLabels(): ProjectedLabel[] {
-    const width = this.container.clientWidth;
-    const height = this.container.clientHeight;
+  private computeProjectedLabels(forcedSize?: { width: number; height: number }): ProjectedLabel[] {
+    const width = forcedSize ? forcedSize.width : this.container.clientWidth;
+    const height = forcedSize ? forcedSize.height : this.container.clientHeight;
     if (width <= 0 || height <= 0) return [];
     const labels: ProjectedLabel[] = [];
 
@@ -1823,6 +2044,7 @@ export class MoleculeScene {
       }
 
       this.controls.update();
+      this.syncDepthFog();
       this.renderer.render(this.scene, this.activeCamera);
 
       this.labelFrameCounter += 1;
@@ -1852,16 +2074,21 @@ export class MoleculeScene {
   };
 
   public exportPng(options: ExportOptions): string {
-    const baseW = Math.max(1, this.container.clientWidth);
-    const baseH = Math.max(1, this.container.clientHeight);
+    const { width: baseW, height: baseH } = this.getViewportSize();
     const scale = options.scale;
     const prevBg = this.scene.background;
+    const prevFog = this.scene.fog;
+    const prevShadowVis = this.contactShadowGroup.visible;
     const prevPR = this.renderer.getPixelRatio();
     const prevAlpha = this.renderer.getClearAlpha();
 
     if (options.transparent) {
       this.scene.background = null;
+      this.scene.fog = null;
+      this.contactShadowGroup.visible = false;
       this.renderer.setClearAlpha(0);
+    } else {
+      this.syncDepthFog();
     }
 
     this.renderer.setPixelRatio(scale);
@@ -1875,16 +2102,16 @@ export class MoleculeScene {
     if (ctx) {
       ctx.drawImage(this.renderer.domElement, 0, 0, outCanvas.width, outCanvas.height);
 
+      const isLight = options.transparent ? true : this.isViewportLight();
       if (options.includeLabels) {
-        const labels = this.computeProjectedLabels();
+        const labels = this.computeProjectedLabels({ width: baseW, height: baseH });
         ctx.save();
         ctx.scale(scale, scale);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const isLight = this.isViewportLight();
         for (const lbl of labels) {
           if (lbl.kind === 'measurement') {
-            ctx.font = '700 12px "DM Sans", Inter, sans-serif';
+            ctx.font = '700 12px "DM Sans", sans-serif';
             const w = ctx.measureText(lbl.text).width + 12;
             ctx.fillStyle = 'rgba(18, 21, 30, 0.88)';
             ctx.beginPath();
@@ -1893,7 +2120,7 @@ export class MoleculeScene {
             ctx.fillStyle = '#f8fafc';
             ctx.fillText(lbl.text, lbl.x, lbl.y + 0.5);
           } else {
-            ctx.font = '700 11px "DM Sans", Inter, sans-serif';
+            ctx.font = '700 11px "DM Sans", sans-serif';
             ctx.strokeStyle = isLight ? '#ffffff' : '#12151e';
             ctx.lineWidth = 3;
             ctx.strokeText(lbl.text, lbl.x, lbl.y - 14);
@@ -1903,9 +2130,72 @@ export class MoleculeScene {
         }
         ctx.restore();
       }
+
+      if (options.includeScaleBar && this.displacedAtoms.length > 0) {
+        // Compute exact pixel width of 1 Å at the molecule centroid perpendicular to camera view
+        const { centroid } = this.getMoleculeBounds();
+        const p0 = new THREE.Vector3(centroid[0], centroid[1], centroid[2]);
+        const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.activeCamera.quaternion).normalize();
+        const p1 = p0.clone().add(camRight);
+        const s0 = p0.clone().project(this.activeCamera);
+        const s1 = p1.clone().project(this.activeCamera);
+        const pxPerAng = Math.hypot((s1.x - s0.x) * 0.5 * baseW, (s1.y - s0.y) * 0.5 * baseH);
+        if (pxPerAng > 4) {
+          let angLen = 1;
+          if (pxPerAng < 38) angLen = 2;
+          if (pxPerAng < 18) angLen = 5;
+          if (pxPerAng > 180) angLen = 0.5;
+          const barPx = angLen * pxPerAng;
+          const margin = 22;
+          const x2 = baseW - margin;
+          const x1 = x2 - barPx;
+          const y = baseH - margin;
+          const strokeCol = isLight ? '#0f172a' : '#f8fafc';
+          const haloCol = isLight ? 'rgba(255,255,255,0.85)' : 'rgba(12,16,26,0.82)';
+
+          ctx.save();
+          ctx.scale(scale, scale);
+          ctx.lineCap = 'round';
+          // Subtle halo for crisp legibility on any background
+          ctx.strokeStyle = haloCol;
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.moveTo(x1, y - 4);
+          ctx.lineTo(x1, y + 4);
+          ctx.moveTo(x2, y - 4);
+          ctx.lineTo(x2, y + 4);
+          ctx.stroke();
+
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.moveTo(x1, y);
+          ctx.lineTo(x2, y);
+          ctx.moveTo(x1, y - 4);
+          ctx.lineTo(x1, y + 4);
+          ctx.moveTo(x2, y - 4);
+          ctx.lineTo(x2, y + 4);
+          ctx.stroke();
+
+          ctx.font = '700 12px "IBM Plex Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          const label = `${angLen} Å`;
+          ctx.strokeStyle = haloCol;
+          ctx.lineWidth = 3.2;
+          ctx.strokeText(label, (x1 + x2) / 2, y - 7);
+          ctx.fillStyle = strokeCol;
+          ctx.fillText(label, (x1 + x2) / 2, y - 7);
+          ctx.restore();
+        }
+      }
     }
 
     this.scene.background = prevBg;
+    this.scene.fog = prevFog;
+    this.contactShadowGroup.visible = prevShadowVis;
     this.renderer.setClearAlpha(prevAlpha);
     this.renderer.setPixelRatio(prevPR);
     this.renderer.setSize(baseW, baseH, true);
@@ -1921,8 +2211,7 @@ export class MoleculeScene {
   ): Uint8Array {
     const gifW = 480;
     const gifH = 320;
-    const baseW = Math.max(1, this.container.clientWidth);
-    const baseH = Math.max(1, this.container.clientHeight);
+    const { width: baseW, height: baseH } = this.getViewportSize();
     const prevPR = this.renderer.getPixelRatio();
     const prevPos = this.activeCamera.position.clone();
     const prevTarget = this.controls.target.clone();
@@ -2021,7 +2310,9 @@ export class MoleculeScene {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.controls.dispose();
     this.clearGroup(this.helpersGroup);
+    this.clearGroup(this.contactShadowGroup);
     this.clearGroup(this.moleculeGroup);
+    this.clearGroup(this.superposeGroup);
     this.clearGroup(this.overlayGroup);
     this.clearGroup(this.isoGroup);
     this.clearGroup(this.modeVecGroup);
@@ -2029,6 +2320,10 @@ export class MoleculeScene {
     this.clearGroup(this.hoverGroup);
     this.clearGroup(this.previewGroup);
     this.toonGradient.dispose();
+    if (this.shadowDiscTexture) {
+      this.shadowDiscTexture.dispose();
+      this.shadowDiscTexture = null;
+    }
     if (this.envRenderTarget) {
       this.envRenderTarget.dispose();
       this.envRenderTarget = null;

@@ -3,11 +3,13 @@ import test from 'node:test';
 import {
   ALL_ELEMENTS,
   computeFormula,
+  detectHydrogenBonds,
   formatFormula,
   inferBonds,
   measureAngle,
   measureDihedral,
   measureDistance,
+  resolveAtomicCharges,
   searchElements,
 } from '../src/chemistry/elements.ts';
 import { createButaneScanDemo } from '../src/demos/butaneScan.ts';
@@ -21,35 +23,73 @@ import { parseQuantumFile } from '../src/parsers/index.ts';
 import { parseMolOrSdf } from '../src/parsers/molParser.ts';
 import { parseMolden } from '../src/parsers/moldenParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
-import { evaluateEspGrid, evaluateMoGrid } from '../src/chemistry/moEvaluator.ts';
+import { evaluateEspGrid, evaluateEspMappedGrid, evaluateMoGrid } from '../src/chemistry/moEvaluator.ts';
+import { computeMolecularAnalytics } from '../src/chemistry/molecularAnalytics.ts';
+import {
+  appendAtomsWithOffset,
+  detectQueryKind,
+  fetchMoleculeByQuery,
+} from '../src/chemistry/moleculeImport.ts';
 import { parsePdb } from '../src/parsers/pdbParser.ts';
 import { parseXyz } from '../src/parsers/xyzParser.ts';
-import { buildCompChemInput } from '../src/chemistry/compChemBuilder.ts';
+import { buildCompChemInput, computeElectronCheck } from '../src/chemistry/compChemBuilder.ts';
 import {
   attachFragment,
   attachFragmentWithValence,
   placeFragmentAtPosition,
 } from '../src/chemistry/fragments.ts';
 import {
+  alignPrincipalAxes,
+  displaceAlongMode,
   formatXyz,
   formatZMatrix,
+  invertEnantiomer,
+  rotateFragmentAroundBond,
   setBondAngle,
   setBondDistance,
   setDihedralAngle,
 } from '../src/chemistry/geometryEdit.ts';
+import { computeKabschOverlay, detectPointGroup } from '../src/chemistry/symmetryAndRmsd.ts';
+import {
+  computeBoltzmannComparison,
+  formatComparisonLatex,
+  formatSupportingInformation,
+} from '../src/chemistry/thermochemistry.ts';
 import {
   docFromDataset,
   reviveProjectDoc,
   serializeProjectDoc,
 } from '../src/projects.ts';
 import {
+  DEFAULT_SHORTCUTS,
+  formatShortcutKey,
+  matchShortcutAction,
+  rebindShortcut,
+  sanitizeShortcutMap,
+} from '../src/shortcuts.ts';
+import {
+  buildDelimitedCsv,
+  buildExcelXml,
+  buildLatexTable,
+  createDefaultTableExportOptions,
+  type TableExportSpec,
+} from '../src/export/tableExport.ts';
+import {
   addAutoHydrogens,
+  addAutoHydrogensWithBonds,
+  analyzeValenceWarnings,
   applyBondWithValence,
   attachAtomWithValence,
   optimizeGeometryUff,
   placeAtomWithValence,
+  removeAtomsKeepingBonds,
 } from '../src/chemistry/uffOptimizer.ts';
 import { encodeAnimatedGif } from '../src/export/gifEncoder.ts';
+import {
+  buildPublicationChartSvg,
+  computeNiceTicks,
+  getDefaultChartExportConfig,
+} from '../src/export/chartSvg.ts';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../src/themes.ts';
 import { extractIsosurfaceMesh } from '../src/renderer/marchingCubes.ts';
 
@@ -259,7 +299,7 @@ test('uffOptimizer lowers stretched bond energy and addAutoHydrogens saturates c
   assert.equal(withH.filter((a) => a.element === 'H').length, 4);
 });
 
-test('gifEncoder produces valid GIF89a animated header and Eigenblick themes are loaded', () => {
+test('gifEncoder produces valid GIF89a animated header and Radicraft themes are loaded', () => {
   const frameA = new Uint8ClampedArray(4 * 4 * 4).fill(255);
   const frameB = new Uint8ClampedArray(4 * 4 * 4);
   for (let i = 0; i < frameB.length; i += 4) { frameB[i] = 93; frameB[i + 1] = 110; frameB[i + 2] = 229; frameB[i + 3] = 255; }
@@ -793,4 +833,882 @@ Mulliken Charges                           R   N=           2
   const esp = evaluateEspGrid(ds.frames[0].atoms, 16);
   assert.equal(esp.hasNegative, true, 'opposite Mulliken charges must produce both +/- ESP lobes');
   assert.ok(esp.maxAbs > 0.01);
+});
+
+test('Gaussian and ORCA parsers extract GIAO NMR magnetic shielding tensors', () => {
+  const gNmr = `
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          6           0        0.000000    0.000000    0.000000
+      2          1           0        0.629100    0.629100    0.629100
+ ---------------------------------------------------------------------
+ SCF GIAO Magnetic shielding tensor (ppm):
+      1  C    Isotropic =   191.4200   Anisotropy =     0.0100
+      2  H    Isotropic =    31.6500   Anisotropy =     8.4200
+`.trim();
+  const gDs = parseGaussianLog(gNmr, 'methane_nmr.log');
+  assert.equal(gDs.nmrShieldings?.length, 2);
+  assert.equal(gDs.nmrShieldings?.[0].atomIndex, 0);
+  assert.equal(gDs.nmrShieldings?.[0].element, 'C');
+  assert.ok(Math.abs((gDs.nmrShieldings?.[0].isotropicPpm ?? 0) - 191.42) < 1e-4);
+  assert.ok(Math.abs((gDs.nmrShieldings?.[1].anisotropyPpm ?? 0) - 8.42) < 1e-4);
+
+  const oNmr = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  C      0.000000    0.000000    0.000000
+  H      0.629100    0.629100    0.629100
+CHEMICAL SHIELDING SUMMARY (ppm)
+Nucleus  Element    Isotropic     Anisotropy
+-------  -------  ------------  ------------
+      0     C         189.250          0.020
+      1     H          31.510          7.900
+`.trim();
+  const oDs = parseOrcaOut(oNmr, 'methane_nmr.out');
+  assert.equal(oDs.nmrShieldings?.length, 2);
+  assert.equal(oDs.nmrShieldings?.[0].atomIndex, 0);
+  assert.equal(oDs.nmrShieldings?.[1].element, 'H');
+  assert.ok(Math.abs((oDs.nmrShieldings?.[1].isotropicPpm ?? 0) - 31.51) < 1e-4);
+});
+
+test('computeMolecularAnalytics calculates MW, exact mass, ESI-MS adducts, and elemental % offline', () => {
+  // Caffeine C8H10N4O2
+  const caffeine = [
+    ...Array.from({ length: 8 }, () => ({ element: 'C', x: 0, y: 0, z: 0 })),
+    ...Array.from({ length: 10 }, () => ({ element: 'H', x: 0, y: 0, z: 0 })),
+    ...Array.from({ length: 4 }, () => ({ element: 'N', x: 0, y: 0, z: 0 })),
+    ...Array.from({ length: 2 }, () => ({ element: 'O', x: 0, y: 0, z: 0 })),
+  ];
+  const a = computeMolecularAnalytics(caffeine);
+  assert.ok(a, 'expected analytics for non-empty caffeine');
+  assert.equal(a.atomCount, 24);
+  assert.equal(a.heavyAtomCount, 14);
+  assert.ok(Math.abs(a.molecularWeight - 194.19) < 0.05);
+  assert.ok(Math.abs(a.exactMass - 194.0804) < 0.001);
+  assert.ok(Math.abs(a.esiPlusH - 195.0877) < 0.001);
+  assert.ok(Math.abs(a.esiPlusNa - 217.0696) < 0.001);
+  assert.ok(Math.abs(a.esiMinusH - 193.0731) < 0.001);
+  const pctSum = a.elementalComposition.reduce((acc, e) => acc + e.percent, 0);
+  assert.ok(Math.abs(pctSum - 100) < 0.01);
+  assert.deepEqual(
+    a.elementalComposition.map((e) => e.element),
+    ['C', 'H', 'N', 'O']
+  );
+});
+
+test('evaluateEspMappedGrid generates vertex-colored isosurface and survives project serialization', () => {
+  const water = [
+    { element: 'O', x: 0, y: 0, z: 0.1173, charge: -0.66 },
+    { element: 'H', x: 0, y: 0.7572, z: -0.4692, charge: 0.33 },
+    { element: 'H', x: 0, y: -0.7572, z: -0.4692, charge: 0.33 },
+  ];
+  const cube = evaluateEspMappedGrid(water, 18);
+  assert.equal(cube.kind, 'esp-mapped');
+  assert.ok(cube.espColorData && cube.espColorData.length === cube.data.length);
+  assert.ok(cube.espColorRange && cube.espColorRange[0] < 0 && cube.espColorRange[1] > 0);
+
+  const mesh = extractIsosurfaceMesh(cube, 0.26, 1);
+  assert.ok(mesh.vertexCount > 60);
+  assert.ok(mesh.colors && mesh.colors.length === mesh.vertexCount * 3);
+
+  const doc = docFromDataset(
+    {
+      id: 'esp-test',
+      name: 'Water ESP',
+      source: 'xyz',
+      frames: [{ label: 'Water', atoms: water }],
+      modes: [],
+      excitedStates: [],
+      cube,
+      summary: { formula: 'H2O', charge: 0, multiplicity: 1 },
+    },
+    0
+  );
+  const ser = JSON.parse(JSON.stringify(serializeProjectDoc(doc))) as Record<string, unknown>;
+  const revived = reviveProjectDoc(ser);
+  assert.ok(revived?.dataset.cube?.espColorData);
+  assert.equal(revived?.dataset.cube?.espColorData?.length, cube.espColorData.length);
+});
+
+test('detectQueryKind, offline privacy mode gate, and appendAtomsWithOffset work reliably', async () => {
+  assert.equal(detectQueryKind('50-78-2'), 'cas');
+  assert.equal(detectQueryKind('InChI=1S/H2O/h1H2'), 'inchi');
+  assert.equal(detectQueryKind('CC(=O)O'), 'smiles');
+  assert.equal(detectQueryKind('caffeine'), 'name');
+
+  // Offline mode resolves built-in CAS entries locally without network
+  const waterOffline = await fetchMoleculeByQuery('7732-18-5', { offlineMode: true });
+  assert.equal(waterOffline.dataset.summary.formula, 'H2O');
+  assert.equal(waterOffline.sourceLabel, 'Local 3D');
+
+  // Offline mode rejects unknown compounds immediately with OFFLINE_NOT_FOUND
+  await assert.rejects(
+    () => fetchMoleculeByQuery('nonexistent_compound_xyz', { offlineMode: true }),
+    /OFFLINE_NOT_FOUND/
+  );
+
+  // Append offset keeps incoming molecule separated along +X and offsets bond indices
+  const molA = [{ element: 'C', x: 0, y: 0, z: 0 }];
+  const molB = [
+    { element: 'O', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 0.96, y: 0, z: 0 },
+  ];
+  const merged = appendAtomsWithOffset(molA, null, molB, [{ a: 0, b: 1, order: 1 }], 2.6);
+  assert.equal(merged.atoms.length, 3);
+  assert.deepEqual(merged.addedIndices, [1, 2]);
+  assert.ok(merged.atoms[1].x >= 2.59);
+  assert.ok(merged.bonds?.some((b) => b.a === 1 && b.b === 2));
+});
+
+test('detectHydrogenBonds and resolveAtomicCharges handle water dimer and Pauling fallback', () => {
+  // Linear O-H···O water dimer: H1 at (0.96,0,0), acceptor O2 at (2.85,0,0) -> H···O = 1.89 Å, angle = 180°
+  const waterDimer = [
+    { element: 'O', x: 0.0, y: 0.0, z: 0.0 },
+    { element: 'H', x: 0.96, y: 0.0, z: 0.0 },
+    { element: 'H', x: -0.24, y: 0.93, z: 0.0 },
+    { element: 'O', x: 2.85, y: 0.0, z: 0.0 },
+    { element: 'H', x: 3.4, y: 0.78, z: 0.0 },
+    { element: 'H', x: 3.4, y: -0.78, z: 0.0 },
+  ];
+  const hbonds = detectHydrogenBonds(waterDimer);
+  assert.equal(hbonds.length, 1);
+  assert.equal(hbonds[0].donor, 0);
+  assert.equal(hbonds[0].hydrogen, 1);
+  assert.equal(hbonds[0].acceptor, 3);
+  assert.ok(Math.abs(hbonds[0].distanceHA - 1.89) < 1e-3);
+  assert.ok(hbonds[0].angleDHA > 175);
+
+  // Without Mulliken charges, Pauling electronegativity fallback gives O negative, H positive, net ~ 0
+  const est = resolveAtomicCharges(waterDimer);
+  assert.equal(est.isEstimated, true);
+  assert.ok(est.charges[0] < 0 && est.charges[1] > 0);
+  const sum = est.charges.reduce((acc, q) => acc + q, 0);
+  assert.ok(Math.abs(sum) < 1e-9);
+
+  // With Mulliken charges present, returns real charges
+  const withMulliken = waterDimer.map((a, i) => ({ ...a, charge: i === 0 ? -0.7 : 0.14 }));
+  const real = resolveAtomicCharges(withMulliken);
+  assert.equal(real.isEstimated, false);
+  assert.equal(real.charges[0], -0.7);
+});
+
+test('TS fixer displacement, enantiomer inversion, and principal-axes alignment preserve geometry invariants', () => {
+  // Asymmetric chiral tetrahedral molecule C(H, F, Cl, Br) shifted & rotated
+  const chiral = [
+    { element: 'C', x: 2.0, y: 1.0, z: -1.0 },
+    { element: 'H', x: 2.0, y: 1.0, z: 0.09 },
+    { element: 'F', x: 3.25, y: 1.0, z: -1.45 },
+    { element: 'Cl', x: 1.2, y: 2.4, z: -1.55 },
+    { element: 'Br', x: 1.2, y: -0.6, z: -1.65 },
+  ];
+
+  const signedVolume = (pts: { x: number; y: number; z: number }[]) => {
+    const ux = pts[1].x - pts[0].x, uy = pts[1].y - pts[0].y, uz = pts[1].z - pts[0].z;
+    const vx = pts[2].x - pts[0].x, vy = pts[2].y - pts[0].y, vz = pts[2].z - pts[0].z;
+    const wx = pts[3].x - pts[0].x, wy = pts[3].y - pts[0].y, wz = pts[3].z - pts[0].z;
+    return ux * (vy * wz - vz * wy) - uy * (vx * wz - vz * wx) + uz * (vx * wy - vy * wx);
+  };
+
+  // 1. Enantiomer inversion flips signed volume sign while preserving all distances
+  const inverted = invertEnantiomer(chiral);
+  assert.ok(signedVolume(chiral) * signedVolume(inverted) < 0, 'enantiomer inversion must reverse chirality');
+  assert.ok(Math.abs(measureDistance(chiral[0], chiral[4]) - measureDistance(inverted[0], inverted[4])) < 1e-6);
+
+  // 2. Principal-axes alignment preserves chirality (proper rotation, det = +1) and all distances
+  const aligned = alignPrincipalAxes(chiral);
+  assert.ok(signedVolume(chiral) * signedVolume(aligned) > 0, 'principal axes alignment must preserve chirality');
+  assert.ok(Math.abs(measureDistance(chiral[2], chiral[4]) - measureDistance(aligned[2], aligned[4])) < 1e-6);
+
+  // 3. TS fixer displaces along normal mode with exact max atomic displacement = |scaleAng|
+  const modeVecs: [number, number, number][] = [
+    [0, 0, 0],
+    [0.5, 0, 0],
+    [-0.1, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  const plus = displaceAlongMode(chiral, modeVecs, 0.25);
+  const minus = displaceAlongMode(chiral, modeVecs, -0.25);
+  assert.ok(Math.abs(plus[1].x - (chiral[1].x + 0.25)) < 1e-6);
+  assert.ok(Math.abs(minus[1].x - (chiral[1].x - 0.25)) < 1e-6);
+});
+
+test('compChemBuilder supports 118-element electron parity, TS/IRC/Scan, frozen atoms, GenECP, and extra keywords', () => {
+  // PdCl2(H2O) complex: Pd (46) + 2*Cl (34) + O (8) + 2*H (2) = 90 electrons (even -> singlet valid, doublet invalid)
+  const pdComplex = [
+    { element: 'Pd', x: 0, y: 0, z: 0 },
+    { element: 'Cl', x: 2.3, y: 0, z: 0 },
+    { element: 'Cl', x: -2.3, y: 0, z: 0 },
+    { element: 'O', x: 0, y: 2.1, z: 0 },
+    { element: 'H', x: 0.75, y: 2.7, z: 0 },
+    { element: 'H', x: -0.75, y: 2.7, z: 0 },
+  ];
+  const badSpin = computeElectronCheck(pdComplex, 0, 2);
+  assert.equal(badSpin.totalElectrons, 90);
+  assert.equal(badSpin.isParityValid, false);
+  assert.equal(badSpin.suggestedMult, 1);
+  assert.deepEqual(badSpin.metalElements, ['Pd']);
+  assert.equal(badSpin.hasMetals, true);
+
+  // Gaussian GenECP + Scan + Frozen + Extra keywords
+  const gRes = buildCompChemInput({
+    engine: 'gaussian',
+    jobType: 'scan',
+    functional: 'B3LYP',
+    basis: '6-31G(d,p)',
+    dispersion: true,
+    counterpoise: false,
+    solventModel: 'none',
+    solventIdx: 0,
+    nstates: 10,
+    root: 1,
+    spinStates: 'singlets',
+    useTda: false,
+    wantNto: false,
+    wantSoc: false,
+    charge: 0,
+    mult: 1,
+    nprocs: 8,
+    memGb: 16,
+    title: 'pd_scan',
+    atoms: pdComplex,
+    frozenAtoms: [0],
+    includeFrozen: true,
+    useMixedBasis: true,
+    metalBasis: 'SDD',
+    extraKeywords: 'scf=xqc',
+    scanCoord: { kind: 'distance', atoms: [0, 1], currentValue: 2.3, steps: 10, stepSize: 0.1 },
+  });
+  assert.ok(gRes.input.includes('GenECP'), 'Gaussian metal mixed basis must use GenECP');
+  assert.ok(gRes.input.includes('Opt=ModRedundant'), 'Gaussian scan must include Opt=ModRedundant');
+  assert.ok(gRes.input.includes('scf=xqc'), 'Extra keywords must be appended to route');
+  assert.ok(gRes.input.includes('B 1 2 S 10 0.1000'), 'Gaussian ModRedundant scan line expected');
+  assert.ok(/Pd\s+-1\s+/.test(gRes.input), 'Frozen atom 0 must be marked -1 in Gaussian coordinates');
+  assert.ok(gRes.input.includes('SDD'), 'SDD metal basis block expected');
+
+  // ORCA TS + Frozen + Mixed Basis + Extra keywords
+  const oRes = buildCompChemInput({
+    engine: 'orca',
+    jobType: 'ts',
+    functional: 'B3LYP',
+    basis: 'def2-SVP',
+    dispersion: true,
+    counterpoise: false,
+    solventModel: 'none',
+    solventIdx: 0,
+    nstates: 10,
+    root: 1,
+    spinStates: 'singlets',
+    useTda: false,
+    wantNto: false,
+    wantSoc: false,
+    charge: 0,
+    mult: 1,
+    nprocs: 8,
+    memGb: 16,
+    title: 'pd_ts',
+    atoms: pdComplex,
+    frozenAtoms: [0, 3],
+    includeFrozen: true,
+    useMixedBasis: true,
+    metalBasis: 'def2-TZVP',
+    extraKeywords: 'VeryTightSCF',
+  });
+  assert.ok(oRes.input.includes('OptTS Freq'), 'ORCA TS job must request OptTS Freq');
+  assert.ok(oRes.input.includes('VeryTightSCF'), 'ORCA extra keyword expected');
+  assert.ok(oRes.input.includes('{ C 0 C }'), 'ORCA frozen atom 0 constraint expected');
+  assert.ok(oRes.input.includes('NewGTO Pd "def2-TZVP" end'), 'ORCA mixed metal basis block expected');
+});
+
+test('Gaussian & ORCA parsers extract full thermochemistry and automated error diagnostics', () => {
+  const gFail = `
+ # B3LYP/6-31G(d) opt freq
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          8           0        0.000000    0.000000    0.000000
+      2          1           0        0.757000    0.586000    0.000000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RB3LYP) =  -76.420000     A.U. after   8 cycles
+ Temperature   298.150 Kelvin.  Pressure   1.00000 Atm.
+ Sum of electronic and thermal Energies=          -76.396000
+ Sum of electronic and thermal Enthalpies=        -76.395056
+ Sum of electronic and thermal Free Energies=     -76.416500
+                    E (Thermal)             CV                S
+                     KCal/Mol        Cal/Mol-Kelvin    Cal/Mol-Kelvin
+ Total                   15.060              6.010             45.120
+ Convergence failure -- run terminated.
+ Error termination via Lnk1e in /g16/l502.exe
+`.trim();
+  const gDs = parseGaussianLog(gFail, 'fail.log');
+  assert.equal(gDs.summary.termination, 'error');
+  assert.equal(gDs.summary.temperatureK, 298.15);
+  assert.ok(Math.abs((gDs.summary.thermalEnergy ?? 0) + 76.396) < 1e-6);
+  assert.ok(Math.abs((gDs.summary.enthalpy ?? 0) + 76.395056) < 1e-6);
+  assert.ok(Math.abs((gDs.summary.entropyCalMolK ?? 0) - 45.12) < 1e-4);
+  assert.ok(gDs.summary.diagnostics?.some((d) => d.code === 'G16_SCF_FAIL'), 'Must diagnose Gaussian SCF failure');
+
+  const oThermo = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  O      0.000000    0.000000    0.000000
+  H      0.757000    0.586000    0.000000
+FINAL SINGLE POINT ENERGY     -76.410000000
+Temperature         ... 298.15 K
+Total thermal energy                    -76.38600000 Eh
+Total Enthalpy                    ...   -76.38505600 Eh
+Final entropy term                ...     0.02145000 Eh
+Final Gibbs free energy           ...   -76.40650600 Eh
+SCF NOT CONVERGED AFTER 125 CYCLES
+`.trim();
+  const oDs = parseOrcaOut(oThermo, 'orca_fail.out');
+  assert.equal(oDs.summary.temperatureK, 298.15);
+  assert.ok(Math.abs((oDs.summary.thermalEnergy ?? 0) + 76.386) < 1e-6);
+  assert.ok(Math.abs((oDs.summary.enthalpy ?? 0) + 76.385056) < 1e-6);
+  assert.ok((oDs.summary.entropyCalMolK ?? 0) > 40 && (oDs.summary.entropyCalMolK ?? 0) < 50);
+  assert.ok(oDs.summary.diagnostics?.some((d) => d.code === 'ORCA_SCF_FAIL'), 'Must diagnose ORCA SCF failure');
+});
+
+test('thermochemistry Boltzmann comparator and SI/LaTeX formatters compute accurate populations', () => {
+  const mkEntry = (id: string, name: string, g: number) => ({
+    id,
+    name,
+    dataset: {
+      id,
+      name,
+      source: 'gaussian' as const,
+      frames: [{ label: name, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] }],
+      modes: [],
+      excitedStates: [],
+      summary: {
+        formula: 'C4H10',
+        method: 'B3LYP/6-31G(d)',
+        scfEnergy: g - 0.1,
+        enthalpy: g + 0.02,
+        gibbsFreeEnergy: g,
+        imaginaryCount: 0,
+      },
+    },
+  });
+
+  // Two conformers separated by 0.0015936 Ha ≈ 1.00 kcal/mol at 298.15 K
+  const rows = computeBoltzmannComparison(
+    [mkEntry('a', 'Anti', -158.4015936), mkEntry('b', 'Gauche', -158.4000000)],
+    298.15
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 'a');
+  assert.equal(rows[0].deltaGHa, 0);
+  const popSum = rows.reduce((s, r) => s + (r.boltzmannPct ?? 0), 0);
+  assert.ok(Math.abs(popSum - 100) < 1e-4, `Boltzmann sum should be 100%, got ${popSum}`);
+  // At ΔG = 1.0 kcal/mol, exp(-1 / 0.59248) ≈ 0.1849 -> Anti ≈ 84.4%, Gauche ≈ 15.6%
+  assert.ok((rows[0].boltzmannPct ?? 0) > 83 && (rows[0].boltzmannPct ?? 0) < 86);
+
+  const texTable = formatComparisonLatex(rows, 'kcal', 298.15);
+  assert.ok(texTable.includes('\\begin{table}') && texTable.includes('Anti') && texTable.includes('Boltzmann'));
+
+  const waterDs = {
+    id: 'si1',
+    name: 'Water_Opt',
+    source: 'gaussian' as const,
+    frames: [{ label: 'Frame 1', atoms: [{ element: 'O', x: 0, y: 0, z: 0 }] }],
+    modes: [],
+    excitedStates: [],
+    summary: {
+      formula: 'H2O',
+      charge: 0,
+      multiplicity: 1,
+      method: 'B3LYP/6-31G(d)',
+      scfEnergy: -76.421456,
+      gibbsFreeEnergy: -76.418901,
+      imaginaryCount: 0,
+    },
+  };
+  const siMd = formatSupportingInformation(waterDs, 'markdown', 'en');
+  assert.ok(siMd.includes('Water_Opt') && siMd.includes('-76.421456') && siMd.includes('O '));
+
+  const siTex = formatSupportingInformation(waterDs, 'latex', 'en');
+  assert.ok(siTex.includes('\\begin{verbatim}') && siTex.includes('Electronic Energy'));
+});
+
+test('publication chart SVG exporter prevents axis/unit overlap and respects custom options', () => {
+  const ticks = computeNiceTicks(0, 14.3, 5);
+  assert.ok(ticks.ticks.length >= 3 && ticks.min <= 0 && ticks.max >= 14.3);
+
+  const ircDataset = {
+    id: 'irc-test',
+    name: 'SN2_IRC',
+    source: 'gaussian' as const,
+    scanAxisLabel: 'IRC Coordinate (amu^1/2 Bohr)',
+    frames: [
+      { label: 'IRC -2', scanCoordinate: -2.0, energy: -959.624812, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] },
+      { label: 'IRC -1', scanCoordinate: -1.0, energy: -959.612501, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] },
+      { label: 'IRC TS', scanCoordinate: 0.0, energy: -959.598123, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] },
+      { label: 'IRC +1', scanCoordinate: 1.0, energy: -959.618400, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] },
+      { label: 'IRC +2', scanCoordinate: 2.0, energy: -959.631950, atoms: [{ element: 'C', x: 0, y: 0, z: 0 }] },
+    ],
+    modes: [
+      { index: 1, frequency: -412.5, irIntensity: 180, displacements: [] },
+      { index: 2, frequency: 1240.0, irIntensity: 85, displacements: [] },
+      { index: 3, frequency: 3020.0, irIntensity: 140, displacements: [] },
+    ],
+    excitedStates: [
+      { state: 1, energyEv: 3.45, wavelengthNm: 359.4, oscillatorStrength: 0.42 },
+      { state: 2, energyEv: 4.92, wavelengthNm: 252.0, oscillatorStrength: 0.85 },
+    ],
+    nmrShieldings: [
+      { atomIndex: 0, element: 'H', isotropicPpm: 24.5 },
+      { atomIndex: 1, element: 'C', isotropicPpm: 54.2 },
+    ],
+    convergence: [
+      { step: 1, maxForce: 0.015, rmsForce: 0.008, maxDisp: 0.04, maxForceThresh: 0.00045, rmsForceThresh: 0.0003, maxDispThresh: 0.0018 },
+      { step: 2, maxForce: 0.002, rmsForce: 0.001, maxDisp: 0.008, maxForceThresh: 0.00045, rmsForceThresh: 0.0003, maxDispThresh: 0.0018 },
+      { step: 3, maxForce: 0.0002, rmsForce: 0.0001, maxDisp: 0.001, maxForceThresh: 0.00045, rmsForceThresh: 0.0003, maxDispThresh: 0.0018 },
+    ],
+    summary: { formula: 'CH3Cl', scfEnergy: -959.63195 },
+  };
+
+  // Test Hartree mode (longest Y-tick strings like -959.6300) for guaranteed non-overlap
+  const pesCtx = { kind: 'pes' as const, dataset: ircDataset, frameIndex: 2 };
+  const cfg = getDefaultChartExportConfig(pesCtx, 'es', 'hartree');
+  cfg.title = 'Perfil IRC SN2';
+  cfg.xLabel = 'Coordenada IRC';
+  cfg.yLabel = 'Energía SCF (Ha)';
+  cfg.lineColor = '#dc2626';
+  cfg.showGrid = false;
+  cfg.transparentBg = true;
+
+  const res = buildPublicationChartSvg(pesCtx, cfg, 'es');
+  assert.ok(res.svg.startsWith('<svg ') && res.svg.endsWith('</svg>'));
+  assert.ok(res.svg.includes('Perfil IRC SN2'));
+  assert.ok(res.svg.includes('Coordenada IRC'));
+  assert.ok(res.svg.includes('Energía SCF (Ha)'));
+  assert.ok(res.svg.includes('stroke="#dc2626"'));
+  assert.ok(!res.svg.includes('stroke-dasharray="3 3"'), 'Gridlines must be hidden when showGrid is false');
+  assert.ok(!res.svg.includes('<rect x="0" y="0"'), 'Background rect must be omitted when transparentBg is true');
+
+  // Verify geometric non-overlap invariants!
+  // 1) Y-axis title right edge must sit strictly left of widest Y-tick text left edge
+  const estTickWidth = 11 * Math.round(cfg.fontSize * 0.92) * 0.64;
+  assert.ok(
+    res.layout.yTitleX + cfg.fontSize * 0.6 < res.layout.yTickRightX - estTickWidth * 0.85,
+    `Y title (${res.layout.yTitleX}) must not collide with Hartree Y ticks ending at ${res.layout.yTickRightX}`
+  );
+  // 2) X-axis title top must sit strictly below X-tick label baseline
+  assert.ok(
+    res.layout.xTitleY - cfg.fontSize > res.layout.xTickY + 4,
+    `X title (${res.layout.xTitleY}) must sit cleanly below X ticks (${res.layout.xTickY})`
+  );
+
+  // Verify all other chart kinds render valid SVG without throwing
+  for (const kind of ['ir', 'uv', 'nmr', 'convergence'] as const) {
+    const kCtx = { kind, dataset: ircDataset };
+    const kCfg = getDefaultChartExportConfig(kCtx, 'en', 'kcal');
+    const kRes = buildPublicationChartSvg(kCtx, kCfg, 'en');
+    assert.ok(kRes.svg.startsWith('<svg ') && kRes.svg.endsWith('</svg>'), `${kind} SVG must be valid`);
+    assert.ok(kRes.layout.xTitleY - kCfg.fontSize > kRes.layout.xTickY + 4, `${kind} X axis must not overlap`);
+  }
+});
+
+test('inferBonds & Auto-H preserve double, triple, and aromatic bonds without oversaturating', () => {
+  // 1. Planar aromatic benzene (C-C = 1.39 Å, C-H = 1.09 Å)
+  const benzene: { element: string; x: number; y: number; z: number }[] = [];
+  for (let k = 0; k < 6; k += 1) {
+    const a = (k * Math.PI) / 3;
+    benzene.push({ element: 'C', x: 1.39 * Math.cos(a), y: 1.39 * Math.sin(a), z: 0 });
+  }
+  for (let k = 0; k < 6; k += 1) {
+    const a = (k * Math.PI) / 3;
+    benzene.push({ element: 'H', x: 2.48 * Math.cos(a), y: 2.48 * Math.sin(a), z: 0 });
+  }
+  const benzBonds = inferBonds(benzene);
+  const ccBenz = benzBonds.filter((b) => benzene[b.a].element === 'C' && benzene[b.b].element === 'C');
+  assert.equal(ccBenz.length, 6);
+  assert.ok(ccBenz.every((b) => b.order === 1.5), 'Benzene ring C-C bonds must be detected as aromatic (1.5)');
+  const benzAuto = addAutoHydrogensWithBonds(benzene, null);
+  assert.equal(benzAuto.addedCount, 0, 'Auto-H must add 0 hydrogens to complete benzene');
+  assert.equal(computeFormula(benzAuto.atoms), 'C6H6');
+
+  // 2. Formaldehyde H2C=O (C=O = 1.21 Å)
+  const h2co = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'O', x: 1.21, y: 0, z: 0 },
+    { element: 'H', x: -0.58, y: 0.94, z: 0 },
+    { element: 'H', x: -0.58, y: -0.94, z: 0 },
+  ];
+  const h2coBonds = inferBonds(h2co);
+  const coBond = h2coBonds.find((b) => (b.a === 0 && b.b === 1) || (b.a === 1 && b.b === 0));
+  assert.equal(coBond?.order, 2, 'C=O must be inferred as double bond');
+  const h2coAuto = addAutoHydrogensWithBonds(h2co, null);
+  assert.equal(h2coAuto.addedCount, 0, 'Auto-H must not saturate formaldehyde C=O');
+
+  // 3. Acetylene H-C≡C-H (C≡C = 1.20 Å)
+  const ethyne = [
+    { element: 'C', x: -0.60, y: 0, z: 0 },
+    { element: 'C', x: 0.60, y: 0, z: 0 },
+    { element: 'H', x: -1.66, y: 0, z: 0 },
+    { element: 'H', x: 1.66, y: 0, z: 0 },
+  ];
+  const ethyneBonds = inferBonds(ethyne);
+  const ccTriple = ethyneBonds.find((b) => b.a === 0 && b.b === 1);
+  assert.equal(ccTriple?.order, 3, 'C≡C must be inferred as triple bond');
+  assert.equal(addAutoHydrogensWithBonds(ethyne, null).addedCount, 0, 'Auto-H must not saturate acetylene');
+
+  // 4. Bare manually double-bonded C=C at stretched single-bond distance (1.50 Å):
+  //    Auto-H must preserve customBonds (order=2) and add only 4 H (C2H4), never 6 H (C2H6)!
+  const bareAlkene = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'C', x: 1.5, y: 0, z: 0 },
+  ];
+  const manualDouble = [{ a: 0, b: 1, order: 2, partial: false }];
+  const satAlkene = addAutoHydrogensWithBonds(bareAlkene, manualDouble);
+  assert.equal(satAlkene.addedCount, 4);
+  assert.equal(computeFormula(satAlkene.atoms), 'C2H4');
+  assert.ok(satAlkene.customBonds !== null);
+  const preservedDouble = satAlkene.customBonds!.find((b) => b.a === 0 && b.b === 1);
+  assert.equal(preservedDouble?.order, 2, 'Manual double bond must survive Auto-H');
+
+  // 5. Deleting an unrelated atom preserves manual double bond via removeAtomsKeepingBonds
+  const withExtra = [...satAlkene.atoms, { element: 'O', x: 5, y: 0, z: 0 }];
+  const afterDel = removeAtomsKeepingBonds(withExtra, satAlkene.customBonds, new Set([withExtra.length - 1]));
+  assert.equal(afterDel.atoms.length, satAlkene.atoms.length);
+  assert.equal(afterDel.customBonds?.find((b) => b.a === 0 && b.b === 1)?.order, 2);
+});
+
+test('upgraded VSEPR UFF relaxer enforces sp² planarity/120° and sp linearity/180°', () => {
+  // Distorted non-planar formaldehyde (H atoms pushed out of plane in +z and compressed angle)
+  const distortedH2CO = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'O', x: 1.45, y: 0, z: 0 },
+    { element: 'H', x: -0.4, y: 0.7, z: 0.65 },
+    { element: 'H', x: -0.4, y: -0.7, z: 0.65 },
+  ];
+  const bondsH2CO = [
+    { a: 0, b: 1, order: 2, partial: false },
+    { a: 0, b: 2, order: 1, partial: false },
+    { a: 0, b: 3, order: 1, partial: false },
+  ];
+  const relH2CO = optimizeGeometryUff(distortedH2CO, bondsH2CO, 140);
+  const ocoAngle1 = measureAngle(relH2CO.atoms[1], relH2CO.atoms[0], relH2CO.atoms[2]);
+  const ocoAngle2 = measureAngle(relH2CO.atoms[1], relH2CO.atoms[0], relH2CO.atoms[3]);
+  const hchAngle = measureAngle(relH2CO.atoms[2], relH2CO.atoms[0], relH2CO.atoms[3]);
+  const angleSum = ocoAngle1 + ocoAngle2 + hchAngle;
+  assert.ok(angleSum > 357, `sp² H2C=O should relax to planar (~360°), got ${angleSum.toFixed(1)}°`);
+  assert.ok(Math.abs(ocoAngle1 - 120) < 6, `O=C-H angle should be ~120°, got ${ocoAngle1.toFixed(1)}°`);
+
+  // Bent acetylene H-C≡C-H should relax to ~180° linear
+  const bentEthyne = [
+    { element: 'C', x: -0.65, y: 0, z: 0 },
+    { element: 'C', x: 0.65, y: 0, z: 0 },
+    { element: 'H', x: -1.4, y: 0.75, z: 0 },
+    { element: 'H', x: 1.4, y: -0.75, z: 0 },
+  ];
+  const bondsEthyne = [
+    { a: 0, b: 1, order: 3, partial: false },
+    { a: 0, b: 2, order: 1, partial: false },
+    { a: 1, b: 3, order: 1, partial: false },
+  ];
+  const relEthyne = optimizeGeometryUff(bentEthyne, bondsEthyne, 140);
+  const hccAngle = measureAngle(relEthyne.atoms[2], relEthyne.atoms[0], relEthyne.atoms[1]);
+  assert.ok(hccAngle > 170, `sp H-C≡C angle should relax to linear (~180°), got ${hccAngle.toFixed(1)}°`);
+});
+
+test('analyzeValenceWarnings detects overvalent main-group atoms while ignoring TS partial bonds and metals', () => {
+  // 1. Pentavalent carbon (CH5 with 5 solid bonds) -> warning C1 (5/4)
+  const ch5 = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 1.09, y: 0, z: 0 },
+    { element: 'H', x: -1.09, y: 0, z: 0 },
+    { element: 'H', x: 0, y: 1.09, z: 0 },
+    { element: 'H', x: 0, y: -1.09, z: 0 },
+    { element: 'H', x: 0, y: 0, z: 1.09 },
+  ];
+  const wCh5 = analyzeValenceWarnings(ch5);
+  assert.equal(wCh5.length, 1);
+  assert.equal(wCh5[0].element, 'C');
+  assert.equal(wCh5[0].currentValence, 5);
+  assert.equal(wCh5[0].maxValence, 4);
+
+  // 2. SN2 TS with 3 solid C-H bonds and 2 partial C...Cl bonds -> 0 warnings!
+  const sn2Ts = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 0, y: 1.08, z: 0 },
+    { element: 'H', x: 0, y: -0.54, z: 0.93 },
+    { element: 'H', x: 0, y: -0.54, z: -0.93 },
+    { element: 'Cl', x: 2.3, y: 0, z: 0 },
+    { element: 'Cl', x: -2.3, y: 0, z: 0 },
+  ];
+  const sn2Bonds = [
+    { a: 0, b: 1, order: 1, partial: false },
+    { a: 0, b: 2, order: 1, partial: false },
+    { a: 0, b: 3, order: 1, partial: false },
+    { a: 0, b: 4, order: 0.5, partial: true },
+    { a: 0, b: 5, order: 0.5, partial: true },
+  ];
+  assert.equal(analyzeValenceWarnings(sn2Ts, sn2Bonds).length, 0);
+
+  // 3. Trivalent neutral oxygen (O with double + single = 3/2) -> warning
+  const badO = [
+    { element: 'O', x: 0, y: 0, z: 0 },
+    { element: 'C', x: 1.25, y: 0, z: 0 },
+    { element: 'H', x: -0.96, y: 0, z: 0 },
+  ];
+  const badOBonds = [
+    { a: 0, b: 1, order: 2, partial: false },
+    { a: 0, b: 2, order: 1, partial: false },
+  ];
+  const wO = analyzeValenceWarnings(badO, badOBonds);
+  assert.equal(wO.length, 1);
+  assert.equal(wO[0].element, 'O');
+  assert.equal(wO[0].currentValence, 3);
+
+  // 4. Transition metal Pd with 6 ligands & hypervalent SF6 / ClO4- -> 0 warnings
+  const pdHex = [
+    { element: 'Pd', x: 0, y: 0, z: 0 },
+    { element: 'Cl', x: 2.3, y: 0, z: 0 },
+    { element: 'Cl', x: -2.3, y: 0, z: 0 },
+    { element: 'Cl', x: 0, y: 2.3, z: 0 },
+    { element: 'Cl', x: 0, y: -2.3, z: 0 },
+    { element: 'Cl', x: 0, y: 0, z: 2.3 },
+    { element: 'Cl', x: 0, y: 0, z: -2.3 },
+  ];
+  assert.equal(analyzeValenceWarnings(pdHex).length, 0);
+
+  const sf6 = [
+    { element: 'S', x: 0, y: 0, z: 0 },
+    { element: 'F', x: 1.56, y: 0, z: 0 },
+    { element: 'F', x: -1.56, y: 0, z: 0 },
+    { element: 'F', x: 0, y: 1.56, z: 0 },
+    { element: 'F', x: 0, y: -1.56, z: 0 },
+    { element: 'F', x: 0, y: 0, z: 1.56 },
+    { element: 'F', x: 0, y: 0, z: -1.56 },
+  ];
+  assert.equal(analyzeValenceWarnings(sf6).length, 0);
+
+  const clo4 = [
+    { element: 'Cl', x: 0, y: 0, z: 0 },
+    { element: 'O', x: 1.44, y: 0, z: 0 },
+    { element: 'O', x: -0.48, y: 1.36, z: 0 },
+    { element: 'O', x: -0.48, y: -0.68, z: 1.18 },
+    { element: 'O', x: -0.48, y: -0.68, z: -1.18 },
+  ];
+  const clo4Bonds = [
+    { a: 0, b: 1, order: 2, partial: false },
+    { a: 0, b: 2, order: 2, partial: false },
+    { a: 0, b: 3, order: 2, partial: false },
+    { a: 0, b: 4, order: 1, partial: false },
+  ];
+  assert.equal(analyzeValenceWarnings(clo4, clo4Bonds).length, 0);
+});
+
+test('detectPointGroup identifies standard molecular symmetries (C2v, Td, D6h, D∞h, C∞v, C1)', () => {
+  const h2o = [
+    { element: 'O', x: 0, y: 0, z: 0.117 },
+    { element: 'H', x: 0, y: 0.757, z: -0.469 },
+    { element: 'H', x: 0, y: -0.757, z: -0.469 },
+  ];
+  assert.equal(detectPointGroup(h2o).pointGroup, 'C2v');
+
+  const d = 0.6291;
+  const ch4 = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'H', x: d, y: d, z: d },
+    { element: 'H', x: d, y: -d, z: -d },
+    { element: 'H', x: -d, y: d, z: -d },
+    { element: 'H', x: -d, y: -d, z: d },
+  ];
+  assert.equal(detectPointGroup(ch4).pointGroup, 'Td');
+
+  const benzene = [];
+  for (let k = 0; k < 6; k += 1) {
+    const a = (k * Math.PI) / 3;
+    benzene.push({ element: 'C', x: 1.397 * Math.cos(a), y: 1.397 * Math.sin(a), z: 0 });
+    benzene.push({ element: 'H', x: 2.482 * Math.cos(a), y: 2.482 * Math.sin(a), z: 0 });
+  }
+  assert.equal(detectPointGroup(benzene).pointGroup, 'D6h');
+
+  const co2 = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'O', x: 1.16, y: 0, z: 0 },
+    { element: 'O', x: -1.16, y: 0, z: 0 },
+  ];
+  assert.equal(detectPointGroup(co2).pointGroup, 'D∞h');
+
+  const hcn = [
+    { element: 'H', x: -1.06, y: 0, z: 0 },
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'N', x: 1.15, y: 0, z: 0 },
+  ];
+  assert.equal(detectPointGroup(hcn).pointGroup, 'C∞v');
+
+  const chiral = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 0, y: 0, z: 1.09 },
+    { element: 'F', x: 1.25, y: 0, z: -0.45 },
+    { element: 'Cl', x: -0.8, y: 1.4, z: -0.55 },
+    { element: 'Br', x: -0.8, y: -1.6, z: -0.65 },
+  ];
+  const chiralRes = detectPointGroup(chiral);
+  assert.equal(chiralRes.pointGroup, 'C1');
+  assert.equal(chiralRes.isChiral, true);
+});
+
+test('computeKabschOverlay recovers exact rigid superposition, preserves handedness, and supports heavyOnly', () => {
+  const target = [
+    { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
+    { element: 'C', x: 1.52, y: 0.0, z: 0.0 },
+    { element: 'O', x: 2.15, y: 1.22, z: 0.15 },
+    { element: 'N', x: -0.55, y: 1.31, z: -0.35 },
+    { element: 'H', x: -0.4, y: -0.8, z: 0.6 },
+  ];
+
+  // Apply arbitrary proper 3D rotation (Rx(0.7) * Rz(1.1)) + translation (5, -3, 2)
+  const c1 = Math.cos(1.1), s1 = Math.sin(1.1);
+  const c2 = Math.cos(0.7), s2 = Math.sin(0.7);
+  const mobile = target.map((a) => {
+    const x1 = c1 * a.x - s1 * a.y;
+    const y1 = s1 * a.x + c1 * a.y;
+    const z1 = a.z;
+    const x2 = x1;
+    const y2 = c2 * y1 - s2 * z1;
+    const z2 = s2 * y1 + c2 * z1;
+    return { element: a.element, x: x2 + 5.2, y: y2 - 3.1, z: z2 + 2.4 };
+  });
+
+  const exact = computeKabschOverlay(target, mobile, false);
+  assert.ok(exact);
+  assert.equal(exact.matchedCount, 5);
+  assert.ok(exact.rmsd < 1e-5, `expected near-zero RMSD, got ${exact.rmsd}`);
+  assert.ok(exact.maxDeviation < 1e-5);
+
+  // Enantiomer reflection must NOT collapse to RMSD 0 (enforces det(R) = +1)
+  const mirror = target.map((a) => ({ ...a, z: -a.z }));
+  const mirrorRes = computeKabschOverlay(target, mirror, false);
+  assert.ok(mirrorRes);
+  assert.ok(mirrorRes.rmsd > 0.05, `mirror image must not be inverted to 0 RMSD, got ${mirrorRes.rmsd}`);
+
+  // heavyOnly ignores perturbed H atom
+  const perturbedH = target.map((a, i) => (i === 4 ? { ...a, x: a.x + 1.2 } : { ...a }));
+  const heavyRes = computeKabschOverlay(target, perturbedH, true);
+  assert.ok(heavyRes);
+  assert.equal(heavyRes.matchedCount, 4);
+  assert.ok(heavyRes.rmsd < 1e-5);
+});
+
+test('expanded 3D fragment library (rings & ligands) and rotateFragmentAroundBond work cleanly', () => {
+  for (const id of ['tbu', 'cy', 'py', 'im', 'th', 'pph3', 'cp', 'nhc', 'co', 'otf'] as const) {
+    const placed = placeFragmentAtPosition([], id, [0, 0, 0]);
+    assert.ok(placed.length >= 2, `fragment ${id} should contain >= 2 atoms`);
+    assert.ok(inferBonds(placed).length >= 1, `fragment ${id} should contain >= 1 bond`);
+  }
+
+  // Attach PPh3 onto a Pd center
+  const pd = [{ element: 'Pd', x: 0, y: 0, z: 0 }];
+  const withPPh3 = attachFragmentWithValence(pd, null, 'pph3', 0, false);
+  assert.equal(withPPh3.atoms[0].element, 'Pd');
+  assert.equal(withPPh3.atoms[1].element, 'P');
+  assert.equal(withPPh3.atoms.length, 35); // Pd + P + 3*(C6H5)
+
+  // Rotate substituent around C-C bond in butane by +60 deg
+  const butane = [
+    { element: 'C', x: -1.5, y: 1.0, z: 0 },
+    { element: 'C', x: -0.75, y: 0, z: 0 },
+    { element: 'C', x: 0.75, y: 0, z: 0 },
+    { element: 'C', x: 1.5, y: 1.0, z: 0 },
+  ];
+  const before = measureDihedral(butane[0], butane[1], butane[2], butane[3]);
+  const twisted = rotateFragmentAroundBond(butane, null, 1, 2, 60);
+  const after = measureDihedral(twisted[0], twisted[1], twisted[2], twisted[3]);
+  let diff = after - before;
+  while (diff > 180) diff -= 360;
+  while (diff < -180) diff += 360;
+  assert.ok(Math.abs(Math.abs(diff) - 60) < 0.5, `expected ~60 deg twist, got ${diff}`);
+});
+
+test('customizable keyboard shortcuts cover keys 1, 7, O and handle collision-free rebinding', () => {
+  assert.equal(DEFAULT_SHORTCUTS.orbit, '1');
+  assert.equal(DEFAULT_SHORTCUTS.pan, '7');
+  assert.equal(DEFAULT_SHORTCUTS.toggleProjection, 'o');
+  assert.equal(formatShortcutKey(' '), 'Space');
+  assert.equal(formatShortcutKey('o'), 'O');
+
+  // Rebinding orbit to 'f' swaps fitView to '1' so no shortcut is silently lost
+  const swapped = rebindShortcut(DEFAULT_SHORTCUTS, 'orbit', 'F');
+  assert.equal(swapped.orbit, 'f');
+  assert.equal(swapped.fitView, '1');
+  assert.equal(matchShortcutAction(swapped, 'f'), 'orbit');
+  assert.equal(matchShortcutAction(swapped, '1'), 'fitView');
+
+  // Sanitization rejects invalid/multi-char values and preserves valid custom bindings
+  const clean = sanitizeShortcutMap({ orbit: 'q', pan: 'INVALID', toggleProjection: 'p' });
+  assert.equal(clean.orbit, 'q');
+  assert.equal(clean.pan, '7');
+  assert.equal(clean.toggleProjection, 'p');
+});
+
+test('tableExport generates valid Excel SpreadsheetML (.xls), customized LaTeX (.tex), and CSV', () => {
+  const spec: TableExportSpec = {
+    id: 'thermo',
+    title: 'Thermochemistry & Energies',
+    filenameBase: 'water_thermo',
+    columns: [
+      { key: 'prop', label: 'Property', align: 'l' },
+      { key: 'ha', label: 'E_SCF (Ha)', numeric: true, decimals: 6 },
+      { key: 'rel', label: 'ΔG (kcal/mol)', numeric: true, decimals: 2 },
+    ],
+    rows: [
+      ['TS_1 & Reactant', -76.4215342, 12.3456],
+      ['Product_100%', -76.4401234, 0],
+    ],
+  };
+
+  const baseOpts = createDefaultTableExportOptions(spec);
+
+  // 1. Excel XML: typed Number cells, XML escaping, bold header, freeze panes
+  const xls = buildExcelXml(spec, { ...baseOpts, decimals: 3, excelBoldHeader: true, excelFreezeHeader: true });
+  assert.ok(xls.includes('<?mso-application progid="Excel.Sheet"?>'));
+  assert.ok(xls.includes('<Data ss:Type="String">TS_1 &amp; Reactant</Data>'));
+  assert.ok(xls.includes('<Data ss:Type="Number">-76.422</Data>'));
+  assert.ok(xls.includes('<Data ss:Type="Number">12.346</Data>'));
+  assert.ok(xls.includes('<FreezePanes/>'));
+
+  // 2. LaTeX booktabs with column filtering & proper LaTeX escaping
+  const texBooktabs = buildLatexTable(spec, {
+    ...baseOpts,
+    format: 'latex',
+    latexStyle: 'booktabs',
+    includedColumns: [true, false, true],
+    decimals: 2,
+    caption: 'Energies & Barriers (100%)',
+    latexLabel: 'tab:water',
+  });
+  assert.ok(texBooktabs.includes('\\begin{table}[htbp]'));
+  assert.ok(texBooktabs.includes('\\toprule'));
+  assert.ok(texBooktabs.includes('\\begin{tabular}{lr}'));
+  assert.ok(!texBooktabs.includes('E\\_SCF')); // middle column excluded
+  assert.ok(texBooktabs.includes('TS\\_1 \\& Reactant & 12.35 \\\\'));
+  assert.ok(texBooktabs.includes('Product\\_100\\% & 0.00 \\\\'));
+
+  // 3. LaTeX grid without table wrapper
+  const texGrid = buildLatexTable(spec, {
+    ...baseOpts,
+    format: 'latex',
+    latexStyle: 'grid',
+    latexAlign: 'center',
+    latexWrapTable: false,
+  });
+  assert.ok(!texGrid.includes('\\begin{table}'));
+  assert.ok(texGrid.includes('\\begin{tabular}{|c|c|c|}'));
+  assert.ok(texGrid.includes('\\hline'));
+
+  // 4. Semicolon CSV with UTF-8 BOM
+  const csv = buildDelimitedCsv(spec, { ...baseOpts, format: 'csv', csvDelimiter: ';', decimals: 2 });
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.ok(csv.includes('Property;E_SCF (Ha);ΔG (kcal/mol)'));
+  assert.ok(csv.includes('TS_1 & Reactant;-76.42;12.35'));
 });

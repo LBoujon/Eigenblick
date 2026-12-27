@@ -1,4 +1,4 @@
-import { computeCentroid, getElement, inferBonds, vecLen, vecSub } from './elements';
+import { computeCentroid, getElement, inferBonds, measureAngle, measureDistance, normalizeSymbol, vecLen, vecSub } from './elements';
 import type { Atom, Bond, BondToolKind, Vec3 } from '../types';
 
 export interface OptimizeResult {
@@ -8,25 +8,35 @@ export interface OptimizeResult {
   iterations: number;
 }
 
+export interface ValenceWarning {
+  atomIndex: number;
+  element: string;
+  currentValence: number;
+  maxValence: number;
+  kind: 'overvalent';
+}
+
 function targetBondLength(a: string, b: string, order = 1): number {
   const r1 = getElement(a).covalentRadius;
   const r2 = getElement(b).covalentRadius;
   const base = r1 + r2;
-  if (order >= 3) return base * 0.78;
-  if (order >= 2) return base * 0.87;
-  return base * 0.99;
+  if (order >= 3) return base * 0.785;
+  if (order >= 2) return base * 0.875;
+  if (order >= 1.4) return base * 0.918; // aromatic / conjugated 1.5 bond (e.g. benzene ~1.395 Å)
+  return base * 0.995;
 }
 
 /**
- * Lightweight, pure-TS force-field relaxer (simplified UFF):
- * - Harmonic bond stretching (respects bond order)
- * - Soft non-bonded steric repulsion (prevents atom clashes)
- * - Gentle 1–3 angle-opening repulsion on bonded neighbors
+ * Pure-TS UFF-inspired force-field relaxer:
+ * - Harmonic bond stretching (respects single, aromatic 1.5, double, triple orders)
+ * - Hybridization-aware harmonic cosine angle bending (sp 180°, sp² 120°, sp³ 109.5°/107°/104.5°/96°)
+ * - Out-of-plane planarity restoration for sp² trigonal centers (alkenes, carbonyls, aromatics)
+ * - Soft non-bonded steric repulsion to resolve clashes
  */
 export function optimizeGeometryUff(
   inputAtoms: Atom[],
   inputBonds?: Bond[],
-  maxSteps = 90,
+  maxSteps = 140,
   frozenIndices?: ReadonlySet<number>
 ): OptimizeResult {
   const n = inputAtoms.length;
@@ -39,26 +49,68 @@ export function optimizeGeometryUff(
   const initCentroid = hasFrozen ? null : computeCentroid(atoms);
   const bonds = (inputBonds ?? inferBonds(atoms)).filter((b) => !b.partial);
 
-  // Build adjacency for 1-2 and 1-3 checks
+  // Build adjacency and bond-order metadata per atom
   const isBonded = new Set<string>();
   const adj: number[][] = Array.from({ length: n }, () => []);
+  const maxOrderPerAtom = new Float64Array(n);
+  const sumOrderPerAtom = new Float64Array(n);
+
   for (const b of bonds) {
     if (b.a < 0 || b.b < 0 || b.a >= n || b.b >= n || b.a === b.b) continue;
     const k = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
     if (isBonded.has(k)) continue;
     isBonded.add(k);
+    const ord = Math.max(1, b.order ?? 1);
     adj[b.a].push(b.b);
     adj[b.b].push(b.a);
+    if (ord > maxOrderPerAtom[b.a]) maxOrderPerAtom[b.a] = ord;
+    if (ord > maxOrderPerAtom[b.b]) maxOrderPerAtom[b.b] = ord;
+    sumOrderPerAtom[b.a] += ord;
+    sumOrderPerAtom[b.b] += ord;
   }
 
   const is13 = new Set<string>();
+  const angleTriplets: Array<{ u: number; c: number; v: number; cos0: number; linear: boolean }> = [];
+  const sp2Centers: Array<{ c: number; a: number; b: number; d: number }> = [];
+
   for (let c = 0; c < n; c += 1) {
     const nbrs = adj[c];
+    if (nbrs.length < 2) continue;
+    const el = normalizeSymbol(atoms[c].element);
+    const maxOrd = maxOrderPerAtom[c];
+    const sumOrd = sumOrderPerAtom[c];
+
+    let linear = false;
+    let cos0 = -1 / 3; // sp3 tetrahedral 109.47°
+    let isSp2 = false;
+
+    if (maxOrd >= 2.8 || (nbrs.length === 2 && sumOrd >= 3.8 && (el === 'C' || el === 'N'))) {
+      linear = true;
+      cos0 = -1.0; // sp 180°
+    } else if (
+      (maxOrd >= 1.4 && maxOrd < 2.8) ||
+      (el === 'B' && nbrs.length === 3)
+    ) {
+      cos0 = -0.5; // sp2 120°
+      if (nbrs.length === 3) isSp2 = true;
+    } else if (el === 'O' && nbrs.length === 2) {
+      cos0 = Math.cos((104.5 * Math.PI) / 180);
+    } else if ((el === 'S' || el === 'Se') && nbrs.length === 2) {
+      cos0 = Math.cos((96.0 * Math.PI) / 180);
+    } else if ((el === 'N' || el === 'P') && nbrs.length === 3) {
+      cos0 = Math.cos((107.0 * Math.PI) / 180);
+    }
+
+    if (isSp2 && nbrs.length === 3) {
+      sp2Centers.push({ c, a: nbrs[0], b: nbrs[1], d: nbrs[2] });
+    }
+
     for (let i = 0; i < nbrs.length; i += 1) {
       for (let j = i + 1; j < nbrs.length; j += 1) {
         const u = nbrs[i];
         const v = nbrs[j];
         is13.add(u < v ? `${u}:${v}` : `${v}:${u}`);
+        angleTriplets.push({ u, c, v, cos0, linear });
       }
     }
   }
@@ -72,7 +124,7 @@ export function optimizeGeometryUff(
     }
 
     // 1. Harmonic bond stretching
-    const kBond = 180.0;
+    const kBond = 185.0;
     for (const b of bonds) {
       const a = atoms[b.a];
       const c = atoms[b.b];
@@ -82,7 +134,6 @@ export function optimizeGeometryUff(
       let dz = c.z - a.z;
       let rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
       if (rawR < 1e-4) {
-        // Deterministic symmetry-breaking nudge if two bonded atoms coincide
         dx = 0.05;
         dy = 0.02 * ((b.b - b.a) % 3);
         dz = 0.01;
@@ -104,13 +155,97 @@ export function optimizeGeometryUff(
       forces[b.b][2] -= fz;
     }
 
-    // 2. 1-3 angle-opening repulsion & non-bonded steric repulsion
+    // 2. Hybridization-aware harmonic cosine angle bending
+    const kAngle = 52.0;
+    const kLinear = 40.0;
+    for (const tri of angleTriplets) {
+      const pu = atoms[tri.u];
+      const pc = atoms[tri.c];
+      const pv = atoms[tri.v];
+      const r1x = pu.x - pc.x;
+      const r1y = pu.y - pc.y;
+      const r1z = pu.z - pc.z;
+      const r2x = pv.x - pc.x;
+      const r2y = pv.y - pc.y;
+      const r2z = pv.z - pc.z;
+      const d1 = Math.sqrt(r1x * r1x + r1y * r1y + r1z * r1z);
+      const d2 = Math.sqrt(r2x * r2x + r2y * r2y + r2z * r2z);
+      if (d1 < 0.08 || d2 < 0.08) continue;
+
+      const u1x = r1x / d1, u1y = r1y / d1, u1z = r1z / d1;
+      const u2x = r2x / d2, u2y = r2y / d2, u2z = r2z / d2;
+      const cosT = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y + u1z * u2z));
+
+      let dEdCos: number;
+      if (tri.linear) {
+        // E = kLinear * (1 + cosT) -> minimum at cosT = -1 (180°)
+        e += kLinear * (1 + cosT);
+        dEdCos = kLinear;
+      } else {
+        const dc = cosT - tri.cos0;
+        e += 0.5 * kAngle * dc * dc;
+        dEdCos = kAngle * dc;
+      }
+
+      const fux = -dEdCos * ((u2x - cosT * u1x) / d1);
+      const fuy = -dEdCos * ((u2y - cosT * u1y) / d1);
+      const fuz = -dEdCos * ((u2z - cosT * u1z) / d1);
+      const fvx = -dEdCos * ((u1x - cosT * u2x) / d2);
+      const fvy = -dEdCos * ((u1y - cosT * u2y) / d2);
+      const fvz = -dEdCos * ((u1z - cosT * u2z) / d2);
+
+      forces[tri.u][0] += fux;
+      forces[tri.u][1] += fuy;
+      forces[tri.u][2] += fuz;
+      forces[tri.v][0] += fvx;
+      forces[tri.v][1] += fvy;
+      forces[tri.v][2] += fvz;
+      forces[tri.c][0] -= fux + fvx;
+      forces[tri.c][1] -= fuy + fvy;
+      forces[tri.c][2] -= fuz + fvz;
+    }
+
+    // 3. Out-of-plane planarity restoration for sp² trigonal centers
+    const kOop = 45.0;
+    for (const sp2 of sp2Centers) {
+      const pc = atoms[sp2.c];
+      const pa = atoms[sp2.a];
+      const pb = atoms[sp2.b];
+      const pd = atoms[sp2.d];
+      const e1x = pb.x - pa.x, e1y = pb.y - pa.y, e1z = pb.z - pa.z;
+      const e2x = pd.x - pa.x, e2y = pd.y - pa.y, e2z = pd.z - pa.z;
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nLen < 1e-4) continue;
+      const ux = nx / nLen, uy = ny / nLen, uz = nz / nLen;
+      const h = (pc.x - pa.x) * ux + (pc.y - pa.y) * uy + (pc.z - pa.z) * uz;
+      e += 0.5 * kOop * h * h;
+      const fMag = -kOop * h;
+      const fcx = fMag * ux, fcy = fMag * uy, fcz = fMag * uz;
+      forces[sp2.c][0] += fcx;
+      forces[sp2.c][1] += fcy;
+      forces[sp2.c][2] += fcz;
+      const shareX = fcx / 3, shareY = fcy / 3, shareZ = fcz / 3;
+      forces[sp2.a][0] -= shareX;
+      forces[sp2.a][1] -= shareY;
+      forces[sp2.a][2] -= shareZ;
+      forces[sp2.b][0] -= shareX;
+      forces[sp2.b][1] -= shareY;
+      forces[sp2.b][2] -= shareZ;
+      forces[sp2.d][0] -= shareX;
+      forces[sp2.d][1] -= shareY;
+      forces[sp2.d][2] -= shareZ;
+    }
+
+    // 4. Non-bonded steric clash prevention (1-4+ pairs)
     for (let i = 0; i < n; i += 1) {
       const ai = atoms[i];
       const vi = getElement(ai.element).vdwRadius;
       for (let j = i + 1; j < n; j += 1) {
         const key = `${i}:${j}`;
-        if (isBonded.has(key)) continue;
+        if (isBonded.has(key) || is13.has(key)) continue;
         const aj = atoms[j];
         let dx = aj.x - ai.x;
         let dy = aj.y - ai.y;
@@ -123,38 +258,19 @@ export function optimizeGeometryUff(
           rawR = Math.sqrt(dx * dx + dy * dy + dz * dz);
         }
         const r = Math.max(0.12, rawR);
-
-        if (is13.has(key)) {
-          // Soft VSEPR-like 1-3 separation (~1.62 * avg covalent sum keeps tetrahedral/trigonal angles realistic)
-          const target13 = 1.68 * (getElement(ai.element).covalentRadius + getElement(aj.element).covalentRadius) * 0.85;
-          if (r < target13) {
-            const k13 = 42.0;
-            const diff = target13 - r;
-            e += 0.5 * k13 * diff * diff;
-            const fMag = (k13 * diff) / r;
-            forces[i][0] -= fMag * dx;
-            forces[i][1] -= fMag * dy;
-            forces[i][2] -= fMag * dz;
-            forces[j][0] += fMag * dx;
-            forces[j][1] += fMag * dy;
-            forces[j][2] += fMag * dz;
-          }
-        } else {
-          // Soft steric clash prevention
-          const vj = getElement(aj.element).vdwRadius;
-          const rMin = (vi + vj) * 0.72;
-          if (r < rMin) {
-            const kVdw = 18.0;
-            const diff = rMin - r;
-            e += 0.5 * kVdw * diff * diff;
-            const fMag = (kVdw * diff) / r;
-            forces[i][0] -= fMag * dx;
-            forces[i][1] -= fMag * dy;
-            forces[i][2] -= fMag * dz;
-            forces[j][0] += fMag * dx;
-            forces[j][1] += fMag * dy;
-            forces[j][2] += fMag * dz;
-          }
+        const vj = getElement(aj.element).vdwRadius;
+        const rMin = (vi + vj) * 0.72;
+        if (r < rMin) {
+          const kVdw = 22.0;
+          const diff = rMin - r;
+          e += 0.5 * kVdw * diff * diff;
+          const fMag = (kVdw * diff) / r;
+          forces[i][0] -= fMag * dx;
+          forces[i][1] -= fMag * dy;
+          forces[i][2] -= fMag * dz;
+          forces[j][0] += fMag * dx;
+          forces[j][1] += fMag * dy;
+          forces[j][2] += fMag * dz;
         }
       }
     }
@@ -185,9 +301,8 @@ export function optimizeGeometryUff(
       let dy = f[1] * stepSize;
       let dz = f[2] * stepSize;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      // Clamp per-step displacement to keep optimization rock-solid
-      if (d > 0.14) {
-        const scale = 0.14 / d;
+      if (d > 0.12) {
+        const scale = 0.12 / d;
         dx *= scale;
         dy *= scale;
         dz *= scale;
@@ -208,10 +323,9 @@ export function optimizeGeometryUff(
         forces[i][1] = nextForces[i][1];
         forces[i][2] = nextForces[i][2];
       }
-      stepSize = Math.min(0.012, stepSize * 1.06);
-      if (maxDisp < 0.0015 && s > 10) break;
+      stepSize = Math.min(0.014, stepSize * 1.07);
+      if (maxDisp < 0.0012 && s > 12) break;
     } else {
-      // Backtrack rejected step so energy decreases monotonically
       for (let i = 0; i < n; i += 1) {
         atoms[i].x = prevX[i];
         atoms[i].y = prevY[i];
@@ -222,7 +336,6 @@ export function optimizeGeometryUff(
     }
   }
 
-  // Keep overall molecular centroid pinned when no atoms are frozen
   if (initCentroid) {
     const finalCentroid = computeCentroid(atoms);
     const shiftX = initCentroid[0] - finalCentroid[0];
@@ -464,9 +577,105 @@ function computeSubstituentDirs(
   return newDirs;
 }
 
+function isGeometricallyUnsaturated(
+  atoms: Atom[],
+  atomIdx: number,
+  nbrBonds: Bond[]
+): boolean {
+  const a = atoms[atomIdx];
+  const el = normalizeSymbol(a.element);
+  const nbrIndices = nbrBonds.map((b) => (b.a === atomIdx ? b.b : b.a));
+
+  // 1. Trigonal planar sp² center (e.g. alkene C, aromatic C, carbonyl C, amide N):
+  //    3 neighbors whose inter-bond angles sum to ~360° (>= 352°) already have an unsaturated π-bond.
+  if (nbrIndices.length === 3 && (el === 'C' || el === 'N' || el === 'B')) {
+    const a0 = atoms[nbrIndices[0]];
+    const a1 = atoms[nbrIndices[1]];
+    const a2 = atoms[nbrIndices[2]];
+    const angleSum =
+      measureAngle(a0, a, a1) + measureAngle(a1, a, a2) + measureAngle(a2, a, a0);
+    if (angleSum >= 352) return true;
+  }
+
+  // 2. Linear sp center (e.g. internal alkyne -C≡C-, allene =C=, nitrile -C≡N, CO2):
+  //    2 neighbors at ~180° (>= 165°) already satisfy valence via π-bonds.
+  if (nbrIndices.length === 2 && (el === 'C' || el === 'N')) {
+    const angle = measureAngle(atoms[nbrIndices[0]], a, atoms[nbrIndices[1]]);
+    if (angle >= 165) return true;
+  }
+
+  // 3. Terminal doubly-bonded heteroatom (carbonyl C=O, imine C=N, sulfoxide S=O, phosphine oxide P=O)
+  if (nbrIndices.length === 1 && (el === 'O' || el === 'S')) {
+    const other = atoms[nbrIndices[0]];
+    const oEl = normalizeSymbol(other.element);
+    if (oEl !== 'H') {
+      const covSum = getElement(el).covalentRadius + getElement(oEl).covalentRadius;
+      const dist = measureDistance(a, other);
+      if (dist <= covSum * 0.925) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Adds hydrogens to under-coordinated atoms while strictly preserving manual
+ * double/triple/aromatic bonds and protecting geometrically planar sp² / linear sp centers.
+ * Returns both the updated atoms and preserved customBonds (with new X–H bonds appended).
+ */
+export function addAutoHydrogensWithBonds(
+  inputAtoms: Atom[],
+  customBonds?: Bond[] | null,
+  targetIndices?: ReadonlySet<number>
+): { atoms: Atom[]; customBonds: Bond[] | null; addedCount: number } {
+  const atoms = inputAtoms.map((a) => ({ ...a }));
+  const baseBonds = (customBonds ?? inferBonds(atoms)).map((b) => ({ ...b }));
+  const solidBonds = baseBonds.filter((b) => !b.partial);
+  const added: Atom[] = [];
+  const addedBonds: Bond[] = [];
+
+  for (let i = 0; i < atoms.length; i += 1) {
+    if (targetIndices && !targetIndices.has(i)) continue;
+    const a = atoms[i];
+    const el = normalizeSymbol(a.element);
+    const target = getValenceTarget(el);
+    if (!target) continue;
+    const nbrBonds = solidBonds.filter((b) => b.a === i || b.b === i);
+    // Keep fractional aromatic orders (1.5 + 1.5 + 1 = 4) without rounding inflation/deflation
+    const currentOrder = nbrBonds.reduce((acc, b) => acc + Math.max(1, b.order ?? 1), 0);
+    let missing = Math.max(0, Math.floor(target - currentOrder + 1e-6));
+    if (missing === 0) continue;
+
+    // Whole-molecule Auto-H: do not saturate already-planar sp² / linear sp / carbonyl centers
+    if (!targetIndices && isGeometricallyUnsaturated(atoms, i, nbrBonds)) {
+      continue;
+    }
+
+    const rH = getElement(el).covalentRadius + getElement('H').covalentRadius;
+    const newDirs = computeSubstituentDirs(atoms, solidBonds, i, nbrBonds, missing);
+
+    for (const dir of newDirs) {
+      const newIdx = atoms.length + added.length;
+      added.push({
+        element: 'H',
+        x: a.x + dir[0] * rH,
+        y: a.y + dir[1] * rH,
+        z: a.z + dir[2] * rH,
+      });
+      addedBonds.push({ a: i, b: newIdx, order: 1, partial: false });
+    }
+  }
+
+  return {
+    atoms: [...atoms, ...added],
+    customBonds: customBonds ? [...baseBonds, ...addedBonds] : null,
+    addedCount: added.length,
+  };
+}
+
 /**
  * Adds approximate hydrogens to under-coordinated atoms while respecting
- * manually edited bond orders (single/double/triple) and local sp/sp²/sp³ geometry.
+ * manually edited bond orders (single/double/triple/aromatic) and local sp/sp²/sp³ geometry.
  * If `targetIndices` is provided, only those atoms are saturated.
  */
 export function addAutoHydrogens(
@@ -474,34 +683,95 @@ export function addAutoHydrogens(
   inputBonds?: Bond[],
   targetIndices?: ReadonlySet<number>
 ): Atom[] {
-  const atoms = inputAtoms.map((a) => ({ ...a }));
+  return addAutoHydrogensWithBonds(inputAtoms, inputBonds ?? null, targetIndices).atoms;
+}
+
+/**
+ * Removes selected atom indices while remapping and preserving any existing customBonds
+ * (so deleting an atom never discards manual double/triple/partial bonds elsewhere).
+ */
+export function removeAtomsKeepingBonds(
+  inputAtoms: Atom[],
+  customBonds: Bond[] | null,
+  toRemove: ReadonlySet<number>
+): { atoms: Atom[]; customBonds: Bond[] | null } {
+  if (toRemove.size === 0) {
+    return {
+      atoms: inputAtoms.map((a) => ({ ...a })),
+      customBonds: customBonds ? customBonds.map((b) => ({ ...b })) : null,
+    };
+  }
+  const res = removeAtomIndices(
+    inputAtoms.map((a) => ({ ...a })),
+    customBonds ? customBonds.map((b) => ({ ...b })) : [],
+    toRemove
+  );
+  return {
+    atoms: res.atoms,
+    customBonds: customBonds ? res.bonds : null,
+  };
+}
+
+const MAX_STANDARD_VALENCE: Record<string, number> = {
+  H: 1,
+  B: 4,
+  C: 4,
+  N: 4,
+  O: 2,
+  F: 1,
+  Si: 4,
+  P: 5,
+  S: 6,
+  Se: 6,
+  Cl: 1,
+  Br: 1,
+  I: 1,
+};
+
+const HYPERVALENT_HALOGENS = new Set(['Cl', 'Br', 'I']);
+
+/**
+ * Inspects covalent bond-order sums (ignoring partial TS bonds and transition metals)
+ * and returns non-blocking warnings for any main-group atom exceeding its standard valence.
+ */
+export function analyzeValenceWarnings(
+  atoms: Atom[],
+  inputBonds?: Bond[] | null
+): ValenceWarning[] {
+  if (atoms.length === 0) return [];
   const bonds = (inputBonds ?? inferBonds(atoms)).filter((b) => !b.partial);
-  const added: Atom[] = [];
+  const warnings: ValenceWarning[] = [];
 
   for (let i = 0; i < atoms.length; i += 1) {
-    if (targetIndices && !targetIndices.has(i)) continue;
-    const a = atoms[i];
-    const target = getValenceTarget(a.element);
-    if (!target) continue;
+    const el = normalizeSymbol(atoms[i].element);
+    let maxVal = MAX_STANDARD_VALENCE[el];
+    if (maxVal === undefined) continue;
+
     const nbrBonds = bonds.filter((b) => b.a === i || b.b === i);
-    const currentOrder = nbrBonds.reduce((acc, b) => acc + Math.max(1, Math.round(b.order ?? 1)), 0);
-    const missing = Math.max(0, target - currentOrder);
-    if (missing === 0) continue;
+    if (nbrBonds.length === 0) continue;
 
-    const rH = getElement(a.element).covalentRadius + getElement('H').covalentRadius;
-    const newDirs = computeSubstituentDirs(atoms, bonds, i, nbrBonds, missing);
+    // Allow hypervalent oxo/fluoro-halogens (ClO4-, IO3-, IF7, BrF5, etc.)
+    if (HYPERVALENT_HALOGENS.has(el)) {
+      const hasOxoOrFluoro = nbrBonds.some((b) => {
+        const other = normalizeSymbol(atoms[b.a === i ? b.b : b.a]?.element ?? '');
+        return other === 'O' || other === 'F';
+      });
+      if (hasOxoOrFluoro) maxVal = 7;
+    }
 
-    for (const dir of newDirs) {
-      added.push({
-        element: 'H',
-        x: a.x + dir[0] * rH,
-        y: a.y + dir[1] * rH,
-        z: a.z + dir[2] * rH,
+    const orderSum = nbrBonds.reduce((acc, b) => acc + Math.max(1, b.order ?? 1), 0);
+    if (orderSum > maxVal + 0.05) {
+      warnings.push({
+        atomIndex: i,
+        element: el,
+        currentValence: Number(orderSum.toFixed(1)),
+        maxValence: maxVal,
+        kind: 'overvalent',
       });
     }
   }
 
-  return [...atoms, ...added];
+  return warnings;
 }
 
 function removeAtomIndices(

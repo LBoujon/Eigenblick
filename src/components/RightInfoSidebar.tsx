@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Atom as AtomIcon,
@@ -7,10 +7,12 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GitCompareArrows,
   Layers,
   Orbit,
   Pause,
   Play,
+  RotateCw,
   Ruler,
   Scale,
   Square,
@@ -19,9 +21,21 @@ import {
 import { formatFormula } from '../chemistry/elements';
 import { computeMolecularAnalytics, formatAnalyticsClipboard } from '../chemistry/molecularAnalytics';
 import { formatMoTag } from '../chemistry/moEvaluator';
+import { detectPointGroup } from '../chemistry/symmetryAndRmsd';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree, HARTREE_TO_EV } from '../chemistry/units';
 import { t } from '../i18n';
 import type { Atom, ChemDataset, EnergyUnit, EspDisplayMode, Lang, Measurement, RenderSettings } from '../types';
+
+export interface OverlayTabOption {
+  id: string;
+  name: string;
+}
+
+export interface OverlayStats {
+  rmsd: number;
+  maxDeviation: number;
+  matchedCount: number;
+}
 
 interface RightInfoSidebarProps {
   lang: Lang;
@@ -41,12 +55,133 @@ interface RightInfoSidebarProps {
   onEditMeasurementValue: (m: Measurement, value: number) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearMeasurements: () => void;
+  onDihedralDragStart?: () => void;
+  onDihedralDragMove?: (m: Measurement, valueDeg: number) => void;
+  onDihedralDragEnd?: () => void;
+  otherProjects?: OverlayTabOption[];
+  overlayProjectId?: string | null;
+  overlayHeavyOnly?: boolean;
+  overlayColor?: string;
+  overlayStats?: OverlayStats | null;
+  onSelectOverlayProject?: (id: string | null) => void;
+  onToggleOverlayHeavyOnly?: (heavyOnly: boolean) => void;
+  onChangeOverlayColor?: (color: string) => void;
   onSelectMo?: (moIndex: number, gridSize: number) => void;
   onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode) => void;
   onChangeEspMode?: (mode: EspDisplayMode, gridSize: number) => void;
   onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
   onNotify?: (msg: string) => void;
   onCollapse: () => void;
+}
+
+const OVERLAY_COLORS = ['#06b6d4', '#f97316', '#a855f7'] as const;
+const DIHEDRAL_SNAPS = [0, 60, 120, 180] as const;
+
+function DihedralWheel({
+  valueDeg,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+  onSnap,
+}: {
+  valueDeg: number;
+  onDragStart?: () => void;
+  onDragMove?: (deg: number) => void;
+  onDragEnd?: () => void;
+  onSnap: (deg: number) => void;
+}) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const draggingRef = useRef(false);
+
+  const angleFromPointer = (clientX: number, clientY: number): number => {
+    const svg = svgRef.current;
+    if (!svg) return valueDeg;
+    const rect = svg.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const deg = (Math.atan2(dx, -dy) * 180) / Math.PI;
+    return Math.round(deg * 10) / 10;
+  };
+
+  const rad = (valueDeg * Math.PI) / 180;
+  const cx = 54;
+  const cy = 54;
+  const r = 38;
+  const hx = cx + Math.sin(rad) * r;
+  const hy = cy - Math.cos(rad) * r;
+
+  return (
+    <div className="dihedral-wheel-box">
+      <svg
+        ref={svgRef}
+        className="dihedral-wheel-svg"
+        viewBox="0 0 108 108"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          draggingRef.current = true;
+          onDragStart?.();
+          onDragMove?.(angleFromPointer(e.clientX, e.clientY));
+        }}
+        onPointerMove={(e) => {
+          if (!draggingRef.current) return;
+          onDragMove?.(angleFromPointer(e.clientX, e.clientY));
+        }}
+        onPointerUp={(e) => {
+          if (!draggingRef.current) return;
+          draggingRef.current = false;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          onDragEnd?.();
+        }}
+        onPointerCancel={() => {
+          if (!draggingRef.current) return;
+          draggingRef.current = false;
+          onDragEnd?.();
+        }}
+      >
+        <circle cx={cx} cy={cy} r={r} className="dw-ring" />
+        {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((a) => {
+          const ar = (a * Math.PI) / 180;
+          const major = a % 90 === 0;
+          const rIn = major ? r - 6 : r - 3;
+          return (
+            <line
+              key={a}
+              x1={cx + Math.sin(ar) * rIn}
+              y1={cy - Math.cos(ar) * rIn}
+              x2={cx + Math.sin(ar) * r}
+              y2={cy - Math.cos(ar) * r}
+              className={major ? 'dw-tick-major' : 'dw-tick'}
+            />
+          );
+        })}
+        {/* Fixed reference ray (0 deg) */}
+        <line x1={cx} y1={cy} x2={cx} y2={cy - r + 4} className="dw-ref-ray" />
+        {/* Active dihedral ray */}
+        <line x1={cx} y1={cy} x2={hx} y2={hy} className="dw-active-ray" />
+        <circle cx={cx} cy={cy} r={16} className="dw-hub" />
+        <circle cx={hx} cy={hy} r={5.5} className="dw-knob" />
+        <text x={cx} y={cy + 3.5} textAnchor="middle" className="dw-label">
+          {valueDeg.toFixed(0)}°
+        </text>
+      </svg>
+      <div className="dw-snaps">
+        {DIHEDRAL_SNAPS.map((deg) => (
+          <button
+            key={deg}
+            type="button"
+            className={`dw-snap-btn mono-sm ${Math.abs(Math.abs(valueDeg) - deg) < 1.5 ? 'active' : ''}`}
+            onClick={() => onSnap(deg)}
+          >
+            {deg}°
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function RightInfoSidebar({
@@ -67,6 +202,17 @@ export function RightInfoSidebar({
   onEditMeasurementValue,
   onDeleteMeasurement,
   onClearMeasurements,
+  onDihedralDragStart,
+  onDihedralDragMove,
+  onDihedralDragEnd,
+  otherProjects = [],
+  overlayProjectId = null,
+  overlayHeavyOnly = false,
+  overlayColor = '#06b6d4',
+  overlayStats = null,
+  onSelectOverlayProject,
+  onToggleOverlayHeavyOnly,
+  onChangeOverlayColor,
   onSelectMo,
   onEvaluateEsp,
   onChangeEspMode,
@@ -76,10 +222,12 @@ export function RightInfoSidebar({
 }: RightInfoSidebarProps) {
   const [editingMeasId, setEditingMeasId] = useState<string | null>(null);
   const [editingMeasText, setEditingMeasText] = useState('');
+  const [openWheelMeasId, setOpenWheelMeasId] = useState<string | null>(null);
   const [moGridSize, setMoGridSize] = useState<number>(28);
   const [openSec, setOpenSec] = useState({
     summary: true,
     analytics: false,
+    superpose: false,
     orbitals: true,
     measurements: true,
     modes: true,
@@ -91,6 +239,7 @@ export function RightInfoSidebar({
 
   const { summary, frames, modes, orbitalBasis } = dataset;
   const analytics = useMemo(() => computeMolecularAnalytics(atoms), [atoms]);
+  const symmetry = useMemo(() => detectPointGroup(atoms), [atoms]);
   const hasCharges = atoms.some((a) => a.charge !== undefined && Number.isFinite(a.charge) && a.charge !== 0);
   const hasOrbitalsOrEsp = Boolean((orbitalBasis && orbitalBasis.mos.length > 0) || hasCharges);
   const espActive = Boolean(
@@ -142,6 +291,12 @@ export function RightInfoSidebar({
                 <div className="kv-row">
                   <span>{t(lang, 'formula')}</span>
                   <strong>{formatFormula(summary.formula, summary.charge)}</strong>
+                </div>
+              )}
+              {atoms.length > 0 && (
+                <div className="kv-row" title={symmetry.elements.join(', ')}>
+                  <span>{t(lang, 'pointGroup')}</span>
+                  <strong className="mono-sm">{symmetry.pointGroup}</strong>
                 </div>
               )}
               {summary.method && (
@@ -276,6 +431,94 @@ export function RightInfoSidebar({
           </section>
         )}
 
+        {/* Contextual 3D Superposition & Kabsch RMSD (visible when >= 2 tabs open) */}
+        {otherProjects.length > 0 && onSelectOverlayProject && (
+          <section className="panel-section">
+            <button type="button" className="section-toggle" onClick={() => toggleSec('superpose')}>
+              <span className="section-title">
+                <GitCompareArrows size={14} />
+                <span>{t(lang, 'superposeSection')}</span>
+                {overlayProjectId && <span className="count-pill">3D</span>}
+              </span>
+              {openSec.superpose ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+
+            {openSec.superpose && (
+              <div className="section-body">
+                <div className="superpose-select-row">
+                  <select
+                    className="tool-select superpose-select"
+                    value={overlayProjectId ?? ''}
+                    onChange={(e) => onSelectOverlayProject(e.target.value || null)}
+                    aria-label={t(lang, 'superposeTarget')}
+                  >
+                    <option value="">{t(lang, 'superposeNone')}</option>
+                    {otherProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {overlayProjectId && (
+                  <>
+                    <div className="superpose-controls-row">
+                      <label className="mini-check">
+                        <input
+                          type="checkbox"
+                          checked={overlayHeavyOnly}
+                          onChange={(e) => onToggleOverlayHeavyOnly?.(e.target.checked)}
+                        />
+                        <span>{t(lang, 'superposeHeavyOnly')}</span>
+                      </label>
+                      <div className="superpose-colors">
+                        {OVERLAY_COLORS.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            className={`swatch-dot ${overlayColor === hex ? 'active' : ''}`}
+                            style={{ background: hex }}
+                            onClick={() => onChangeOverlayColor?.(hex)}
+                            aria-label={hex}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {overlayStats ? (
+                      <div className="summary-grid superpose-metrics">
+                        <div className="kv-row">
+                          <span>RMSD</span>
+                          <strong className="mono-sm">{overlayStats.rmsd.toFixed(3)} Å</strong>
+                        </div>
+                        <div className="kv-row">
+                          <span>{t(lang, 'superposeMaxDev')}</span>
+                          <strong className="mono-sm">{overlayStats.maxDeviation.toFixed(3)} Å</strong>
+                        </div>
+                        <div className="kv-row">
+                          <span>{t(lang, 'superposeMatched')}</span>
+                          <strong className="mono-sm">{overlayStats.matchedCount}</strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="hint-text">{t(lang, 'superposeMismatch')}</p>
+                    )}
+
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => onSelectOverlayProject(null)}
+                    >
+                      {t(lang, 'superposeClear')}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Measurements */}
         <section className="panel-section">
           <button type="button" className="section-toggle" onClick={() => toggleSec('measurements')}>
@@ -299,55 +542,78 @@ export function RightInfoSidebar({
               ) : (
                 <div className="meas-list">
                   {measurements.map((m) => (
-                    <div key={m.id} className={`meas-row ${m.visible ? '' : 'dim'}`}>
-                      <div className="meas-meta">
-                        <span className="meas-kind">{t(lang, m.kind)}</span>
-                        <span className="meas-atoms mono-sm">{formatMeasAtoms(m)}</span>
-                      </div>
-                      {editingMeasId === m.id ? (
-                        <input
-                          type="number"
-                          step={m.kind === 'distance' ? 0.05 : 1}
-                          className="meas-inline-input mono-sm"
-                          value={editingMeasText}
-                          autoFocus
-                          onChange={(e) => setEditingMeasText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                    <div key={m.id} className="meas-item-wrap">
+                      <div className={`meas-row ${m.visible ? '' : 'dim'}`}>
+                        <div className="meas-meta">
+                          <span className="meas-kind">{t(lang, m.kind)}</span>
+                          <span className="meas-atoms mono-sm">{formatMeasAtoms(m)}</span>
+                        </div>
+                        {editingMeasId === m.id ? (
+                          <input
+                            type="number"
+                            step={m.kind === 'distance' ? 0.05 : 1}
+                            className="meas-inline-input mono-sm"
+                            value={editingMeasText}
+                            autoFocus
+                            onChange={(e) => setEditingMeasText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                const v = Number(editingMeasText);
+                                if (Number.isFinite(v)) onEditMeasurementValue(m, v);
+                                setEditingMeasId(null);
+                              } else if (e.key === 'Escape') {
+                                setEditingMeasId(null);
+                              }
+                            }}
+                            onBlur={() => {
                               const v = Number(editingMeasText);
                               if (Number.isFinite(v)) onEditMeasurementValue(m, v);
                               setEditingMeasId(null);
-                            } else if (e.key === 'Escape') {
-                              setEditingMeasId(null);
-                            }
-                          }}
-                          onBlur={() => {
-                            const v = Number(editingMeasText);
-                            if (Number.isFinite(v)) onEditMeasurementValue(m, v);
-                            setEditingMeasId(null);
-                          }}
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          className="meas-val-btn mono-sm"
-                          title={t(lang, 'editMeasHint')}
-                          onClick={() => {
-                            setEditingMeasId(m.id);
-                            setEditingMeasText(m.kind === 'distance' ? m.value.toFixed(3) : m.value.toFixed(1));
-                          }}
-                        >
-                          {formatMeasValue(m)}
-                        </button>
-                      )}
-                      <div className="meas-actions">
-                        <button type="button" className="icon-xs" onClick={() => onToggleMeasurement(m.id)}>
-                          {m.visible ? <Eye size={13} /> : <EyeOff size={13} />}
-                        </button>
-                        <button type="button" className="icon-xs danger" onClick={() => onDeleteMeasurement(m.id)}>
-                          <Trash2 size={13} />
-                        </button>
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className="meas-val-btn mono-sm"
+                            title={t(lang, 'editMeasHint')}
+                            onClick={() => {
+                              setEditingMeasId(m.id);
+                              setEditingMeasText(m.kind === 'distance' ? m.value.toFixed(3) : m.value.toFixed(1));
+                            }}
+                          >
+                            {formatMeasValue(m)}
+                          </button>
+                        )}
+                        <div className="meas-actions">
+                          {m.kind === 'dihedral' && (
+                            <button
+                              type="button"
+                              className={`icon-xs ${openWheelMeasId === m.id ? 'pinned-active' : ''}`}
+                              onClick={() => setOpenWheelMeasId((prev) => (prev === m.id ? null : m.id))}
+                              title={t(lang, 'dihedralWheelHint')}
+                            >
+                              <RotateCw size={12} />
+                            </button>
+                          )}
+                          <button type="button" className="icon-xs" onClick={() => onToggleMeasurement(m.id)}>
+                            {m.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                          </button>
+                          <button type="button" className="icon-xs danger" onClick={() => onDeleteMeasurement(m.id)}>
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       </div>
+                      {m.kind === 'dihedral' && openWheelMeasId === m.id && (
+                        <DihedralWheel
+                          valueDeg={m.value}
+                          onDragStart={onDihedralDragStart}
+                          onDragMove={(deg) =>
+                            onDihedralDragMove ? onDihedralDragMove(m, deg) : onEditMeasurementValue(m, deg)
+                          }
+                          onDragEnd={onDihedralDragEnd}
+                          onSnap={(deg) => onEditMeasurementValue(m, deg)}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>

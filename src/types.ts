@@ -256,12 +256,15 @@ export interface RenderSettings {
   showGrid: boolean;
   showPartialBonds: boolean;
   sphereQuality: SphereQuality;
+  depthCueing?: boolean;
+  studioShadows?: boolean;
 }
 
 export interface ExportOptions {
   scale: 2 | 3 | 4;
   transparent: boolean;
   includeLabels: boolean;
+  includeScaleBar?: boolean;
 }
 
 export interface ProjectedLabel {

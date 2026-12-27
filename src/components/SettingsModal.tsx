@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, RotateCcw, ShieldCheck, Upload, X } from 'lucide-react';
+import { Download, Plane, RotateCcw, ShieldCheck, Upload, X } from 'lucide-react';
 import { t } from '../i18n';
 import {
   CANVAS_BG_ORDER,
@@ -88,14 +88,14 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const backupFileRef = useRef<HTMLInputElement | null>(null);
-  const newProjectBehavior = (() => {
+  const [newProjectBehavior, setNewProjectBehavior] = useState<'blank' | 'example'>(() => {
     try {
       const v = window.localStorage.getItem('eigenblick:newProjectBehavior');
       return v === 'example' ? 'example' : 'blank';
     } catch {
       return 'blank';
     }
-  })();
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -372,6 +372,14 @@ export function SettingsModal({
                   <span>{t(lang, 'labels')}</span>
                   <input type="checkbox" checked={settings.showLabels} onChange={(e) => onChangeSettings({ showLabels: e.target.checked })} />
                 </label>
+                <label className="switch-row">
+                  <span>{t(lang, 'depthCueing')}</span>
+                  <input type="checkbox" checked={Boolean(settings.depthCueing)} onChange={(e) => onChangeSettings({ depthCueing: e.target.checked })} />
+                </label>
+                <label className="switch-row">
+                  <span>{t(lang, 'studioShadows')}</span>
+                  <input type="checkbox" checked={settings.studioShadows !== false} onChange={(e) => onChangeSettings({ studioShadows: e.target.checked })} />
+                </label>
               </div>
 
               <div className="settings-card">
@@ -423,7 +431,10 @@ export function SettingsModal({
 
               <div className="settings-card">
                 <label className="switch-row">
-                  <span>{t(lang, 'offlineModeLabel')}</span>
+                  <span className="settings-inline-icon">
+                    <Plane size={14} />
+                    <span>{t(lang, 'offlineModeLabel')}</span>
+                  </span>
                   <input
                     type="checkbox"
                     checked={offlineMode}
@@ -470,22 +481,23 @@ export function SettingsModal({
                 <span>{t(lang, 'localSavedNote')}</span>
               </div>
 
-              <label className="switch-row" title={t(lang, 'newProjectBehaviorDesc')}>
-                <input
-                  type="checkbox"
-                  checked={newProjectBehavior === 'example'}
-                  onChange={(e) => {
-                    try {
-                      window.localStorage.setItem(
-                        'eigenblick:newProjectBehavior',
-                        e.target.checked ? 'example' : 'blank'
-                      );
-                      window.location.reload();
-                    } catch {}
-                  }}
-                />
-                <span>{t(lang, 'openExample')}</span>
-              </label>
+              <div className="settings-card">
+                <label className="switch-row" title={t(lang, 'newProjectBehaviorDesc')}>
+                  <span>{t(lang, 'openExample')}</span>
+                  <input
+                    type="checkbox"
+                    checked={newProjectBehavior === 'example'}
+                    onChange={(e) => {
+                      const next = e.target.checked ? 'example' : 'blank';
+                      setNewProjectBehavior(next);
+                      try {
+                        window.localStorage.setItem('eigenblick:newProjectBehavior', next);
+                      } catch {}
+                    }}
+                  />
+                </label>
+                <p className="hint-text">{t(lang, 'newProjectBehaviorDesc')}</p>
+              </div>
             </>
           )}
         </div>

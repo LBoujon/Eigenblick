@@ -282,19 +282,92 @@ export function inferBonds(atoms: Atom[], tolerance = 1.22, partialTolerance = 1
       const dz = atoms[i].z - atoms[j].z;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const minD = 0.4;
-      const covMax = (ri + rj) * tolerance;
-      const partMax = (ri + rj) * partialTolerance;
+      const covSum = ri + rj;
+      const covMax = covSum * tolerance;
+      const partMax = covSum * partialTolerance;
       if (d >= minD && d <= covMax) {
-        bonds.push({
-          a: i,
-          b: j,
-          order: d < (ri + rj) * 0.90 && ei !== 'H' && ej !== 'H' ? 2 : 1,
-        });
+        let order = 1;
+        if (ei !== 'H' && ej !== 'H') {
+          if (d < covSum * 0.815) {
+            order = 3;
+          } else if (d < covSum * 0.905) {
+            order = 2;
+          }
+        }
+        bonds.push({ a: i, b: j, order });
       } else if (d > covMax && d <= partMax && !(ei === 'H' && ej === 'H')) {
         bonds.push({ a: i, b: j, order: 0.5, partial: true });
       }
     }
   }
+
+  // Detect planar 5- and 6-membered conjugated/aromatic rings (e.g. benzene, pyridine, pyrrole)
+  // so bonds in the ~1.32-1.44 Å range are marked aromatic (order = 1.5) rather than saturated single bonds.
+  const solidAdj: Array<Array<{ to: number; bondIdx: number; dist: number; covSum: number }>> =
+    Array.from({ length: n }, () => []);
+  const aromaticElems = new Set(['C', 'N', 'O', 'S', 'P']);
+  bonds.forEach((b, bondIdx) => {
+    if (b.partial) return;
+    const ea = normalizeSymbol(atoms[b.a].element);
+    const eb = normalizeSymbol(atoms[b.b].element);
+    if (!aromaticElems.has(ea) || !aromaticElems.has(eb)) return;
+    const covSum = getElement(ea).covalentRadius + getElement(eb).covalentRadius;
+    const dist = measureDistance(atoms[b.a], atoms[b.b]);
+    if (dist <= covSum * 0.965) {
+      solidAdj[b.a].push({ to: b.b, bondIdx, dist, covSum });
+      solidAdj[b.b].push({ to: b.a, bondIdx, dist, covSum });
+    }
+  });
+
+  const isRingPlanar = (ring: number[]): boolean => {
+    if (ring.length < 5) return false;
+    const p0 = atomPos(atoms[ring[0]]);
+    const v1 = vecSub(atomPos(atoms[ring[1]]), p0);
+    const v2 = vecSub(atomPos(atoms[ring[2]]), p0);
+    const normal = vecCross(v1, v2);
+    const nLen = vecLen(normal);
+    if (nLen < 1e-4) return false;
+    const nx = normal[0] / nLen;
+    const ny = normal[1] / nLen;
+    const nz = normal[2] / nLen;
+    for (let k = 3; k < ring.length; k += 1) {
+      const pk = vecSub(atomPos(atoms[ring[k]]), p0);
+      const planeDist = Math.abs(pk[0] * nx + pk[1] * ny + pk[2] * nz);
+      if (planeDist > 0.14) return false;
+    }
+    return true;
+  };
+
+  const aromaticBondIndices = new Set<number>();
+  for (let start = 0; start < n; start += 1) {
+    if (solidAdj[start].length < 2) continue;
+    // Small bounded DFS for simple 5- or 6-cycles anchored at `start` (indices >= start avoids duplicates)
+    const stack: Array<{ path: number[]; bondPath: number[] }> = [{ path: [start], bondPath: [] }];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const last = cur.path[cur.path.length - 1];
+      if (cur.path.length > 6) continue;
+      for (const edge of solidAdj[last]) {
+        if (edge.to === start && (cur.path.length === 5 || cur.path.length === 6)) {
+          if (isRingPlanar(cur.path)) {
+            for (const bi of cur.bondPath) aromaticBondIndices.add(bi);
+            aromaticBondIndices.add(edge.bondIdx);
+          }
+          continue;
+        }
+        if (edge.to <= start || cur.path.length === 6) continue;
+        if (cur.path.includes(edge.to)) continue;
+        stack.push({ path: [...cur.path, edge.to], bondPath: [...cur.bondPath, edge.bondIdx] });
+      }
+    }
+  }
+
+  for (const bi of aromaticBondIndices) {
+    if ((bonds[bi].order ?? 1) < 2) {
+      bonds[bi].order = 1.5;
+    }
+  }
+
   return bonds;
 }
 

@@ -56,6 +56,8 @@ interface Viewport3DProps {
   accentColor: string;
   atoms: Atom[];
   bondsOverride: Bond[] | null;
+  overlayAtoms?: Atom[] | null;
+  overlayColor?: string;
   dipoleVector?: Vec3;
   cube: CubeVolume | null;
   fitKey: string;
@@ -99,6 +101,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     accentColor,
     atoms,
     bondsOverride,
+    overlayAtoms = null,
+    overlayColor = '#06b6d4',
     dipoleVector,
     cube,
     fitKey,
@@ -221,6 +225,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     lastFitKeyRef.current = fitKey;
     sceneRef.current?.setGeometry(atoms, dipoleVector, shouldFit, bondsOverride);
   }, [atoms, bondsOverride, dipoleVector, fitKey]);
+
+  useEffect(() => {
+    sceneRef.current?.setOverlayAtoms(overlayAtoms, overlayColor);
+  }, [overlayAtoms, overlayColor]);
 
   useEffect(() => {
     sceneRef.current?.setCube(cube);
@@ -379,6 +387,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           type="button"
           className={projection === 'perspective' ? 'active' : ''}
           onClick={() => onChangeProjection('perspective')}
+          title={`${t(lang, 'perspective')} (O)`}
         >
           {t(lang, 'perspective')}
         </button>
@@ -386,6 +395,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           type="button"
           className={projection === 'orthographic' ? 'active' : ''}
           onClick={() => onChangeProjection('orthographic')}
+          title={`${t(lang, 'orthographic')} (O)`}
         >
           {t(lang, 'orthographic')}
         </button>

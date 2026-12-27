@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   computeFormula,
@@ -18,20 +18,24 @@ import {
   displaceAlongMode,
   formatXyz,
   invertEnantiomer,
+  rotateFragmentAroundBond,
   setBondAngle,
   setBondDistance,
   setDihedralAngle,
 } from './chemistry/geometryEdit';
+import { computeKabschOverlay } from './chemistry/symmetryAndRmsd';
 import {
   appendAtomsWithOffset,
   parseClipboardStructure,
   type ImportedMoleculeResult,
 } from './chemistry/moleculeImport';
 import {
-  addAutoHydrogens,
+  addAutoHydrogensWithBonds,
+  analyzeValenceWarnings,
   applyBondWithValence,
   attachAtomWithValence,
   placeAtomWithValence,
+  removeAtomsKeepingBonds,
 } from './chemistry/uffOptimizer';
 import { runUffInWorker } from './workers/computeClient';
 import {
@@ -41,6 +45,7 @@ import {
   formatMoTag,
 } from './chemistry/moEvaluator';
 import { BottomDrawer } from './components/BottomDrawer';
+import { ChartExportModal } from './components/ChartExportModal';
 import { CompChemModal } from './components/CompChemModal';
 import { ImportMoleculeModal, type ImportInsertMode } from './components/ImportMoleculeModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
@@ -49,11 +54,23 @@ import { RightInfoSidebar } from './components/RightInfoSidebar';
 import { SessionTabBar } from './components/SessionTabBar';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { TableExportModal } from './components/TableExportModal';
 import { TopBar } from './components/TopBar';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { DEMOS, type DemoEntry } from './demos';
+import type { ChartExportContext } from './export/chartSvg';
+import type { TableExportSpec } from './export/tableExport';
 import { t } from './i18n';
 import { parseQuantumFile } from './parsers';
+import {
+  DEFAULT_SHORTCUTS,
+  matchShortcutAction,
+  normalizeKeyEvent,
+  rebindShortcut,
+  sanitizeShortcutMap,
+  type ShortcutAction,
+  type ShortcutMap,
+} from './shortcuts';
 import {
   docFromDataset,
   loadPersistedProjects,
@@ -121,6 +138,8 @@ const INITIAL_SETTINGS: RenderSettings = {
   showGrid: false,
   showPartialBonds: true,
   sphereQuality: 'medium',
+  depthCueing: false,
+  studioShadows: true,
 };
 
 function loadSavedPrefs(): Partial<{
@@ -142,6 +161,9 @@ function loadSavedPrefs(): Partial<{
   pinnedElements: string[];
   autoAdjustH: boolean;
   offlineMode: boolean;
+  depthCueing: boolean;
+  studioShadows: boolean;
+  shortcuts: ShortcutMap;
 }> {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
@@ -168,6 +190,9 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [compChemOpen, setCompChemOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [chartExportCtx, setChartExportCtx] = useState<ChartExportContext | null>(null);
+  const [tableExportSpec, setTableExportSpec] = useState<TableExportSpec | null>(null);
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => sanitizeShortcutMap(saved.shortcuts));
   const [offlineMode, setOfflineMode] = useState<boolean>(saved.offlineMode ?? false);
   const [closePromptTarget, setClosePromptTarget] = useState<'app' | string | null>(null);
   const [activeView, setActiveView] = useState<'viewer' | 'log'>('viewer');
@@ -264,6 +289,8 @@ export default function App() {
       showHBonds: saved.showHBonds ?? true,
       sphereQuality: saved.sphereQuality ?? 'medium',
       espDisplayMode: saved.espDisplayMode === 'lobes' ? 'lobes' : 'mapped',
+      depthCueing: saved.depthCueing ?? false,
+      studioShadows: saved.studioShadows ?? true,
     };
   });
   const [selectedAtoms, setSelectedAtoms] = useState<number[]>(initialDocs[0].selectedAtoms);
@@ -337,13 +364,34 @@ export default function App() {
     setRedoStack([]);
   }, [atoms, customBonds]);
 
+  const valenceWarnings = useMemo(
+    () => analyzeValenceWarnings(atoms, customBonds),
+    [atoms, customBonds]
+  );
+
   const updateCurrentAtoms = useCallback(
     (nextAtoms: Atom[], nextBonds?: Bond[] | null) => {
+      const effectiveBonds = nextBonds === undefined ? customBonds : nextBonds;
+      const prevKeys = new Set(
+        valenceWarnings.map((w) => `${w.atomIndex}:${w.element}:${w.currentValence}`)
+      );
+      const nextWarnings = analyzeValenceWarnings(nextAtoms, effectiveBonds);
+      const newlyTriggered = nextWarnings.filter(
+        (w) => !prevKeys.has(`${w.atomIndex}:${w.element}:${w.currentValence}`)
+      );
       pushHistory();
       setDirty(true);
       applyAtomsRaw(nextAtoms, nextBonds);
+      if (newlyTriggered.length > 0) {
+        const preview = newlyTriggered
+          .slice(0, 3)
+          .map((w) => `${w.element}${w.atomIndex + 1} (${w.currentValence}/${w.maxValence})`)
+          .join(', ');
+        const suffix = newlyTriggered.length > 3 ? ` +${newlyTriggered.length - 3}` : '';
+        showToast(`⚠ ${t(lang, 'valenceWarnToast')}: ${preview}${suffix}`);
+      }
     },
-    [pushHistory, applyAtomsRaw]
+    [customBonds, valenceWarnings, pushHistory, applyAtomsRaw, showToast, lang]
   );
 
   // Sync unsaved-changes guard with Electron desktop bridge (styled modal) or browser beforeunload.
@@ -412,17 +460,8 @@ export default function App() {
     applyAtomsRaw(nextEntry.atoms, nextEntry.customBonds);
   }, [redoStack, atoms, customBonds, applyAtomsRaw]);
 
-  // Global keyboard shortcuts: Ctrl/Cmd+Z, Ctrl/Cmd+Y, Delete, Space (play/pause), F (fit), 1-6 (tools)
+  // Global keyboard shortcuts (customizable via ShortcutsModal)
   useEffect(() => {
-    const toolKeys: Record<string, ToolMode> = {
-      '1': 'orbit',
-      '2': 'select',
-      '3': 'move',
-      '4': 'add',
-      '5': 'bond',
-      '6': 'delete',
-      '7': 'pan',
-    };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -441,31 +480,77 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
-      } else if (
+        return;
+      }
+      if (
         ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
         ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
       ) {
         e.preventDefault();
         handleRedo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAtoms.length > 0 && activeView === 'viewer') {
+        return;
+      }
+      const modalBlocking = settingsOpen || compChemOpen || importOpen || shortcutsOpen || chartExportCtx !== null || tableExportSpec !== null;
+      if (modalBlocking) return;
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAtoms.length > 0 && activeView === 'viewer') {
         e.preventDefault();
         const del = new Set(selectedAtoms);
         setSelectedAtoms([]);
-        updateCurrentAtoms(atoms.filter((_, i) => !del.has(i)), null);
-      } else if (e.key === ' ' && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
+        const res = removeAtomsKeepingBonds(atoms, customBonds, del);
+        updateCurrentAtoms(res.atoms, res.customBonds);
+        return;
+      }
+
+      const normKey = normalizeKeyEvent(e);
+      if (!normKey || activeView !== 'viewer') return;
+      const action = matchShortcutAction(shortcuts, normKey);
+      if (!action) return;
+
+      if (action === 'playPause') {
         e.preventDefault();
         if (activeMode) setModePlaying((p) => !p);
         else if (dataset.frames.length > 1) setTrajPlaying((p) => !p);
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
+      } else if (action === 'fitView') {
+        e.preventDefault();
         viewportRef.current?.fitView();
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && toolKeys[e.key] && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
-        setToolMode(toolKeys[e.key]);
+      } else if (action === 'toggleProjection') {
+        e.preventDefault();
+        setProjection((p) => (p === 'perspective' ? 'orthographic' : 'perspective'));
+      } else if (action === 'toggleLeftPanel') {
+        e.preventDefault();
+        setLeftOpen((o) => !o);
+      } else if (action === 'toggleRightPanel') {
+        e.preventDefault();
+        setRightOpen((o) => !o);
+      } else {
+        // Tool mode actions: orbit | select | move | add | bond | delete | pan
+        e.preventDefault();
+        if (action !== 'orbit' && action !== 'pan') setShowWelcomeOverlay(false);
+        setToolMode(action);
         setBondStartAtom(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, selectedAtoms, activeView, atoms, updateCurrentAtoms, activeMode, dataset.frames.length, settingsOpen, compChemOpen, importOpen, shortcutsOpen]);
+  }, [
+    handleUndo,
+    handleRedo,
+    selectedAtoms,
+    activeView,
+    atoms,
+    customBonds,
+    updateCurrentAtoms,
+    activeMode,
+    dataset.frames.length,
+    settingsOpen,
+    compChemOpen,
+    importOpen,
+    shortcutsOpen,
+    chartExportCtx,
+    tableExportSpec,
+    shortcuts,
+  ]);
 
   useEffect(() => {
     setMeasurements((prev) =>
@@ -514,15 +599,18 @@ export default function App() {
           showHBonds: settings.showHBonds,
           sphereQuality: settings.sphereQuality,
           espDisplayMode: settings.espDisplayMode,
+          depthCueing: settings.depthCueing,
+          studioShadows: settings.studioShadows,
           pinnedElements,
           autoAdjustH,
           offlineMode,
+          shortcuts,
         })
       );
     } catch {
       // ignore storage errors
     }
-  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.showHBonds, settings.sphereQuality, settings.espDisplayMode, pinnedElements, autoAdjustH, offlineMode]);
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.showHBonds, settings.sphereQuality, settings.espDisplayMode, settings.depthCueing, settings.studioShadows, pinnedElements, autoAdjustH, offlineMode, shortcuts]);
 
   // ── Project-tab operations ──────────────────────────────────────────────
 
@@ -747,7 +835,7 @@ export default function App() {
   // Global Ctrl/Cmd+V paste listener for instant XYZ / MOL / PDB loading
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (settingsOpen || compChemOpen || importOpen || shortcutsOpen) return;
+      if (settingsOpen || compChemOpen || importOpen || shortcutsOpen || chartExportCtx) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -766,7 +854,7 @@ export default function App() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [settingsOpen, compChemOpen, importOpen, shortcutsOpen, loadPastedText]);
+  }, [settingsOpen, compChemOpen, importOpen, shortcutsOpen, chartExportCtx, loadPastedText]);
 
   const handleStartBuilding = useCallback(() => {
     setShowWelcomeOverlay(false);
@@ -846,10 +934,10 @@ export default function App() {
   const handleAtomClick = useCallback(
     (idx: number, shiftKey: boolean, direction?: Vec3) => {
       if (toolMode === 'delete') {
-        const nextAtoms = atoms.filter((_, i) => i !== idx);
+        const res = removeAtomsKeepingBonds(atoms, customBonds, new Set([idx]));
         setSelectedAtoms([]);
         setBondStartAtom(null);
-        updateCurrentAtoms(nextAtoms, null);
+        updateCurrentAtoms(res.atoms, res.customBonds);
         return;
       }
 
@@ -950,8 +1038,9 @@ export default function App() {
     if (selectedAtoms.length === 0) return;
     const sel = new Set(selectedAtoms);
     setSelectedAtoms([]);
-    updateCurrentAtoms(atoms.filter((_, i) => !sel.has(i)), null);
-  }, [selectedAtoms, atoms, updateCurrentAtoms]);
+    const res = removeAtomsKeepingBonds(atoms, customBonds, sel);
+    updateCurrentAtoms(res.atoms, res.customBonds);
+  }, [selectedAtoms, atoms, customBonds, updateCurrentAtoms]);
 
   const handleAtomsMoveEnd = useCallback(
     (updates: { idx: number; pos: Vec3 }[]) => {
@@ -1055,9 +1144,10 @@ export default function App() {
       if (!atoms[atomIdx]) return;
       setSelectedAtoms([]);
       setBondStartAtom(null);
-      updateCurrentAtoms(atoms.filter((_, i) => i !== atomIdx), null);
+      const res = removeAtomsKeepingBonds(atoms, customBonds, new Set([atomIdx]));
+      updateCurrentAtoms(res.atoms, res.customBonds);
     },
-    [atoms, updateCurrentAtoms]
+    [atoms, customBonds, updateCurrentAtoms]
   );
 
   const handleAddAtomEmpty = useCallback(
@@ -1073,8 +1163,19 @@ export default function App() {
   );
 
   const handleAutoH = useCallback(() => {
-    updateCurrentAtoms(addAutoHydrogens(atoms, customBonds ?? undefined), null);
-  }, [atoms, customBonds, updateCurrentAtoms]);
+    const res = addAutoHydrogensWithBonds(atoms, customBonds);
+    if (res.addedCount === 0) {
+      showToast(t(lang, 'autoHNoneNeeded'));
+      return;
+    }
+    updateCurrentAtoms(res.atoms, res.customBonds);
+    showToast(`${t(lang, 'autoHAddedToast')}: +${res.addedCount} H`);
+  }, [atoms, customBonds, updateCurrentAtoms, showToast, lang]);
+
+  const handleFocusAtom = useCallback((idx: number) => {
+    setSelectedAtoms([idx]);
+    viewportRef.current?.focusAtom(idx);
+  }, []);
 
   const handleAlignPrincipalAxes = useCallback(() => {
     if (atoms.length < 2) return;
@@ -1102,6 +1203,76 @@ export default function App() {
     [dataset.modes, atoms, updateCurrentAtoms, showToast, lang]
   );
 
+  // ── 3D Kabsch Superposition & RMSD across open tabs ─────────────────────
+  const [overlayProjectId, setOverlayProjectId] = useState<string | null>(null);
+  const [overlayHeavyOnly, setOverlayHeavyOnly] = useState(false);
+  const [overlayColor, setOverlayColor] = useState('#06b6d4');
+
+  useEffect(() => {
+    if (!overlayProjectId) return;
+    if (overlayProjectId === activeProjectId || !projects.some((p) => p.id === overlayProjectId)) {
+      setOverlayProjectId(null);
+    }
+  }, [overlayProjectId, activeProjectId, projects]);
+
+  const otherProjects = useMemo(
+    () =>
+      projects
+        .filter((p) => p.id !== activeProjectId)
+        .map((p) => ({ id: p.id, name: p.name })),
+    [projects, activeProjectId]
+  );
+
+  const overlayResult = useMemo(() => {
+    if (!overlayProjectId || overlayProjectId === activeProjectId) return null;
+    const doc = projectStore.current.get(overlayProjectId);
+    if (!doc) return null;
+    const frames = doc.dataset.frames;
+    const mobileAtoms = frames[Math.min(doc.frameIndex, Math.max(0, frames.length - 1))]?.atoms ?? [];
+    if (mobileAtoms.length < 3 || atoms.length < 3) return null;
+    return computeKabschOverlay(atoms, mobileAtoms, overlayHeavyOnly);
+  }, [overlayProjectId, activeProjectId, atoms, overlayHeavyOnly, projects]);
+
+  // ── Smooth interactive 360° dihedral wheel drag & selected-bond twist ───
+  const dihedralDragBaseRef = useRef<Atom[] | null>(null);
+
+  const handleDihedralDragStart = useCallback(() => {
+    pushHistory();
+    setDirty(true);
+    dihedralDragBaseRef.current = atoms.map((a) => ({ ...a }));
+  }, [pushHistory, atoms]);
+
+  const handleDihedralDragMove = useCallback(
+    (m: Measurement, valueDeg: number) => {
+      if (m.kind !== 'dihedral' || m.atoms.length !== 4) return;
+      const base = dihedralDragBaseRef.current ?? atoms;
+      const next = setDihedralAngle(
+        base,
+        customBonds,
+        m.atoms[0],
+        m.atoms[1],
+        m.atoms[2],
+        m.atoms[3],
+        valueDeg
+      );
+      applyAtomsRaw(next);
+    },
+    [atoms, customBonds, applyAtomsRaw]
+  );
+
+  const handleDihedralDragEnd = useCallback(() => {
+    dihedralDragBaseRef.current = null;
+  }, []);
+
+  const handleRotateSelectedBond = useCallback(
+    (deltaDeg: number) => {
+      if (selectedAtoms.length !== 2) return;
+      const next = rotateFragmentAroundBond(atoms, customBonds, selectedAtoms[0], selectedAtoms[1], deltaDeg);
+      updateCurrentAtoms(next);
+    },
+    [selectedAtoms, atoms, customBonds, updateCurrentAtoms]
+  );
+
   const uffReqIdRef = useRef(0);
   const uffContextRef = useRef({ activeProjectId: '', frameIndex: 0, atoms: [] as Atom[] });
   uffContextRef.current = { activeProjectId, frameIndex, atoms };
@@ -1113,7 +1284,7 @@ export default function App() {
     const originFrameIndex = frameIndex;
     const originAtoms = atoms;
     const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
-    void runUffInWorker(atoms, customBonds ?? undefined, 100, frozenList).then((res) => {
+    void runUffInWorker(atoms, customBonds ?? undefined, 140, frozenList).then((res) => {
       const cur = uffContextRef.current;
       if (
         reqId !== uffReqIdRef.current ||
@@ -1291,6 +1462,43 @@ export default function App() {
     [dataset.name]
   );
 
+  const handleCopyPng = useCallback(
+    async (opts: ExportOptions) => {
+      const dataUrl = viewportRef.current?.exportPng(opts);
+      if (!dataUrl) return;
+      try {
+        const res = await fetch(dataUrl);
+        const blob = await res.blob();
+        if (navigator.clipboard && 'write' in navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          showToast(t(lang, 'copiedPngToast'));
+          return;
+        }
+        showToast(t(lang, 'copyPngUnsupportedToast'), true);
+      } catch {
+        showToast(t(lang, 'copyPngUnsupportedToast'), true);
+      }
+    },
+    [lang, showToast]
+  );
+
+  const handleToggleOfflineMode = useCallback(() => {
+    setOfflineMode((prev) => {
+      const next = !prev;
+      showToast(t(lang, next ? 'offlineModeOnToast' : 'offlineModeOffToast'));
+      return next;
+    });
+  }, [lang, showToast]);
+
+  const handleChangeShortcut = useCallback((action: ShortcutAction, key: string) => {
+    setShortcuts((prev) => rebindShortcut(prev, action, key));
+  }, []);
+
+  const handleResetShortcuts = useCallback(() => {
+    setShortcuts({ ...DEFAULT_SHORTCUTS });
+    showToast(t(lang, 'scResetToast'));
+  }, [lang, showToast]);
+
   const handleExportGif = useCallback(
     (mode: GifExportMode) => {
       showToast(t(lang, 'gifGenerating'));
@@ -1422,6 +1630,9 @@ export default function App() {
         showHBonds: settings.showHBonds,
         sphereQuality: settings.sphereQuality,
         espDisplayMode: settings.espDisplayMode,
+        depthCueing: settings.depthCueing,
+        studioShadows: settings.studioShadows,
+        shortcuts,
       },
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -1432,7 +1643,7 @@ export default function App() {
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 500);
     showToast(t(lang, 'backupExportedToast'));
-  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, offlineMode, pinnedElements, autoAdjustH, settings, showToast]);
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, offlineMode, pinnedElements, autoAdjustH, settings, shortcuts, showToast]);
 
   const handleImportBackup = useCallback(
     (jsonText: string) => {
@@ -1494,7 +1705,12 @@ export default function App() {
             p.espDisplayMode === 'mapped' || p.espDisplayMode === 'lobes'
               ? p.espDisplayMode
               : prev.espDisplayMode,
+          depthCueing: typeof p.depthCueing === 'boolean' ? p.depthCueing : prev.depthCueing,
+          studioShadows: typeof p.studioShadows === 'boolean' ? p.studioShadows : prev.studioShadows,
         }));
+        if (p.shortcuts && typeof p.shortcuts === 'object') {
+          setShortcuts(sanitizeShortcutMap(p.shortcuts));
+        }
         showToast(t(lang, 'backupImportedToast'));
       } catch {
         showToast(t(lang, 'backupInvalidToast'), true);
@@ -1505,12 +1721,13 @@ export default function App() {
 
   const handleResetDefaults = useCallback(() => {
     setLang('es');
-    setThemeMode('dark');
+    setThemeMode('light');
     setCustomThemes({ dark: {}, light: {} });
     setUiScale(100);
     setEnergyUnit('kcal');
     setProjection('perspective');
     setOfflineMode(false);
+    setShortcuts({ ...DEFAULT_SHORTCUTS });
     setSettings(INITIAL_SETTINGS);
   }, []);
 
@@ -1530,6 +1747,7 @@ export default function App() {
         onOpenCompChem={() => setCompChemOpen(true)}
         onOpenFile={handleOpenFile}
         onExportPng={handleExportPng}
+        onCopyPng={(opts) => void handleCopyPng(opts)}
         onExportGif={handleExportGif}
         onExportXyz={handleExportXyz}
         defaultPngScale={(OUTPUT_PRESETS[settings.outputPreset] ?? OUTPUT_PRESETS.standard).recommendedPngScale}
@@ -1543,13 +1761,14 @@ export default function App() {
         onToggleLeft={() => setLeftOpen((o) => !o)}
         rightOpen={rightOpen}
         onToggleRight={() => setRightOpen((o) => !o)}
+        offlineMode={offlineMode}
+        onToggleOfflineMode={handleToggleOfflineMode}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <div className="workspace">
-        {activeView === 'viewer' ? (
-          <>
+        <div className={`viewer-stage-wrap ${activeView !== 'viewer' ? 'is-hidden-view' : ''}`}>
             {leftOpen ? (
               <LeftToolsSidebar
                 lang={lang}
@@ -1593,6 +1812,9 @@ export default function App() {
                 onCollapse={() => setLeftOpen(false)}
                 dipoleDebye={dataset.summary.dipoleDebye}
                 hasDipoleVector={Boolean(dataset.summary.dipoleVector)}
+                valenceWarnings={valenceWarnings}
+                onFocusAtom={handleFocusAtom}
+                onRotateSelectedBond={handleRotateSelectedBond}
               />
             ) : (
               <button
@@ -1612,6 +1834,8 @@ export default function App() {
                 effectiveTheme={effectiveTheme}
                 accentColor={palette.accent}
                 atoms={atoms}
+                overlayAtoms={overlayResult?.alignedAtoms ?? null}
+                overlayColor={overlayColor}
                 bondsOverride={customBonds}
                 dipoleVector={dataset.summary.dipoleVector}
                 cube={dataset.cube ?? null}
@@ -1678,6 +1902,7 @@ export default function App() {
                   viewportRef.current?.focusAtom(idx);
                 }}
                 onSelectMo={(moIdx) => handleSelectMo(moIdx, 28)}
+                onOpenChartExport={setChartExportCtx}
                 onNotify={(msg) => showToast(msg)}
               />
 
@@ -1735,6 +1960,25 @@ export default function App() {
                   setMeasurements((ms) => ms.filter((m) => m.id !== id))
                 }
                 onClearMeasurements={() => { setMeasurements([]); setSelectedAtoms([]); }}
+                onDihedralDragStart={handleDihedralDragStart}
+                onDihedralDragMove={handleDihedralDragMove}
+                onDihedralDragEnd={handleDihedralDragEnd}
+                otherProjects={otherProjects}
+                overlayProjectId={overlayProjectId}
+                overlayHeavyOnly={overlayHeavyOnly}
+                overlayColor={overlayColor}
+                overlayStats={
+                  overlayResult
+                    ? {
+                        rmsd: overlayResult.rmsd,
+                        maxDeviation: overlayResult.maxDeviation,
+                        matchedCount: overlayResult.matchedCount,
+                      }
+                    : null
+                }
+                onSelectOverlayProject={setOverlayProjectId}
+                onToggleOverlayHeavyOnly={setOverlayHeavyOnly}
+                onChangeOverlayColor={setOverlayColor}
                 onSelectMo={handleSelectMo}
                 onEvaluateEsp={handleEvaluateEsp}
                 onChangeEspMode={handleChangeEspMode}
@@ -1752,14 +1996,18 @@ export default function App() {
                 <ChevronLeft size={15} />
               </button>
             )}
-          </>
-        ) : (
+        </div>
+
+        {activeView === 'log' && (
           <div className="log-view-stage">
             <LogAnalysisView
               lang={lang}
               dataset={dataset}
               frameIndex={frameIndex}
               energyUnit={energyUnit}
+              onChangeEnergyUnit={setEnergyUnit}
+              onOpenChartExport={setChartExportCtx}
+              onOpenTableExport={setTableExportSpec}
               allProjects={projects
                 .map((p) => {
                   if (p.id === activeProjectId) {
@@ -1773,6 +2021,10 @@ export default function App() {
               onSwitchProject={(id) => {
                 const doc = projectStore.current.get(id);
                 if (doc) activateDoc(doc);
+              }}
+              onUpdateAtoms={(next) => {
+                updateCurrentAtoms(next);
+                showToast(t(lang, 'xyzAppliedToast'));
               }}
               onJumpToFrame={(i) => {
                 setFrameIndex(i);
@@ -1828,6 +2080,9 @@ export default function App() {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
         lang={lang}
+        shortcuts={shortcuts}
+        onChangeShortcut={handleChangeShortcut}
+        onResetShortcuts={handleResetShortcuts}
       />
 
       <CompChemModal
@@ -1850,6 +2105,22 @@ export default function App() {
         offlineMode={offlineMode}
         hasExistingAtoms={atoms.length > 0}
         onImported={handleImportedMolecule}
+      />
+
+      <ChartExportModal
+        open={chartExportCtx !== null}
+        onClose={() => setChartExportCtx(null)}
+        lang={lang}
+        context={chartExportCtx}
+        defaultEnergyUnit={energyUnit}
+        onNotify={(msg) => showToast(msg)}
+      />
+
+      <TableExportModal
+        spec={tableExportSpec}
+        lang={lang}
+        onClose={() => setTableExportSpec(null)}
+        onNotify={(msg) => showToast(msg)}
       />
 
       {closePromptTarget !== null && (

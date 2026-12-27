@@ -3,6 +3,7 @@ import {
   Box,
   Camera,
   ChevronDown,
+  Copy,
   FilePlus2,
   FileText,
   Film,
@@ -12,6 +13,7 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Plane,
   Redo2,
   Settings,
   Sun,
@@ -37,6 +39,7 @@ interface TopBarProps {
   onOpenCompChem: () => void;
   onOpenFile: (file: File) => void;
   onExportPng: (opts: ExportOptions) => void;
+  onCopyPng: (opts: ExportOptions) => void;
   onExportGif: (mode: GifExportMode) => void;
   onExportXyz: () => void;
   defaultPngScale: 2 | 3 | 4;
@@ -50,6 +53,8 @@ interface TopBarProps {
   onToggleLeft: () => void;
   rightOpen: boolean;
   onToggleRight: () => void;
+  offlineMode: boolean;
+  onToggleOfflineMode: () => void;
   onOpenShortcuts: () => void;
   onOpenSettings: () => void;
 }
@@ -68,6 +73,7 @@ export function TopBar({
   onOpenCompChem,
   onOpenFile,
   onExportPng,
+  onCopyPng,
   onExportGif,
   onExportXyz,
   defaultPngScale,
@@ -81,6 +87,8 @@ export function TopBar({
   onToggleLeft,
   rightOpen,
   onToggleRight,
+  offlineMode,
+  onToggleOfflineMode,
   onOpenShortcuts,
   onOpenSettings,
 }: TopBarProps) {
@@ -98,6 +106,7 @@ export function TopBar({
     scale: defaultPngScale,
     transparent: false,
     includeLabels: true,
+    includeScaleBar: false,
   });
 
   useEffect(() => {
@@ -346,6 +355,14 @@ export function TopBar({
                 />
                 <span>{t(lang, 'exportLabels')}</span>
               </label>
+              <label className="pop-check">
+                <input
+                  type="checkbox"
+                  checked={Boolean(exportOpts.includeScaleBar)}
+                  onChange={(e) => setExportOpts((prev) => ({ ...prev, includeScaleBar: e.target.checked }))}
+                />
+                <span>{t(lang, 'exportScaleBar')}</span>
+              </label>
               <button
                 type="button"
                 className="primary-btn full-w"
@@ -355,6 +372,18 @@ export function TopBar({
                 }}
               >
                 {t(lang, 'downloadPng')} ({exportOpts.scale}x)
+              </button>
+
+              <button
+                type="button"
+                className="mini-btn full-w"
+                onClick={() => {
+                  onCopyPng(exportOpts);
+                  setExportOpen(false);
+                }}
+              >
+                <Copy size={13} />
+                <span>{t(lang, 'copyPng')} ({exportOpts.scale}x)</span>
               </button>
 
               <button
@@ -434,6 +463,16 @@ export function TopBar({
 
         <button type="button" className="tb-chip" onClick={onToggleLang} title="Language / Idioma">
           {lang.toUpperCase()}
+        </button>
+
+        <button
+          type="button"
+          className={`icon-btn airplane-btn ${offlineMode ? 'active' : ''}`}
+          onClick={onToggleOfflineMode}
+          aria-pressed={offlineMode}
+          title={offlineMode ? t(lang, 'offlineModeActiveTip') : t(lang, 'offlineModeInactiveTip')}
+        >
+          <Plane size={16} />
         </button>
 
         <button

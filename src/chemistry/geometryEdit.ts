@@ -196,6 +196,39 @@ export function setDihedralAngle(
     : candNeg;
 }
 
+/**
+ * Rotates the molecular fragment attached to `idxB` (not crossing back through `idxA`)
+ * around the A→B bond axis by `deltaDeg` degrees. Ideal for interactive fragment orientation.
+ */
+export function rotateFragmentAroundBond(
+  inputAtoms: Atom[],
+  inputBonds: Bond[] | null,
+  idxA: number,
+  idxB: number,
+  deltaDeg: number
+): Atom[] {
+  if (!Number.isFinite(deltaDeg) || Math.abs(deltaDeg) < 1e-6) return inputAtoms;
+  const a = inputAtoms[idxA];
+  const b = inputAtoms[idxB];
+  if (!a || !b) return inputAtoms;
+
+  const axis = vecSub([b.x, b.y, b.z], [a.x, a.y, a.z]);
+  const al = vecLen(axis);
+  if (al < 1e-6) return inputAtoms;
+  const axisUnit: Vec3 = [axis[0] / al, axis[1] / al, axis[2] / al];
+  const origin: Vec3 = [b.x, b.y, b.z];
+  const rad = (deltaDeg * Math.PI) / 180;
+
+  const bonds = inputBonds ?? inferBonds(inputAtoms);
+  const mobile = findMobileFragment(inputAtoms.length, bonds, idxB, idxA);
+
+  return inputAtoms.map((atom, idx) => {
+    if (!mobile.has(idx)) return { ...atom };
+    const [nx, ny, nz] = rotatePointAroundAxis([atom.x, atom.y, atom.z], origin, axisUnit, rad);
+    return { ...atom, x: nx, y: ny, z: nz };
+  });
+}
+
 export function formatXyz(atoms: Atom[], title = 'Eigenblick geometry'): string {
   const lines = [String(atoms.length), title];
   for (const a of atoms) {

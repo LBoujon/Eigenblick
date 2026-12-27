@@ -16,6 +16,11 @@ import {
 } from 'lucide-react';
 import { formatMoTag } from '../chemistry/moEvaluator';
 import { convertEnergy, energyUnitLabel, formatEnergy, HARTREE_TO_EV } from '../chemistry/units';
+import {
+  buildPublicationChartSvg,
+  getDefaultChartExportConfig,
+  type ChartExportContext,
+} from '../export/chartSvg';
 import { downloadCsv, downloadSvg, sanitizeFilename } from '../export/dataExport';
 import { t } from '../i18n';
 import type { ChemDataset, DrawerTab, EnergyUnit, Lang } from '../types';
@@ -38,6 +43,7 @@ interface BottomDrawerProps {
   selectedAtoms?: number[];
   onSelectAtom?: (atomIdx: number) => void;
   onSelectMo?: (moIndex: number) => void;
+  onOpenChartExport?: (ctx: ChartExportContext) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -46,14 +52,6 @@ const CHART_H = 188;
 const PAD = { left: 60, right: 24, top: 18, bottom: 34 };
 const PLOT_W = CHART_W - PAD.left - PAD.right;
 const PLOT_H = CHART_H - PAD.top - PAD.bottom;
-
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function niceTicks(minVal: number, maxVal: number, count = 4): number[] {
   if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return [0];
@@ -84,6 +82,7 @@ export function BottomDrawer({
   selectedAtoms = [],
   onSelectAtom,
   onSelectMo,
+  onOpenChartExport,
   onNotify,
 }: BottomDrawerProps) {
   const [hoverPesIdx, setHoverPesIdx] = useState<number | null>(null);
@@ -463,213 +462,26 @@ export function BottomDrawer({
     return null;
   }
 
-  // ── Standalone Publication SVG Export ─────────────────────────────────
+  // ── Standalone Publication SVG / PNG Export ───────────────────────────
   const handleExportSvg = () => {
-    const W = 840;
-    const H = 300;
-    const padL = 72;
-    const padR = 28;
-    const padT = 42;
-    const padB = 50;
-    const pw = W - padL - padR;
-    const ph = H - padT - padB;
-    const accent = '#4f46e5';
-    const ink = '#1e293b';
-    const muted = '#64748b';
-    const grid = '#e2e8f0';
-    const baseName = sanitizeFilename(dataset.name, 'eigenblick');
-
-    if (activeTab === 'pes' && pesData) {
-      const sx = (v: number) => padL + (pesData.xMax === pesData.xMin ? pw * 0.5 : ((v - pesData.xMin) / (pesData.xMax - pesData.xMin)) * pw);
-      const sy = (v: number) => padT + ph - ((v - pesData.yMin) / (pesData.yMax - pesData.yMin)) * ph;
-      const d = pesData.points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${sx(p.xVal).toFixed(2)} ${sy(p.yVal).toFixed(2)}`).join(' ');
-      const yAxisTitle = energyUnit === 'hartree' ? 'SCF Energy (Ha)' : `${t(lang, 'relativeEnergy')} (${energyUnitLabel(energyUnit)})`;
-      const xAxisTitle = dataset.scanAxisLabel ?? t(lang, 'step');
-
-      const yGridSvg = pesData.yTicks.map((tick) => {
-        const y = sy(tick);
-        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${grid}" stroke-width="1"/>
-          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${formatEnergy(tick, energyUnit)}</text>`;
-      }).join('');
-
-      const dotsSvg = pesData.points.map((p) => {
-        const cx = sx(p.xVal);
-        const cy = sy(p.yVal);
-        const isCur = p.idx === frameIndex;
-        return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${isCur ? 5 : 3.5}" fill="${isCur ? accent : '#ffffff'}" stroke="${accent}" stroke-width="2"/>`;
-      }).join('');
-
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#ffffff"/>
-  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${escapeXml(t(lang, 'tabPes'))}</text>
-  ${yGridSvg}
-  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  <line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  <path d="${d}" fill="none" stroke="${accent}" stroke-width="2.2" stroke-linejoin="round"/>
-  ${dotsSvg}
-  <text x="${padL + pw / 2}" y="${H - 12}" text-anchor="middle" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(xAxisTitle)}</text>
-  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(yAxisTitle)}</text>
-</svg>`;
-      downloadSvg(`${baseName}_pes.svg`, svg);
-      onNotify?.(t(lang, 'exportedSvgToast'));
+    const ctx: ChartExportContext = {
+      kind: activeTab,
+      dataset,
+      frameIndex,
+      irFwhm,
+      nmrNucleus: nmrData?.effectiveNucleus ?? nmrNucleus,
+      tmsRef: nmrData?.tmsRef ?? (nmrNucleus === 'H' ? tmsRefH : tmsRefC),
+      nmrWidthPpm,
+      moWindow,
+    };
+    if (onOpenChartExport) {
+      onOpenChartExport(ctx);
       return;
     }
-
-    if (activeTab === 'ir' && irData) {
-      const sx = (wn: number) => padL + ((irData.xLeft - wn) / Math.max(1, irData.xLeft - irData.xRight)) * pw;
-      const sy = (val: number) => padT + ph - (val / irData.yMax) * ph;
-      const gamma = Math.max(8, irFwhm / 2);
-      const samples = 300;
-      const pts: string[] = [];
-      for (let i = 0; i <= samples; i += 1) {
-        const wn = irData.xLeft - ((irData.xLeft - irData.xRight) * i) / samples;
-        let sum = 0;
-        for (const m of irData.realModes) {
-          const intensity = Math.max(1, m.irIntensity);
-          const diff = wn - m.frequency;
-          sum += intensity * ((gamma * gamma) / (diff * diff + gamma * gamma));
-        }
-        pts.push(`${i === 0 ? 'M' : 'L'} ${sx(wn).toFixed(2)} ${sy(sum).toFixed(2)}`);
-      }
-
-      const xTicksSvg = irData.xTicks.map((wn) => {
-        const x = sx(wn);
-        return `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + ph}" stroke="${grid}" stroke-width="1"/>
-          <text x="${x.toFixed(1)}" y="${padT + ph + 16}" text-anchor="middle" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${Math.round(wn)}</text>`;
-      }).join('');
-
-      const sticksSvg = irData.realModes.map((m) => {
-        const x = sx(m.frequency);
-        const y = sy(Math.max(1, m.irIntensity));
-        return `<line x1="${x.toFixed(1)}" y1="${(padT + ph).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${accent}" stroke-opacity="0.5" stroke-width="1.3"/>`;
-      }).join('');
-
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#ffffff"/>
-  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${escapeXml(t(lang, 'tabIr'))} (FWHM ${irFwhm} cm⁻¹)</text>
-  ${xTicksSvg}
-  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  <line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  ${sticksSvg}
-  <path d="${pts.join(' ')}" fill="none" stroke="${accent}" stroke-width="2" stroke-linejoin="round"/>
-  <text x="${padL + pw / 2}" y="${H - 10}" text-anchor="middle" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'irWavenumber'))}</text>
-  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'irIntensity'))}</text>
-</svg>`;
-      downloadSvg(`${baseName}_ir.svg`, svg);
-      onNotify?.(t(lang, 'exportedSvgToast'));
-      return;
-    }
-
-    if (activeTab === 'uv' && uvData) {
-      const sx = (wl: number) => padL + ((wl - uvData.xMin) / Math.max(1, uvData.xMax - uvData.xMin)) * pw;
-      const sy = (val: number) => padT + ph - (val / uvData.yMax) * ph;
-      const sigma = 18;
-      const samples = 240;
-      const pts: string[] = [];
-      for (let i = 0; i <= samples; i += 1) {
-        const wl = uvData.xMin + ((uvData.xMax - uvData.xMin) * i) / samples;
-        let sum = 0;
-        for (const s of uvData.states) {
-          const d = (wl - s.wavelengthNm) / sigma;
-          sum += Math.max(0.001, s.oscillatorStrength) * Math.exp(-0.5 * d * d);
-        }
-        pts.push(`${i === 0 ? 'M' : 'L'} ${sx(wl).toFixed(2)} ${sy(sum).toFixed(2)}`);
-      }
-
-      const sticksSvg = uvData.states.map((s) => {
-        const x = sx(s.wavelengthNm);
-        const y = sy(s.oscillatorStrength);
-        return `<line x1="${x.toFixed(1)}" y1="${(padT + ph).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${accent}" stroke-width="1.6"/>`;
-      }).join('');
-
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#ffffff"/>
-  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${escapeXml(t(lang, 'tabUv'))}</text>
-  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  <line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  ${sticksSvg}
-  <path d="${pts.join(' ')}" fill="none" stroke="${accent}" stroke-width="2"/>
-  <text x="${padL + pw / 2}" y="${H - 10}" text-anchor="middle" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'uvWavelength'))}</text>
-  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'uvOscStrength'))}</text>
-</svg>`;
-      downloadSvg(`${baseName}_uvvis.svg`, svg);
-      onNotify?.(t(lang, 'exportedSvgToast'));
-      return;
-    }
-
-    if (activeTab === 'nmr' && nmrData) {
-      const sx = (ppm: number) => padL + ((nmrData.xLeft - ppm) / Math.max(1e-3, nmrData.xLeft - nmrData.xRight)) * pw;
-      const sy = (val: number) => padT + ph - (val / nmrData.yMax) * ph;
-      const gamma = Math.max(0.02, nmrData.fwhm / 2);
-      const samples = 300;
-      const pts: string[] = [];
-      for (let i = 0; i <= samples; i += 1) {
-        const ppm = nmrData.xLeft - ((nmrData.xLeft - nmrData.xRight) * i) / samples;
-        let sum = 0;
-        for (const p of nmrData.peaks) {
-          const d = ppm - p.shiftPpm;
-          sum += (gamma * gamma) / (d * d + gamma * gamma);
-        }
-        pts.push(`${i === 0 ? 'M' : 'L'} ${sx(ppm).toFixed(2)} ${sy(sum).toFixed(2)}`);
-      }
-      const xTicksSvg = nmrData.xTicks.map((ppm) => {
-        const x = sx(ppm);
-        return `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + ph}" stroke="${grid}" stroke-width="1"/>
-          <text x="${x.toFixed(1)}" y="${padT + ph + 16}" text-anchor="middle" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${ppm}</text>`;
-      }).join('');
-      const sticksSvg = nmrData.peaks.map((p) => {
-        const x = sx(p.shiftPpm);
-        const y = sy(1);
-        return `<line x1="${x.toFixed(1)}" y1="${(padT + ph).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.4"/>`;
-      }).join('');
-      const nucLabel = nmrData.effectiveNucleus === 'H' ? '¹H' : '¹³C';
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#ffffff"/>
-  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${nucLabel} NMR (GIAO, TMS = ${nmrData.tmsRef.toFixed(2)} ppm)</text>
-  ${xTicksSvg}
-  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  <line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  ${sticksSvg}
-  <path d="${pts.join(' ')}" fill="none" stroke="${accent}" stroke-width="2" stroke-linejoin="round"/>
-  <text x="${padL + pw / 2}" y="${H - 10}" text-anchor="middle" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'nmrShiftAxis'))}</text>
-  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'nmrIntensityAxis'))}</text>
-</svg>`;
-      downloadSvg(`${baseName}_${nmrData.effectiveNucleus === 'H' ? '1H' : '13C'}_nmr.svg`, svg);
-      onNotify?.(t(lang, 'exportedSvgToast'));
-      return;
-    }
-
-    if (activeTab === 'mo' && moData) {
-      const sy = (ev: number) => padT + ph - ((ev - moData.yMin) / Math.max(1e-6, moData.yMax - moData.yMin)) * ph;
-      const scaleX = (px: number) => padL + ((px - PAD.left) / PLOT_W) * pw;
-      const yTicksSvg = moData.yTicks.map((tick) => {
-        const y = sy(tick);
-        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${grid}" stroke-width="1"/>
-          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${tick.toFixed(1)}</text>`;
-      }).join('');
-      const levelsSvg = moData.allLevels.map((lvl) => {
-        const x1 = scaleX(lvl.x1);
-        const x2 = scaleX(lvl.x2);
-        const y = sy(lvl.eEv);
-        const col = lvl.isOcc ? accent : '#64748b';
-        const dash = lvl.isOcc ? '' : ' stroke-dasharray="5 3"';
-        const label = (lvl.isHomo || lvl.isLumo)
-          ? `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="10.5" font-weight="700" font-family="IBM Plex Mono, monospace">${escapeXml(lvl.tag)} (${lvl.eEv.toFixed(2)} eV)</text>`
-          : '';
-        return `<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col}" stroke-width="${lvl.isHomo || lvl.isLumo ? 3 : 2}"${dash}/>${label}`;
-      }).join('');
-      const gapText = moData.gapEv !== undefined ? ` (ΔE = ${moData.gapEv.toFixed(2)} eV)` : '';
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
-  <rect width="${W}" height="${H}" fill="#ffffff"/>
-  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${escapeXml(t(lang, 'tabMo'))}${escapeXml(gapText)}</text>
-  ${yTicksSvg}
-  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
-  ${levelsSvg}
-  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'moEnergyAxis'))}</text>
-</svg>`;
-      downloadSvg(`${baseName}_mo_levels.svg`, svg);
-      onNotify?.(t(lang, 'exportedSvgToast'));
-    }
+    const cfg = getDefaultChartExportConfig(ctx, lang, energyUnit);
+    const res = buildPublicationChartSvg(ctx, cfg, lang);
+    downloadSvg(`${res.suggestedFilename}.svg`, res.svg);
+    onNotify?.(t(lang, 'exportedSvgToast'));
   };
 
   // ── CSV Export ────────────────────────────────────────────────────────
@@ -971,7 +783,7 @@ export function BottomDrawer({
             </label>
           )}
 
-          <button type="button" className="drawer-export-btn" onClick={handleExportSvg} title={t(lang, 'exportSvg')}>
+          <button type="button" className="drawer-export-btn" onClick={handleExportSvg} title={t(lang, 'chartExportTitle')}>
             <Download size={12} />
             <span>SVG</span>
           </button>
