@@ -22,9 +22,9 @@ import {
   addAutoHydrogens,
   applyBondWithValence,
   attachAtomWithValence,
-  optimizeGeometryUff,
   placeAtomWithValence,
 } from './chemistry/uffOptimizer';
+import { runUffInWorker } from './workers/computeClient';
 import { BottomDrawer } from './components/BottomDrawer';
 import { CompChemModal } from './components/CompChemModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
@@ -784,10 +784,11 @@ export default function App() {
   }, [atoms, customBonds, updateCurrentAtoms]);
 
   const handleOptimizeUff = useCallback(() => {
-    const frozenSet = frozenAtoms.length > 0 ? new Set(frozenAtoms) : undefined;
-    const res = optimizeGeometryUff(atoms, customBonds ?? undefined, 100, frozenSet);
-    updateCurrentAtoms(res.atoms);
-    showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
+    const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
+    void runUffInWorker(atoms, customBonds ?? undefined, 100, frozenList).then((res) => {
+      updateCurrentAtoms(res.atoms);
+      showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
+    });
   }, [atoms, customBonds, frozenAtoms, updateCurrentAtoms, showToast, lang]);
 
   const handleNewMolecule = useCallback(() => {

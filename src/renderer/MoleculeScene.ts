@@ -17,7 +17,7 @@ import type {
   VibrationalMode,
 } from '../types';
 import { CLASSIC_SPLIT_COLORS, RENDER_PRESETS, resolveCanvasBgHex } from './presets';
-import { extractIsosurfaceMesh } from './marchingCubes';
+import { runIsosurfaceInWorker } from '../workers/computeClient';
 
 function makeToonGradient(): THREE.DataTexture {
   const data = new Uint8Array([
@@ -101,6 +101,7 @@ export class MoleculeScene {
 
   private cube: CubeVolume | null = null;
   private lastIsoKey = '';
+  private isoRequestId = 0;
 
   private settings: RenderSettings;
   private rafId = 0;
@@ -1087,6 +1088,7 @@ export class MoleculeScene {
 
   private rebuildIsosurface(force: boolean) {
     if (!this.cube || !this.settings.showIso) {
+      this.isoRequestId += 1;
       this.clearGroup(this.isoGroup);
       this.lastIsoKey = '';
       return;
@@ -1097,31 +1099,37 @@ export class MoleculeScene {
       return;
     }
     this.lastIsoKey = key;
-    this.clearGroup(this.isoGroup);
+    const reqId = ++this.isoRequestId;
+    const cube = this.cube;
+    const isoValue = this.settings.isoValue;
 
-    const buildLobe = (sign: 1 | -1, colorHex: string) => {
-      if (!this.cube) return;
-      const data = extractIsosurfaceMesh(this.cube, this.settings.isoValue, sign);
-      if (data.vertexCount === 0) return;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
-      const mat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(colorHex),
-        transparent: true,
-        opacity: this.settings.isoOpacity,
-        roughness: 0.35,
-        metalness: 0.02,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+    const jobs: Array<{ sign: 1 | -1; colorHex: string }> = [{ sign: 1, colorHex: this.settings.isoPosColor }];
+    if (cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
+
+    void Promise.all(jobs.map((j) => runIsosurfaceInWorker(cube, isoValue, j.sign))).then((results) => {
+      if (reqId !== this.isoRequestId) return;
+      this.clearGroup(this.isoGroup);
+      results.forEach((data, idx) => {
+        if (data.vertexCount === 0) return;
+        const job = jobs[idx];
+        const colorHex = job.sign === 1 ? this.settings.isoPosColor : this.settings.isoNegColor;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(colorHex),
+          transparent: true,
+          opacity: this.settings.isoOpacity,
+          roughness: 0.35,
+          metalness: 0.02,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.userData = { lobeSign: job.sign };
+        this.isoGroup.add(mesh);
       });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.userData = { lobeSign: sign };
-      this.isoGroup.add(mesh);
-    };
-
-    buildLobe(1, this.settings.isoPosColor);
-    if (this.cube.hasNegative) buildLobe(-1, this.settings.isoNegColor);
+    });
   }
 
   private updateIsosurfaceAppearance() {
@@ -1407,6 +1415,7 @@ export class MoleculeScene {
   }
 
   public dispose() {
+    this.isoRequestId += 1;
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
