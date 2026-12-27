@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   computeFormula,
+  getElement,
   measureAngle,
   measureDihedral,
   measureDistance,
@@ -13,12 +14,16 @@ import {
   type FragmentId,
 } from './chemistry/fragments';
 import {
+  alignPrincipalAxes,
+  displaceAlongMode,
   formatXyz,
+  invertEnantiomer,
   setBondAngle,
   setBondDistance,
   setDihedralAngle,
 } from './chemistry/geometryEdit';
 import {
+  appendAtomsWithOffset,
   parseClipboardStructure,
   type ImportedMoleculeResult,
 } from './chemistry/moleculeImport';
@@ -29,15 +34,21 @@ import {
   placeAtomWithValence,
 } from './chemistry/uffOptimizer';
 import { runUffInWorker } from './workers/computeClient';
-import { evaluateEspGrid, evaluateMoGrid, formatMoTag } from './chemistry/moEvaluator';
+import {
+  evaluateEspGrid,
+  evaluateEspMappedGrid,
+  evaluateMoGrid,
+  formatMoTag,
+} from './chemistry/moEvaluator';
 import { BottomDrawer } from './components/BottomDrawer';
 import { CompChemModal } from './components/CompChemModal';
-import { ImportMoleculeModal } from './components/ImportMoleculeModal';
+import { ImportMoleculeModal, type ImportInsertMode } from './components/ImportMoleculeModal';
 import { DEFAULT_PINNED_ELEMENTS, LeftToolsSidebar } from './components/LeftToolsSidebar';
 import { LogAnalysisView } from './components/LogAnalysisView';
 import { RightInfoSidebar } from './components/RightInfoSidebar';
 import { SessionTabBar } from './components/SessionTabBar';
 import { SettingsModal } from './components/SettingsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TopBar } from './components/TopBar';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { DEMOS, type DemoEntry } from './demos';
@@ -66,6 +77,7 @@ import type {
   ChemDataset,
   DrawerTab,
   EnergyUnit,
+  EspDisplayMode,
   ExportOptions,
   GifExportMode,
   Lang,
@@ -91,12 +103,15 @@ const INITIAL_SETTINGS: RenderSettings = {
   lightIntensity: 1.08,
   showLabels: false,
   labelMode: 'symbol-index',
+  colorByCharge: false,
+  showHBonds: true,
   showDipole: false,
   showIso: true,
   isoValue: 0.045,
   isoOpacity: 0.68,
   isoPosColor: '#4f7cff',
   isoNegColor: '#e85a5a',
+  espDisplayMode: 'mapped',
   showModeVectors: false,
   modeAmplitude: 1.0,
   modeSpeed: 1.0,
@@ -121,9 +136,12 @@ function loadSavedPrefs(): Partial<{
   showAxes: boolean;
   showGrid: boolean;
   showPartialBonds: boolean;
+  showHBonds: boolean;
   sphereQuality: RenderSettings['sphereQuality'];
+  espDisplayMode: EspDisplayMode;
   pinnedElements: string[];
   autoAdjustH: boolean;
+  offlineMode: boolean;
 }> {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
@@ -147,8 +165,10 @@ export default function App() {
 
   const [uiScale, setUiScale] = useState<number>(saved.uiScale ?? 100);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [compChemOpen, setCompChemOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [offlineMode, setOfflineMode] = useState<boolean>(saved.offlineMode ?? false);
   const [closePromptTarget, setClosePromptTarget] = useState<'app' | string | null>(null);
   const [activeView, setActiveView] = useState<'viewer' | 'log'>('viewer');
   const [projection, setProjection] = useState<CameraProjection>(saved.projection ?? 'perspective');
@@ -241,7 +261,9 @@ export default function App() {
       showAxes: saved.showAxes ?? false,
       showGrid: saved.showGrid ?? false,
       showPartialBonds: saved.showPartialBonds ?? true,
+      showHBonds: saved.showHBonds ?? true,
       sphereQuality: saved.sphereQuality ?? 'medium',
+      espDisplayMode: saved.espDisplayMode === 'lobes' ? 'lobes' : 'mapped',
     };
   });
   const [selectedAtoms, setSelectedAtoms] = useState<number[]>(initialDocs[0].selectedAtoms);
@@ -403,7 +425,17 @@ export default function App() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setImportOpen(true);
+        return;
+      }
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -420,20 +452,20 @@ export default function App() {
         const del = new Set(selectedAtoms);
         setSelectedAtoms([]);
         updateCurrentAtoms(atoms.filter((_, i) => !del.has(i)), null);
-      } else if (e.key === ' ' && activeView === 'viewer' && !settingsOpen && !compChemOpen) {
+      } else if (e.key === ' ' && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
         e.preventDefault();
         if (activeMode) setModePlaying((p) => !p);
         else if (dataset.frames.length > 1) setTrajPlaying((p) => !p);
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && activeView === 'viewer') {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
         viewportRef.current?.fitView();
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && toolKeys[e.key] && activeView === 'viewer') {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && toolKeys[e.key] && activeView === 'viewer' && !settingsOpen && !compChemOpen && !importOpen && !shortcutsOpen) {
         setToolMode(toolKeys[e.key]);
         setBondStartAtom(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, selectedAtoms, activeView, atoms, updateCurrentAtoms, activeMode, dataset.frames.length, settingsOpen, compChemOpen]);
+  }, [handleUndo, handleRedo, selectedAtoms, activeView, atoms, updateCurrentAtoms, activeMode, dataset.frames.length, settingsOpen, compChemOpen, importOpen, shortcutsOpen]);
 
   useEffect(() => {
     setMeasurements((prev) =>
@@ -479,15 +511,18 @@ export default function App() {
           showAxes: settings.showAxes,
           showGrid: settings.showGrid,
           showPartialBonds: settings.showPartialBonds,
+          showHBonds: settings.showHBonds,
           sphereQuality: settings.sphereQuality,
+          espDisplayMode: settings.espDisplayMode,
           pinnedElements,
           autoAdjustH,
+          offlineMode,
         })
       );
     } catch {
       // ignore storage errors
     }
-  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.sphereQuality, pinnedElements, autoAdjustH]);
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.showHBonds, settings.sphereQuality, settings.espDisplayMode, pinnedElements, autoAdjustH, offlineMode]);
 
   // ── Project-tab operations ──────────────────────────────────────────────
 
@@ -508,15 +543,20 @@ export default function App() {
     setModePlaying(false);
     setTrajPlaying(false);
     if (doc.dataset.cube) {
+      const isMappedEsp = Boolean(doc.dataset.cube.espColorData && doc.dataset.cube.espColorRange);
       setSettings((prev) => ({
         ...prev,
         showIso: true,
-        isoValue: Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
+        isoValue: isMappedEsp
+          ? 0.26
+          : Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
       }));
     }
     if (doc.dataset.frames.length > 1) setDrawerTab('pes');
     else if (doc.dataset.modes.length > 0) setDrawerTab('ir');
     else if (doc.dataset.excitedStates.length > 0) setDrawerTab('uv');
+    else if (doc.dataset.nmrShieldings && doc.dataset.nmrShieldings.length > 0) setDrawerTab('nmr');
+    else if (doc.dataset.orbitalBasis && doc.dataset.orbitalBasis.mos.length > 0) setDrawerTab('mo');
   }, []);
 
   /** Creates a new tab and switches to it. */
@@ -631,21 +671,42 @@ export default function App() {
   );
 
   const handleImportedMolecule = useCallback(
-    (result: ImportedMoleculeResult) => {
+    (result: ImportedMoleculeResult, mode: ImportInsertMode = 'replace') => {
+      const incomingAtoms = result.dataset.frames[0]?.atoms ?? [];
+      if (mode === 'append' && atoms.length > 0 && incomingAtoms.length > 0) {
+        setShowWelcomeOverlay(false);
+        const existingCount = atoms.length;
+        const merged = appendAtomsWithOffset(atoms, customBonds, incomingAtoms, result.bonds);
+        updateCurrentAtoms(merged.atoms, merged.bonds);
+        setSelectedAtoms(merged.addedIndices);
+        setToolMode('orbit');
+        setActiveView('viewer');
+        window.setTimeout(() => viewportRef.current?.fitView(), 30);
+        showToast(`${t(lang, 'appendedToast')}: ${result.dataset.name} (${result.sourceLabel})`);
+        if (result.needsUffRelax && incomingAtoms.length >= 2) {
+          const freezeExisting = Array.from({ length: existingCount }, (_, i) => i);
+          void runUffInWorker(merged.atoms, merged.bonds ?? undefined, 80, freezeExisting).then(
+            (relaxed) => {
+              applyAtomsRaw(relaxed.atoms, merged.bonds);
+            }
+          );
+        }
+        return;
+      }
+
       const doc = docFromDataset(result.dataset, 0);
       doc.customBonds = result.bonds;
       openDocInWorkspace(doc);
       setToolMode('orbit');
       setActiveView('viewer');
       showToast(`${t(lang, 'importLoadedToast')}: ${result.dataset.name} (${result.sourceLabel})`);
-      if (result.needsUffRelax && result.dataset.frames[0]?.atoms.length >= 2) {
-        const initialAtoms = result.dataset.frames[0].atoms;
-        void runUffInWorker(initialAtoms, result.bonds ?? undefined, 90).then((relaxed) => {
+      if (result.needsUffRelax && incomingAtoms.length >= 2) {
+        void runUffInWorker(incomingAtoms, result.bonds ?? undefined, 90).then((relaxed) => {
           applyAtomsRaw(relaxed.atoms, result.bonds);
         });
       }
     },
-    [openDocInWorkspace, showToast, lang, applyAtomsRaw]
+    [atoms, customBonds, updateCurrentAtoms, openDocInWorkspace, showToast, lang, applyAtomsRaw]
   );
 
   const loadPastedText = useCallback(
@@ -686,7 +747,7 @@ export default function App() {
   // Global Ctrl/Cmd+V paste listener for instant XYZ / MOL / PDB loading
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (settingsOpen || compChemOpen || importOpen) return;
+      if (settingsOpen || compChemOpen || importOpen || shortcutsOpen) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -705,7 +766,7 @@ export default function App() {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [settingsOpen, compChemOpen, importOpen, loadPastedText]);
+  }, [settingsOpen, compChemOpen, importOpen, shortcutsOpen, loadPastedText]);
 
   const handleStartBuilding = useCallback(() => {
     setShowWelcomeOverlay(false);
@@ -1015,6 +1076,32 @@ export default function App() {
     updateCurrentAtoms(addAutoHydrogens(atoms, customBonds ?? undefined), null);
   }, [atoms, customBonds, updateCurrentAtoms]);
 
+  const handleAlignPrincipalAxes = useCallback(() => {
+    if (atoms.length < 2) return;
+    const aligned = alignPrincipalAxes(atoms, (el) => getElement(el).mass);
+    updateCurrentAtoms(aligned);
+    window.setTimeout(() => viewportRef.current?.fitView(), 30);
+    showToast(t(lang, 'alignedAxesToast'));
+  }, [atoms, updateCurrentAtoms, showToast, lang]);
+
+  const handleInvertEnantiomer = useCallback(() => {
+    if (atoms.length < 2) return;
+    updateCurrentAtoms(invertEnantiomer(atoms));
+    showToast(t(lang, 'invertedEnantiomerToast'));
+  }, [atoms, updateCurrentAtoms, showToast, lang]);
+
+  const handleDisplaceAlongMode = useCallback(
+    (modeIdx: number, sign: 1 | -1) => {
+      const mode = dataset.modes[modeIdx];
+      if (!mode || mode.displacements.length === 0) return;
+      const next = displaceAlongMode(atoms, mode.displacements, sign * 0.25);
+      setModePlaying(false);
+      updateCurrentAtoms(next);
+      showToast(`${t(lang, 'tsFixerAppliedToast')} (${sign > 0 ? '+' : '−'}0.25 Å)`);
+    },
+    [dataset.modes, atoms, updateCurrentAtoms, showToast, lang]
+  );
+
   const uffReqIdRef = useRef(0);
   const uffContextRef = useRef({ activeProjectId: '', frameIndex: 0, atoms: [] as Atom[] });
   uffContextRef.current = { activeProjectId, frameIndex, atoms };
@@ -1227,6 +1314,195 @@ export default function App() {
     [dataset.frames, lang, showToast]
   );
 
+  const handleSelectMo = useCallback(
+    (moIdx: number, gridSize = 28) => {
+      if (!dataset.orbitalBasis) return;
+      try {
+        const cube = evaluateMoGrid(dataset.orbitalBasis, atoms, moIdx, gridSize);
+        setDataset((prev) => ({ ...prev, cube }));
+        handleChangeSettings({
+          showIso: true,
+          isoValue: Math.min(0.08, Math.max(0.02, cube.maxAbs * 0.2)),
+        });
+        const tag = formatMoTag(moIdx, dataset.orbitalBasis.homoIndex);
+        showToast(`${t(lang, 'moReadyToast')}: ${tag}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [dataset.orbitalBasis, atoms, handleChangeSettings, showToast, lang]
+  );
+
+  const computeAndApplyEsp = useCallback(
+    (gridSize: number, mode: EspDisplayMode) => {
+      try {
+        if (mode === 'mapped') {
+          const cube = evaluateEspMappedGrid(atoms, gridSize);
+          setDataset((prev) => ({ ...prev, cube }));
+          handleChangeSettings({
+            espDisplayMode: 'mapped',
+            showIso: true,
+            isoValue: 0.26,
+          });
+        } else {
+          const cube = evaluateEspGrid(atoms, gridSize);
+          setDataset((prev) => ({ ...prev, cube }));
+          const nextIso =
+            cube.maxAbs > 0 ? Math.max(0.005, Number((cube.maxAbs * 0.25).toFixed(4))) : 0.02;
+          handleChangeSettings({
+            espDisplayMode: 'lobes',
+            showIso: true,
+            isoValue: nextIso,
+          });
+        }
+        showToast(t(lang, 'espReadyToast'));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [atoms, handleChangeSettings, showToast, lang]
+  );
+
+  const handleEvaluateEsp = useCallback(
+    (gridSize: number, modeOverride?: EspDisplayMode) => {
+      const mode = modeOverride ?? settings.espDisplayMode;
+      const isShowingEsp =
+        settings.showIso &&
+        (dataset.cube?.kind === 'esp-mapped' ||
+          dataset.cube?.kind === 'esp-lobes' ||
+          Boolean(dataset.cube?.title.startsWith('ESP (')));
+      const matchesMode =
+        (mode === 'mapped' && dataset.cube?.kind === 'esp-mapped') ||
+        (mode === 'lobes' && dataset.cube?.kind === 'esp-lobes');
+      if (isShowingEsp && matchesMode) {
+        handleChangeSettings({ showIso: false });
+        return;
+      }
+      computeAndApplyEsp(gridSize, mode);
+    },
+    [settings.espDisplayMode, settings.showIso, dataset.cube, handleChangeSettings, computeAndApplyEsp]
+  );
+
+  const handleChangeEspMode = useCallback(
+    (mode: EspDisplayMode, gridSize: number) => {
+      handleChangeSettings({ espDisplayMode: mode });
+      const isShowingEsp =
+        settings.showIso &&
+        (dataset.cube?.kind === 'esp-mapped' ||
+          dataset.cube?.kind === 'esp-lobes' ||
+          Boolean(dataset.cube?.title.startsWith('ESP (')));
+      if (isShowingEsp && atoms.length > 0) {
+        computeAndApplyEsp(gridSize, mode);
+      }
+    },
+    [handleChangeSettings, settings.showIso, dataset.cube, atoms.length, computeAndApplyEsp]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    const payload = {
+      app: 'eigenblick',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      prefs: {
+        lang,
+        themeMode,
+        customThemes,
+        uiScale,
+        energyUnit,
+        projection,
+        offlineMode,
+        pinnedElements,
+        autoAdjustH,
+        outputPreset: settings.outputPreset,
+        canvasBgId: settings.canvasBgId,
+        canvasBgOverride: settings.canvasBgOverride,
+        showAxes: settings.showAxes,
+        showGrid: settings.showGrid,
+        showPartialBonds: settings.showPartialBonds,
+        showHBonds: settings.showHBonds,
+        sphereQuality: settings.sphereQuality,
+        espDisplayMode: settings.espDisplayMode,
+      },
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `eigenblick-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 500);
+    showToast(t(lang, 'backupExportedToast'));
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, offlineMode, pinnedElements, autoAdjustH, settings, showToast]);
+
+  const handleImportBackup = useCallback(
+    (jsonText: string) => {
+      try {
+        const parsed = JSON.parse(jsonText) as { app?: string; prefs?: Record<string, unknown> };
+        if (!parsed || typeof parsed !== 'object' || !parsed.prefs || typeof parsed.prefs !== 'object') {
+          showToast(t(lang, 'backupInvalidToast'), true);
+          return;
+        }
+        const p = parsed.prefs;
+        if (p.lang === 'en' || p.lang === 'es') setLang(p.lang);
+        if (p.themeMode === 'dark' || p.themeMode === 'light' || p.themeMode === 'system') {
+          setThemeMode(p.themeMode);
+        }
+        if (p.customThemes && typeof p.customThemes === 'object') {
+          const ct = p.customThemes as Partial<CustomThemes>;
+          setCustomThemes({
+            dark: ct.dark && typeof ct.dark === 'object' ? ct.dark : {},
+            light: ct.light && typeof ct.light === 'object' ? ct.light : {},
+          });
+        }
+        if (typeof p.uiScale === 'number' && p.uiScale >= 85 && p.uiScale <= 145) {
+          setUiScale(p.uiScale);
+        }
+        if (p.energyUnit === 'kcal' || p.energyUnit === 'kj' || p.energyUnit === 'hartree' || p.energyUnit === 'ev') {
+          setEnergyUnit(p.energyUnit);
+        }
+        if (p.projection === 'perspective' || p.projection === 'orthographic') {
+          setProjection(p.projection);
+        }
+        if (typeof p.offlineMode === 'boolean') setOfflineMode(p.offlineMode);
+        if (typeof p.autoAdjustH === 'boolean') setAutoAdjustH(p.autoAdjustH);
+        if (Array.isArray(p.pinnedElements) && p.pinnedElements.every((x) => typeof x === 'string')) {
+          if (p.pinnedElements.length > 0) setPinnedElements(p.pinnedElements);
+        }
+        setSettings((prev) => ({
+          ...prev,
+          outputPreset:
+            typeof p.outputPreset === 'string' && p.outputPreset in OUTPUT_PRESETS
+              ? (p.outputPreset as OutputPresetId)
+              : prev.outputPreset,
+          canvasBgId:
+            typeof p.canvasBgId === 'string' && (p.canvasBgId === 'custom' || p.canvasBgId in CANVAS_BGS)
+              ? (p.canvasBgId as CanvasBgId)
+              : prev.canvasBgId,
+          canvasBgOverride:
+            typeof p.canvasBgOverride === 'string' ? p.canvasBgOverride : prev.canvasBgOverride,
+          showAxes: typeof p.showAxes === 'boolean' ? p.showAxes : prev.showAxes,
+          showGrid: typeof p.showGrid === 'boolean' ? p.showGrid : prev.showGrid,
+          showPartialBonds:
+            typeof p.showPartialBonds === 'boolean' ? p.showPartialBonds : prev.showPartialBonds,
+          showHBonds:
+            typeof p.showHBonds === 'boolean' ? p.showHBonds : prev.showHBonds,
+          sphereQuality:
+            p.sphereQuality === 'low' || p.sphereQuality === 'medium' || p.sphereQuality === 'high'
+              ? p.sphereQuality
+              : prev.sphereQuality,
+          espDisplayMode:
+            p.espDisplayMode === 'mapped' || p.espDisplayMode === 'lobes'
+              ? p.espDisplayMode
+              : prev.espDisplayMode,
+        }));
+        showToast(t(lang, 'backupImportedToast'));
+      } catch {
+        showToast(t(lang, 'backupInvalidToast'), true);
+      }
+    },
+    [lang, showToast]
+  );
+
   const handleResetDefaults = useCallback(() => {
     setLang('es');
     setThemeMode('dark');
@@ -1234,6 +1510,7 @@ export default function App() {
     setUiScale(100);
     setEnergyUnit('kcal');
     setProjection('perspective');
+    setOfflineMode(false);
     setSettings(INITIAL_SETTINGS);
   }, []);
 
@@ -1266,6 +1543,7 @@ export default function App() {
         onToggleLeft={() => setLeftOpen((o) => !o)}
         rightOpen={rightOpen}
         onToggleRight={() => setRightOpen((o) => !o)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -1305,6 +1583,8 @@ export default function App() {
                 onToggleAutoAdjustH={() => setAutoAdjustH((v) => !v)}
                 onOptimizeUff={handleOptimizeUff}
                 onCenterMolecule={() => viewportRef.current?.fitView()}
+                onAlignPrincipalAxes={handleAlignPrincipalAxes}
+                onInvertEnantiomer={handleInvertEnantiomer}
                 settings={settings}
                 onChangeSettings={handleChangeSettings}
                 onSelectOutputPreset={handleSelectOutputPreset}
@@ -1392,6 +1672,12 @@ export default function App() {
                 onChangeEnergyUnit={setEnergyUnit}
                 activeModeIndex={activeModeIndex}
                 onSelectMode={(idx) => { setActiveModeIndex(idx); setModePlaying(idx !== null); }}
+                selectedAtoms={selectedAtoms}
+                onSelectAtom={(idx) => {
+                  setSelectedAtoms([idx]);
+                  viewportRef.current?.focusAtom(idx);
+                }}
+                onSelectMo={(moIdx) => handleSelectMo(moIdx, 28)}
                 onNotify={(msg) => showToast(msg)}
               />
 
@@ -1449,33 +1735,11 @@ export default function App() {
                   setMeasurements((ms) => ms.filter((m) => m.id !== id))
                 }
                 onClearMeasurements={() => { setMeasurements([]); setSelectedAtoms([]); }}
-                onSelectMo={(moIdx, gridSize) => {
-                  if (!dataset.orbitalBasis) return;
-                  try {
-                    const cube = evaluateMoGrid(dataset.orbitalBasis, atoms, moIdx, gridSize);
-                    setDataset((prev) => ({ ...prev, cube }));
-                    handleChangeSettings({ showIso: true, isoValue: Math.min(0.08, Math.max(0.02, cube.maxAbs * 0.2)) });
-                    const tag = formatMoTag(moIdx, dataset.orbitalBasis.homoIndex);
-                    showToast(`${t(lang, 'moReadyToast')}: ${tag}`);
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-                onEvaluateEsp={(gridSize) => {
-                  if (settings.showIso && dataset.cube?.title.startsWith('ESP (')) {
-                    handleChangeSettings({ showIso: false });
-                    return;
-                  }
-                  try {
-                    const cube = evaluateEspGrid(atoms, gridSize);
-                    setDataset((prev) => ({ ...prev, cube }));
-                    const nextIso = cube.maxAbs > 0 ? Math.max(0.005, Number((cube.maxAbs * 0.25).toFixed(4))) : 0.02;
-                    handleChangeSettings({ showIso: true, isoValue: nextIso });
-                    showToast(t(lang, 'espReadyToast'));
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : String(err));
-                  }
-                }}
+                onSelectMo={handleSelectMo}
+                onEvaluateEsp={handleEvaluateEsp}
+                onChangeEspMode={handleChangeEspMode}
+                onDisplaceAlongMode={handleDisplaceAlongMode}
+                onNotify={(msg) => showToast(msg)}
                 onCollapse={() => setRightOpen(false)}
               />
             ) : (
@@ -1496,6 +1760,20 @@ export default function App() {
               dataset={dataset}
               frameIndex={frameIndex}
               energyUnit={energyUnit}
+              allProjects={projects
+                .map((p) => {
+                  if (p.id === activeProjectId) {
+                    return { id: p.id, name: dataset.name, dataset };
+                  }
+                  const stored = projectStore.current.get(p.id);
+                  return stored ? { id: p.id, name: stored.name, dataset: stored.dataset } : null;
+                })
+                .filter((x): x is { id: string; name: string; dataset: ChemDataset } => x !== null)}
+              activeProjectId={activeProjectId}
+              onSwitchProject={(id) => {
+                const doc = projectStore.current.get(id);
+                if (doc) activateDoc(doc);
+              }}
               onJumpToFrame={(i) => {
                 setFrameIndex(i);
                 setCustomBonds(null);
@@ -1539,7 +1817,17 @@ export default function App() {
         onChangeProjection={setProjection}
         energyUnit={energyUnit}
         onChangeEnergyUnit={setEnergyUnit}
+        offlineMode={offlineMode}
+        onChangeOfflineMode={setOfflineMode}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
         onResetDefaults={handleResetDefaults}
+      />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        lang={lang}
       />
 
       <CompChemModal
@@ -1550,6 +1838,8 @@ export default function App() {
         title={dataset.name}
         defaultCharge={dataset.summary.charge ?? 0}
         defaultMult={dataset.summary.multiplicity ?? 1}
+        frozenAtoms={frozenAtoms}
+        measurements={measurements}
         onNotify={(msg) => showToast(msg)}
       />
 
@@ -1557,6 +1847,8 @@ export default function App() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         lang={lang}
+        offlineMode={offlineMode}
+        hasExistingAtoms={atoms.length > 0}
         onImported={handleImportedMolecule}
       />
 

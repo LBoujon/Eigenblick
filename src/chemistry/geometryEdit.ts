@@ -261,3 +261,181 @@ export function formatZMatrix(atoms: Atom[], title = 'Eigenblick Z-Matrix'): str
   }
   return `${lines.join('\n')}\n`;
 }
+
+/**
+ * TS Fixer: Displaces Cartesian geometry along a vibrational normal mode vector,
+ * normalized so the largest atomic displacement equals `Math.abs(scaleAng)` Å.
+ */
+export function displaceAlongMode(
+  atoms: Atom[],
+  displacements: Vec3[],
+  scaleAng = 0.25,
+): Atom[] {
+  if (atoms.length === 0 || displacements.length === 0 || !Number.isFinite(scaleAng)) {
+    return atoms;
+  }
+  let maxDisp = 0;
+  for (let i = 0; i < Math.min(atoms.length, displacements.length); i += 1) {
+    const d = displacements[i];
+    const m = Math.hypot(d[0], d[1], d[2]);
+    if (m > maxDisp) maxDisp = m;
+  }
+  if (maxDisp < 1e-8) return atoms;
+  const factor = scaleAng / maxDisp;
+  return atoms.map((a, i) => {
+    const d = displacements[i];
+    if (!d) return { ...a };
+    return {
+      ...a,
+      x: a.x + d[0] * factor,
+      y: a.y + d[1] * factor,
+      z: a.z + d[2] * factor,
+    };
+  });
+}
+
+/**
+ * Inverts molecular stereochemistry (mirror reflection across YZ plane through centroid).
+ */
+export function invertEnantiomer(atoms: Atom[]): Atom[] {
+  if (atoms.length === 0) return atoms;
+  let cx = 0;
+  for (const a of atoms) cx += a.x;
+  cx /= atoms.length;
+  return atoms.map((a) => ({
+    ...a,
+    x: 2 * cx - a.x,
+  }));
+}
+
+/**
+ * Diagonalizes a symmetric 3x3 matrix via Jacobi rotations.
+ * Returns eigenvalues and orthonormal column eigenvectors.
+ */
+function jacobiSymmetric3x3(m: number[][]): { values: number[]; vectors: number[][] } {
+  const a = [
+    [m[0][0], m[0][1], m[0][2]],
+    [m[1][0], m[1][1], m[1][2]],
+    [m[2][0], m[2][1], m[2][2]],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let iter = 0; iter < 50; iter += 1) {
+    // Largest off-diagonal element
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) { p = 0; q = 2; maxOff = Math.abs(a[0][2]); }
+    if (Math.abs(a[1][2]) > maxOff) { p = 1; q = 2; maxOff = Math.abs(a[1][2]); }
+    if (maxOff < 1e-12) break;
+
+    const app = a[p][p];
+    const aqq = a[q][q];
+    const apq = a[p][q];
+    const phi = 0.5 * Math.atan2(2 * apq, aqq - app);
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+
+    for (let k = 0; k < 3; k += 1) {
+      if (k !== p && k !== q) {
+        const akp = a[k][p];
+        const akq = a[k][q];
+        a[k][p] = c * akp - s * akq;
+        a[p][k] = a[k][p];
+        a[k][q] = s * akp + c * akq;
+        a[q][k] = a[k][q];
+      }
+    }
+    a[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
+    a[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
+    a[p][q] = 0;
+    a[q][p] = 0;
+
+    for (let k = 0; k < 3; k += 1) {
+      const vkp = v[k][p];
+      const vkq = v[k][q];
+      v[k][p] = c * vkp - s * vkq;
+      v[k][q] = s * vkp + c * vkq;
+    }
+  }
+  return {
+    values: [a[0][0], a[1][1], a[2][2]],
+    vectors: [
+      [v[0][0], v[1][0], v[2][0]],
+      [v[0][1], v[1][1], v[2][1]],
+      [v[0][2], v[1][2], v[2][2]],
+    ],
+  };
+}
+
+/**
+ * Translates the molecule to its center of mass and aligns its principal axes of inertia
+ * with X (smallest moment = longest molecular axis), Y (medium), and Z (largest, normal to plane),
+ * preserving chirality via right-handed basis enforcement (det = +1).
+ */
+export function alignPrincipalAxes(atoms: Atom[], massLookup?: (el: string) => number): Atom[] {
+  if (atoms.length < 2) return atoms;
+  const masses = atoms.map((a) => (massLookup ? massLookup(a.element) : 12));
+  let totalM = 0;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (let i = 0; i < atoms.length; i += 1) {
+    const m = masses[i] > 0 ? masses[i] : 1;
+    totalM += m;
+    cx += m * atoms[i].x;
+    cy += m * atoms[i].y;
+    cz += m * atoms[i].z;
+  }
+  cx /= totalM;
+  cy /= totalM;
+  cz /= totalM;
+
+  let ixx = 0, iyy = 0, izz = 0, ixy = 0, ixz = 0, iyz = 0;
+  for (let i = 0; i < atoms.length; i += 1) {
+    const m = masses[i] > 0 ? masses[i] : 1;
+    const x = atoms[i].x - cx;
+    const y = atoms[i].y - cy;
+    const z = atoms[i].z - cz;
+    ixx += m * (y * y + z * z);
+    iyy += m * (x * x + z * z);
+    izz += m * (x * x + y * y);
+    ixy -= m * x * y;
+    ixz -= m * x * z;
+    iyz -= m * y * z;
+  }
+
+  const { values, vectors } = jacobiSymmetric3x3([
+    [ixx, ixy, ixz],
+    [ixy, iyy, iyz],
+    [ixz, iyz, izz],
+  ]);
+
+  const order = [0, 1, 2].sort((a, b) => values[a] - values[b]);
+  const e1 = vectors[order[0]] as Vec3;
+  const e2 = vectors[order[1]] as Vec3;
+  let e3 = vectors[order[2]] as Vec3;
+
+  // Guarantee right-handed proper rotation (preserve stereochemistry)
+  const cross = vecCross(e1, e2);
+  const det = cross[0] * e3[0] + cross[1] * e3[1] + cross[2] * e3[2];
+  if (det < 0) {
+    e3 = [-e3[0], -e3[1], -e3[2]];
+  }
+
+  return atoms.map((a) => {
+    const x = a.x - cx;
+    const y = a.y - cy;
+    const z = a.z - cz;
+    return {
+      ...a,
+      x: x * e1[0] + y * e1[1] + z * e1[2],
+      y: x * e2[0] + y * e2[1] + z * e2[2],
+      z: x * e3[0] + y * e3[1] + z * e3[2],
+    };
+  });
+}
+

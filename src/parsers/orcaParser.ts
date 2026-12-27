@@ -1,5 +1,5 @@
 import { computeFormula, normalizeSymbol } from '../chemistry/elements';
-import type { Atom, ChemDataset, ExcitedState, Frame, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, NmrShielding, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -9,6 +9,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const irByMode = new Map<number, number>();
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
+  const nmrShieldings: NmrShielding[] = [];
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -16,7 +17,11 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   let terminationMessage: string | undefined;
   let lastEnergy: number | undefined;
   let zpe: number | undefined;
+  let thermalEnergy: number | undefined;
+  let enthalpy: number | undefined;
   let gibbsFreeEnergy: number | undefined;
+  let finalEntropyTermEh: number | undefined;
+  let temperatureK: number | undefined;
   let homoEv: number | undefined;
   let lumoEv: number | undefined;
   let dipoleDebye: number | undefined;
@@ -24,6 +29,9 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   let charge: number | undefined;
   let multiplicity: number | undefined;
   let method: string | undefined;
+  let hasScfFailure = false;
+  let hasOptFailure = false;
+  let hasMemoryError = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -97,10 +105,18 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       if (blockLumo !== undefined) lumoEv = blockLumo;
     }
 
-    // Thermochemistry
-    const zpeM = line.match(/Zero point energy\s+\.+\s+(-?\d+\.\d+)\s+Eh/);
+    // Thermochemistry (ORCA 5 & 6: some lines use '...' and others use plain whitespace)
+    const tempM = line.match(/Temperature\s+(?:\.+\s+)?(\d+\.\d+)\s+K/);
+    if (tempM) temperatureK = Number(tempM[1]);
+    const zpeM = line.match(/Zero point energy\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/);
     if (zpeM) zpe = Number(zpeM[1]);
-    const gM = line.match(/Final Gibbs free energy\s+\.+\s+(-?\d+\.\d+)\s+Eh/);
+    const uM = line.match(/Total thermal energy\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/i);
+    if (uM) thermalEnergy = Number(uM[1]);
+    const hM = line.match(/Total Enthalpy\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/i);
+    if (hM) enthalpy = Number(hM[1]);
+    const sM = line.match(/Final entropy term\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/i);
+    if (sM) finalEntropyTermEh = Number(sM[1]);
+    const gM = line.match(/Final Gibbs free energy\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/i);
     if (gM) gibbsFreeEnergy = Number(gM[1]);
 
     // Dipole moment
@@ -191,6 +207,15 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     } else if (line.includes('ABORTING THE RUN') || line.includes('ORCA finished by error termination')) {
       termination = 'error';
       terminationMessage = line.trim();
+    }
+    if (line.includes('SCF NOT CONVERGED')) {
+      hasScfFailure = true;
+    }
+    if (line.includes('The optimization did not converge') || line.includes('OPTIMIZATION DID NOT CONVERGE')) {
+      hasOptFailure = true;
+    }
+    if (/not enough memory|out of memory|Cannot allocate memory/i.test(line)) {
+      hasMemoryError = true;
     }
 
     // Geometry convergence table (ORCA 5 & 6)
@@ -283,6 +308,49 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
         break;
       }
     }
+
+    // ORCA NMR CHEMICAL SHIELDING SUMMARY (ppm)
+    if (line.includes('CHEMICAL SHIELDING SUMMARY (ppm)')) {
+      nmrShieldings.length = 0;
+      let nj = i + 1;
+      while (nj < lines.length && nj < i + 10) {
+        if (/^\s*Nucleus\s+Element\s+Isotropic/i.test(lines[nj])) {
+          nj += 1;
+          break;
+        }
+        nj += 1;
+      }
+      while (nj < lines.length) {
+        const nl = lines[nj].trim();
+        if (!nl) {
+          if (nmrShieldings.length > 0) break;
+          nj += 1;
+          continue;
+        }
+        if (/^-{4,}/.test(nl)) {
+          nj += 1;
+          continue;
+        }
+        const nm = nl.match(/^(\d+)\s+([A-Za-z]{1,2})\s+(-?\d+\.\d+)(?:\s+(-?\d+\.\d+))?/);
+        if (!nm) {
+          if (nmrShieldings.length > 0) break;
+          nj += 1;
+          continue;
+        }
+        const atomIdx0 = Number(nm[1]);
+        const iso = Number(nm[3]);
+        const aniso = nm[4] !== undefined ? Number(nm[4]) : undefined;
+        if (Number.isInteger(atomIdx0) && atomIdx0 >= 0 && Number.isFinite(iso)) {
+          nmrShieldings.push({
+            atomIndex: atomIdx0,
+            element: normalizeSymbol(nm[2]),
+            isotropicPpm: iso,
+            anisotropyPpm: aniso !== undefined && Number.isFinite(aniso) ? aniso : undefined,
+          });
+        }
+        nj += 1;
+      }
+    }
   }
 
   if (geoms.length === 0) {
@@ -319,6 +387,73 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
 
   const lastAtoms = frames[frames.length - 1].atoms;
   const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
+  const imaginaryCount = modes.filter((m) => m.frequency < 0).length;
+  const resolvedTemp = temperatureK ?? 298.15;
+  const entropyCalMolK = finalEntropyTermEh !== undefined
+    ? (finalEntropyTermEh * 627509.474) / resolvedTemp
+    : undefined;
+
+  const diagnostics: LogDiagnostic[] = [];
+  if (hasScfFailure) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'ORCA_SCF_FAIL',
+      titleEn: 'ORCA SCF did not converge',
+      titleEs: 'El SCF de ORCA no convergió',
+      hintEn: 'Try SlowConv or KDIIS/SOSCF in ! keywords, or check charge and spin multiplicity.',
+      hintEs: 'Prueba SlowConv o KDIIS/SOSCF en la línea !, o revisa la carga y multiplicidad.',
+    });
+  }
+  if (hasOptFailure) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'ORCA_OPT_FAIL',
+      titleEn: 'Geometry optimization did not converge',
+      titleEs: 'La optimización de geometría no convergió',
+      hintEn: 'Restart from the final frame with %geom MaxIter 150 Calc_Hess true end.',
+      hintEs: 'Reinicia desde el último paso con %geom MaxIter 150 Calc_Hess true end.',
+    });
+  }
+  if (hasMemoryError) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'ORCA_MEMORY',
+      titleEn: 'Insufficient memory (%maxcore)',
+      titleEs: 'Memoria insuficiente (%maxcore)',
+      hintEn: 'Increase %maxcore per MPI rank or reduce %pal nprocs so total RAM fits.',
+      hintEs: 'Aumenta %maxcore por núcleo o reduce %pal nprocs para ajustar la RAM total.',
+    });
+  }
+  if (termination === 'error' && diagnostics.length === 0) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'ORCA_ERROR_TERM',
+      titleEn: 'ORCA terminated with an error',
+      titleEs: 'ORCA terminó con error',
+      hintEn: terminationMessage || 'Check the end of the raw output for the failing module.',
+      hintEs: terminationMessage || 'Revisa el final de la salida en bruto para ver el módulo que falló.',
+    });
+  }
+  const isTsJob = Boolean(method && /\b(optts|neb-ts)\b/i.test(method));
+  if (imaginaryCount > 0 && !isTsJob) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'IMAGINARY_MODES',
+      titleEn: `${imaginaryCount} imaginary ${imaginaryCount === 1 ? 'frequency' : 'frequencies'} found`,
+      titleEs: `${imaginaryCount} ${imaginaryCount === 1 ? 'frecuencia imaginaria detectada' : 'frecuencias imaginarias detectadas'}`,
+      hintEn: 'Not a true minimum. Use the 3D TS Fixer (±Mode) to displace along the imaginary mode and re-optimize.',
+      hintEs: 'No es un mínimo verdadero. Usa el TS Fixer (±Mode) en el panel 3D para desplazar el modo imaginario y reoptimizar.',
+    });
+  } else if (isTsJob && imaginaryCount > 1) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'TS_MULTI_IMAG',
+      titleEn: `Higher-order saddle point (${imaginaryCount} imaginary modes)`,
+      titleEs: `Punto silla de orden superior (${imaginaryCount} modos imaginarios)`,
+      hintEn: 'A true transition state has exactly 1 imaginary frequency. Displace along the undesired mode using TS Fixer.',
+      hintEs: 'Un estado de transición verdadero tiene exactamente 1 frecuencia imaginaria. Desplaza el modo espurio con TS Fixer.',
+    });
+  }
 
   return {
     id: `orca-${Date.now()}`,
@@ -327,6 +462,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     frames,
     modes,
     excitedStates,
+    nmrShieldings: nmrShieldings.length > 0 ? nmrShieldings : undefined,
     convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,
@@ -335,15 +471,20 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       multiplicity,
       scfEnergy: lastEnergy,
       zpe,
+      thermalEnergy,
+      enthalpy,
       gibbsFreeEnergy,
+      entropyCalMolK,
+      temperatureK,
       homoEv,
       lumoEv,
       homoLumoGapEv,
       dipoleDebye,
       dipoleVector,
-      imaginaryCount: modes.filter((m) => m.frequency < 0).length,
+      imaginaryCount,
       termination,
       terminationMessage,
+      diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
     },
   };
 }

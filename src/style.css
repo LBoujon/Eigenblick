@@ -44,41 +44,73 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 /* ── Top bar ──────────────────────────────────────────────────────── */
 .topbar {
-  height: 3.7rem;
-  min-height: 3.7rem;
-  padding: 0 0.9rem;
+  height: 3.45rem;
+  min-height: 3.45rem;
+  padding: 0 0.65rem;
   background: var(--side);
   border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.7rem;
+  gap: 0.4rem;
   z-index: 20;
+  width: 100%;
+  max-width: 100%;
 }
 
 .topbar-left, .topbar-center, .topbar-right {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.3rem;
+}
+.topbar-left {
+  flex: 0 0 auto;
+}
+.topbar-center {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: center;
+  overflow: hidden;
+}
+.topbar-right {
+  flex: 0 0 auto;
+}
+
+.topbar.is-compact .tb-label {
+  display: none;
+}
+.topbar.is-compact .tb-btn {
+  padding: 0 0.42rem;
+}
+.topbar.is-tight .brand strong,
+.topbar.is-tight .view-switch-btn span,
+.topbar.is-tight .tb-export-label {
+  display: none;
+}
+.topbar.is-tight .view-switch-btn {
+  padding: 0 0.45rem;
+}
+.topbar.is-tight .primary-btn {
+  padding: 0 0.45rem;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  margin-left: 0.15rem;
+  gap: 0.45rem;
+  margin-left: 0.1rem;
 }
 
 .brand-mark {
-  width: 2.15rem;
-  height: 2.15rem;
+  width: 1.95rem;
+  height: 1.95rem;
   color: var(--accent);
   flex: none;
 }
 
 .brand strong {
   display: block;
-  font-size: 1.08rem;
+  font-size: 1rem;
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.08;
@@ -93,14 +125,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .icon-btn {
-  width: 2.2rem;
-  height: 2.2rem;
+  width: 1.95rem;
+  height: 1.95rem;
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
   border-radius: 7px;
   display: grid;
   place-items: center;
+  flex: none;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
 }
 .icon-btn:hover { background: var(--soft); color: var(--ink); }
@@ -113,18 +146,19 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .tb-btn {
-  height: 2.15rem;
-  padding: 0 0.75rem;
+  height: 1.95rem;
+  padding: 0 0.55rem;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: 0.32rem;
   white-space: nowrap;
+  flex: none;
 }
 .tb-btn:hover { border-color: var(--accent); color: var(--accent); }
 
@@ -167,14 +201,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .tb-select option { background: var(--side); color: var(--ink); }
 
 .tb-chip {
-  height: 2.15rem;
-  padding: 0 0.65rem;
+  height: 1.95rem;
+  padding: 0 0.48rem;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: transparent;
-  font-size: 0.8rem;
+  font-size: 0.76rem;
   font-weight: 700;
   color: var(--muted);
+  flex: none;
 }
 .tb-chip:hover { color: var(--ink); background: var(--soft); }
 .tb-chip.active {
@@ -182,22 +217,23 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--accent);
   border-color: var(--accent);
 }
-.aa-btn { font-size: 0.88rem; letter-spacing: -0.02em; }
+.aa-btn { font-size: 0.82rem; letter-spacing: -0.02em; }
 
 .primary-btn {
-  height: 2.15rem;
-  padding: 0 0.8rem;
+  height: 1.95rem;
+  padding: 0 0.65rem;
   border: 1px solid transparent;
   border-radius: 7px;
   background: var(--accent);
   color: #ffffff;
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 0.32rem;
   white-space: nowrap;
+  flex: none;
 }
 .primary-btn:hover { filter: brightness(1.08); }
 .full-w { width: 100%; }
@@ -1019,7 +1055,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .icon-xs.danger:hover { color: var(--danger); }
 
 /* ── Center stage & 3D Viewport ───────────────────────────────────── */
-.center-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.center-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; }
 .viewport-wrap { flex: 1; min-height: 220px; position: relative; overflow: hidden; }
 .viewport-canvas-host { width: 100%; height: 100%; }
 .viewport-canvas-host canvas { display: block; width: 100%; height: 100%; }
@@ -2107,45 +2143,61 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   animation: spinAnim 0.85s linear infinite;
 }
 
-/* ── On-Demand Interactive Bottom Analytical Drawer (PES / IR / UV) ─ */
+/* ── On-Demand Interactive Bottom Analytical Drawer (PES / IR / UV / NMR / MO) ─ */
 .bottom-drawer {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   background: var(--side);
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   flex: none;
-  z-index: 12;
+  z-index: 6;
 }
 .drawer-bar {
-  height: 36px;
-  padding: 0 0.75rem;
+  min-height: 36px;
+  height: auto;
+  width: 100%;
+  padding: 0.22rem 0.6rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.6rem;
+  flex-wrap: wrap;
+  row-gap: 0.25rem;
+  column-gap: 0.45rem;
   border-bottom: 1px solid transparent;
 }
 .bottom-drawer.is-open .drawer-bar {
   border-bottom-color: var(--line);
 }
 .drawer-tabs {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.2rem;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.drawer-tabs::-webkit-scrollbar {
+  display: none;
 }
 .drawer-tab {
   height: 26px;
-  padding: 0 0.6rem;
+  padding: 0 0.48rem;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.28rem;
   white-space: nowrap;
+  flex: none;
 }
 .drawer-tab:hover {
   color: var(--ink);
@@ -2157,51 +2209,59 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 .drawer-controls {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.45rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-left: auto;
 }
 .drawer-transport {
   display: inline-flex;
   align-items: center;
-  gap: 0.15rem;
+  gap: 0.12rem;
+  flex: none;
 }
 .drawer-counter {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: var(--muted);
-  margin: 0 0.2rem;
+  margin: 0 0.18rem;
   font-variant-numeric: tabular-nums;
 }
 .drawer-inline-ctrl {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
-  font-size: 0.74rem;
+  gap: 0.3rem;
+  font-size: 0.72rem;
   color: var(--muted);
+  white-space: nowrap;
 }
 .drawer-select {
   height: 24px;
-  padding: 0 0.4rem;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.74rem;
-  font-weight: 600;
-}
-.drawer-export-btn {
-  height: 24px;
-  padding: 0 0.5rem;
+  padding: 0 0.35rem;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: var(--surface);
   color: var(--ink);
   font-size: 0.72rem;
   font-weight: 600;
+}
+.drawer-export-btn {
+  height: 24px;
+  padding: 0 0.44rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.7rem;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
-  gap: 0.28rem;
+  gap: 0.24rem;
   white-space: nowrap;
+  flex: none;
 }
 .drawer-export-btn:hover {
   border-color: var(--accent);
@@ -2327,4 +2387,556 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--muted);
   font-size: 0.78rem;
 }
+
+/* ── 3D Mapped ESP Colorbar Legend (solid surface, zero backdrop-filter) ── */
+.esp-colorbar {
+  position: absolute;
+  left: 0.85rem;
+  bottom: 2.75rem;
+  z-index: 8;
+  width: 12.4rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--ink);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+  display: grid;
+  gap: 0.28rem;
+  pointer-events: none;
+  user-select: none;
+}
+.esp-colorbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.esp-colorbar-bar {
+  height: 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: linear-gradient(90deg, #dc2626 0%, #f8fafc 50%, #2563eb 100%);
+}
+.esp-colorbar-ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.66rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Inspector Analytics & ESP Mode Controls ─────────────────────── */
+.analytics-body {
+  display: grid;
+  gap: 0.48rem;
+}
+.analytics-subblock {
+  display: grid;
+  gap: 0.24rem;
+  padding-top: 0.36rem;
+  border-top: 1px solid var(--line);
+}
+.analytics-subtitle {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ea-inline-list {
+  font-size: 0.76rem;
+  color: var(--ink);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+.ea-sep {
+  color: var(--muted);
+  opacity: 0.55;
+}
+.esp-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+/* ── NMR & MO Energy-Level Chart Controls & Elements ─────────────── */
+.drawer-num-input {
+  width: 3.6rem;
+  height: 24px;
+  padding: 0 0.35rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+.drawer-num-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.chart-empty-state {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.mo-level-bar {
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  transition: stroke-width 0.12s, opacity 0.12s;
+}
+.mo-level-bar.occ {
+  stroke: var(--accent);
+}
+.mo-level-bar.virt {
+  stroke: var(--muted);
+  stroke-dasharray: 4 2;
+}
+.mo-level-bar.hovered,
+.mo-level-bar.active {
+  stroke-width: 4;
+  stroke-dasharray: none;
+}
+.mo-level-bar.virt.hovered,
+.mo-level-bar.virt.active {
+  stroke: #e85a5a;
+}
+.mo-occ-arrow {
+  fill: var(--ink);
+  font-size: 9px;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-weight: 600;
+  pointer-events: none;
+}
+.mo-frontier-lbl {
+  fill: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  pointer-events: none;
+}
+
+/* ── Enhanced Ctrl+K Import Modal (Autocomplete, Mode, Offline) ──── */
+.import-input-wrap {
+  position: relative;
+}
+.import-autocomplete {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  padding: 0.25rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  display: grid;
+  gap: 2px;
+}
+.import-ac-item {
+  width: 100%;
+  text-align: left;
+  padding: 0.42rem 0.6rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.82rem;
+  transition: background 0.1s, color 0.1s;
+}
+.import-ac-item:hover,
+.import-ac-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.import-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.import-offline-note {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  padding: 0.46rem 0.65rem;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+/* ── Keyboard Shortcuts Modal ────────────────────────────────────── */
+.shortcuts-modal {
+  width: min(44rem, 94vw);
+  padding: 1.15rem 1.3rem;
+  border-radius: 13px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.44);
+  display: grid;
+  gap: 0.95rem;
+}
+.shortcuts-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  color: var(--ink);
+}
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12.2rem, 1fr));
+  gap: 0.85rem;
+}
+.shortcuts-group {
+  padding: 0.72rem 0.8rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+}
+.shortcuts-group h4 {
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+.shortcuts-list {
+  display: grid;
+  gap: 0.42rem;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+  font-size: 0.78rem;
+}
+.shortcut-desc {
+  color: var(--ink);
+}
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  flex: none;
+}
+.shortcut-key-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+}
+.shortcut-plus {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.kbd-key {
+  min-width: 1.45rem;
+  padding: 0.12rem 0.36rem;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--ink);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.3;
+}
+
+/* ── Settings Backup Actions ─────────────────────────────────────── */
+.backup-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+/* ── Partial Charge Legend Gradient ──────────────────────────────── */
+.esp-colorbar-bar.charge-bar {
+  background: linear-gradient(90deg, #dc2626 0%, #eef2f7 50%, #2563eb 100%);
+}
+
+/* ── Geometry Popover Menu (Left Tools Sidebar) ──────────────────── */
+.geom-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 1;
+  min-width: 0;
+}
+.geom-menu-wrap > .soft-btn {
+  width: 100%;
+  justify-content: center;
+}
+.geom-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 12.8rem;
+  padding: 0.32rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--ink);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.36);
+  display: grid;
+  gap: 0.14rem;
+}
+
+/* ── Contextual TS Fixer Bar (Right Info Sidebar) ────────────────── */
+.ts-fixer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.42rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+}
+.ts-fixer-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--danger);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ts-fixer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  flex: none;
+}
+
+/* ── Enhanced CompChem Modal Controls ────────────────────────────── */
+.cc-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem 0.7rem;
+}
+.cc-inline-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  padding: 0.45rem 0.6rem;
+  border-radius: 7px;
+  border: 1px dashed var(--line);
+  background: var(--surface);
+}
+.cc-adv-toggle {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.24rem 0.52rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.cc-adv-toggle:hover {
+  color: var(--ink);
+  border-color: var(--muted);
+}
+.cc-advanced-box {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.cc-fix-btn {
+  margin-left: auto;
+  flex: none;
+  height: 1.6rem;
+  padding: 0 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.cc-fix-btn:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+.input-warn {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+}
+
+/* ── Log Analysis Diagnostics, SI Export, Convergence Chart & Compare ─ */
+.log-diagnostics {
+  display: grid;
+  gap: 0.45rem;
+}
+.log-diag-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.62rem 0.8rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  font-size: 0.82rem;
+  line-height: 1.42;
+}
+.log-diag-card > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.log-diag-card.sev-error {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  background: color-mix(in srgb, var(--danger) 10%, var(--side));
+  color: var(--ink);
+}
+.log-diag-card.sev-error > svg {
+  color: var(--danger);
+}
+.log-diag-card.sev-warning {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--ink);
+}
+.log-diag-card.sev-warning > svg {
+  color: #f59e0b;
+}
+.log-diag-card.sev-info {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--side));
+  color: var(--ink);
+}
+.log-diag-card.sev-info > svg {
+  color: var(--accent);
+}
+.log-diag-body {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.log-diag-body strong {
+  font-size: 0.83rem;
+  font-weight: 700;
+}
+.log-diag-body span {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.log-si-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--side);
+}
+.log-si-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.log-inline-input {
+  width: 4.5rem;
+  height: 1.75rem;
+  padding: 0 0.42rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.log-inline-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.log-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.conv-chart-wrap {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.55rem 0.65rem 0.4rem;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.conv-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.74rem;
+  color: var(--ink);
+}
+.conv-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  font-weight: 600;
+}
+.conv-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+.conv-legend-note {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+.conv-svg {
+  width: 100%;
+  height: auto;
+  max-height: 12.5rem;
+  display: block;
+}
+.conv-grid-line {
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  opacity: 0.7;
+}
+.conv-axis-label {
+  fill: var(--muted);
+  font-size: 10px;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
 

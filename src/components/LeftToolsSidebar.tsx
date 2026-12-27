@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Crosshair,
+  FlipHorizontal2,
   Link2,
   MousePointer2,
   Move,
@@ -68,6 +70,8 @@ interface LeftToolsSidebarProps {
   onToggleAutoAdjustH: () => void;
   onOptimizeUff: () => void;
   onCenterMolecule: () => void;
+  onAlignPrincipalAxes: () => void;
+  onInvertEnantiomer: () => void;
   settings: RenderSettings;
   onChangeSettings: (patch: Partial<RenderSettings>) => void;
   onSelectOutputPreset: (op: OutputPresetId) => void;
@@ -104,6 +108,8 @@ export function LeftToolsSidebar({
   onToggleAutoAdjustH,
   onOptimizeUff,
   onCenterMolecule,
+  onAlignPrincipalAxes,
+  onInvertEnantiomer,
   settings,
   onChangeSettings,
   onSelectOutputPreset,
@@ -120,6 +126,19 @@ export function LeftToolsSidebar({
     orbital: true,
   });
   const [elQuery, setElQuery] = useState('');
+  const [geomMenuOpen, setGeomMenuOpen] = useState(false);
+  const geomMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!geomMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (geomMenuRef.current && !geomMenuRef.current.contains(e.target as Node)) {
+        setGeomMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [geomMenuOpen]);
 
   const toggleSec = (k: keyof typeof openSec) =>
     setOpenSec((prev) => ({ ...prev, [k]: !prev[k] }));
@@ -391,9 +410,55 @@ export function LeftToolsSidebar({
                   <Sparkles size={12} />
                   <span>{t(lang, 'optimizeUff')}</span>
                 </button>
-                <button type="button" className="mini-btn" onClick={onCenterMolecule} title={t(lang, 'centerMol')}>
-                  <Crosshair size={12} />
-                </button>
+                <div className="geom-menu-wrap" ref={geomMenuRef}>
+                  <button
+                    type="button"
+                    className={`mini-btn ${geomMenuOpen ? 'active' : ''}`}
+                    onClick={() => setGeomMenuOpen((v) => !v)}
+                    title={t(lang, 'geomMenuTitle')}
+                    aria-expanded={geomMenuOpen}
+                  >
+                    <Crosshair size={12} />
+                    <ChevronDown size={11} />
+                  </button>
+                  {geomMenuOpen && (
+                    <div className="geom-popover" role="menu">
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onClick={() => {
+                          setGeomMenuOpen(false);
+                          onCenterMolecule();
+                        }}
+                      >
+                        <Crosshair size={13} />
+                        <span>{t(lang, 'centerMol')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onClick={() => {
+                          setGeomMenuOpen(false);
+                          onAlignPrincipalAxes();
+                        }}
+                      >
+                        <Compass size={13} />
+                        <span>{t(lang, 'alignPrincipalAxes')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ctx-item"
+                        onClick={() => {
+                          setGeomMenuOpen(false);
+                          onInvertEnantiomer();
+                        }}
+                      >
+                        <FlipHorizontal2 size={13} />
+                        <span>{t(lang, 'invertEnantiomer')}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <label className="switch-row" title={t(lang, 'autoAdjustHHint')}>
@@ -585,10 +650,28 @@ export function LeftToolsSidebar({
                     <option value="symbol-index">C1, H2</option>
                     <option value="symbol">C, H</option>
                     <option value="index">1, 2</option>
-                    <option value="charge">Mulliken q</option>
+                    <option value="charge">{t(lang, 'labelCharge')}</option>
                   </select>
                 </div>
               )}
+
+              <label className="switch-row" title={t(lang, 'colorByChargeHint')}>
+                <span>{t(lang, 'colorByCharge')}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.colorByCharge}
+                  onChange={(e) => onChangeSettings({ colorByCharge: e.target.checked })}
+                />
+              </label>
+
+              <label className="switch-row" title={t(lang, 'showHBondsHint')}>
+                <span>{t(lang, 'showHBonds')}</span>
+                <input
+                  type="checkbox"
+                  checked={settings.showHBonds}
+                  onChange={(e) => onChangeSettings({ showHBonds: e.target.checked })}
+                />
+              </label>
 
               <label
                 className={`switch-row ${dipoleZero ? 'is-disabled' : ''}`}

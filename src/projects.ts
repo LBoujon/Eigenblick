@@ -71,8 +71,12 @@ export function serializeProjectDoc(doc: ProjectDoc, stripCube = false): Record<
   const { rawText: _raw, cube, ...restDs } = ds;
   const serDs: Record<string, unknown> = { ...restDs };
   if (cube && !stripCube) {
-    const { data, ...restCube } = cube;
-    serDs.cube = { ...restCube, dataB64: float32ToB64(data) };
+    const { data, espColorData, ...restCube } = cube;
+    serDs.cube = {
+      ...restCube,
+      dataB64: float32ToB64(data),
+      ...(espColorData ? { espColorDataB64: float32ToB64(espColorData) } : {}),
+    };
   }
   return {
     id: doc.id,
@@ -96,8 +100,12 @@ export function reviveProjectDoc(raw: unknown): ProjectDoc | null {
 
     let cube = ds.cube;
     if (cube && typeof cube.dataB64 === 'string') {
-      const { dataB64, ...rest } = cube;
-      cube = { ...rest, data: b64ToFloat32(dataB64) } as typeof cube;
+      const { dataB64, espColorDataB64, ...rest } = cube;
+      cube = {
+        ...rest,
+        data: b64ToFloat32(dataB64),
+        ...(typeof espColorDataB64 === 'string' ? { espColorData: b64ToFloat32(espColorDataB64) } : {}),
+      } as typeof cube;
     } else if (cube) {
       cube = undefined;
     }

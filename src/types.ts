@@ -35,7 +35,8 @@ export type ToolMode = 'orbit' | 'pan' | 'select' | 'move' | 'add' | 'bond' | 'd
 export type BondToolKind = 'single' | 'double' | 'triple' | 'partial' | 'remove';
 export type CameraProjection = 'perspective' | 'orthographic';
 export type EnergyUnit = 'kcal' | 'kj' | 'hartree' | 'ev';
-export type DrawerTab = 'pes' | 'ir' | 'uv';
+export type DrawerTab = 'pes' | 'ir' | 'uv' | 'nmr' | 'mo';
+export type EspDisplayMode = 'mapped' | 'lobes';
 export type GifExportMode = 'rotate' | 'mode' | 'trajectory';
 
 export type Vec3 = [number, number, number];
@@ -78,6 +79,13 @@ export interface ExcitedState {
   label?: string;
 }
 
+export interface NmrShielding {
+  atomIndex: number; // 0-based
+  element: string;
+  isotropicPpm: number;
+  anisotropyPpm?: number;
+}
+
 export interface CubeVolume {
   title: string;
   atoms: Atom[];
@@ -91,6 +99,12 @@ export interface CubeVolume {
   data: Float32Array;
   maxAbs: number;
   hasNegative: boolean;
+  /** Optional ESP potential field evaluated on the same grid for color-mapped surfaces. */
+  espColorData?: Float32Array;
+  /** Symmetric [min, max] range in a.u. for color-mapped ESP rendering. */
+  espColorRange?: [number, number];
+  /** Semantic surface kind to distinguish MO, mapped ESP, bipolar ESP, and raw cubes. */
+  kind?: 'mo' | 'esp-mapped' | 'esp-lobes' | 'cube';
 }
 
 export type GtoShellType = 'S' | 'P' | 'D' | 'SP';
@@ -145,6 +159,24 @@ export interface OptimizationStep {
   energyChangeConverged?: boolean;
 }
 
+export interface HydrogenBond {
+  donor: number;
+  hydrogen: number;
+  acceptor: number;
+  distanceHA: number;
+  distanceDA: number;
+  angleDHA: number;
+}
+
+export interface LogDiagnostic {
+  severity: 'error' | 'warning' | 'info';
+  code: string;
+  titleEn: string;
+  titleEs: string;
+  hintEn: string;
+  hintEs: string;
+}
+
 export interface SummaryInfo {
   method?: string;
   formula?: string;
@@ -152,7 +184,11 @@ export interface SummaryInfo {
   multiplicity?: number;
   scfEnergy?: number;       // Hartree
   zpe?: number;             // Hartree
-  gibbsFreeEnergy?: number; // Hartree
+  thermalEnergy?: number;   // Hartree (E_elec + thermal energy)
+  enthalpy?: number;        // Hartree (H)
+  gibbsFreeEnergy?: number; // Hartree (G)
+  entropyCalMolK?: number;  // cal/(mol*K)
+  temperatureK?: number;    // K
   homoEv?: number;
   lumoEv?: number;
   homoLumoGapEv?: number;
@@ -161,6 +197,7 @@ export interface SummaryInfo {
   imaginaryCount?: number;
   termination?: TerminationStatus;
   terminationMessage?: string;
+  diagnostics?: LogDiagnostic[];
 }
 
 export interface ChemDataset {
@@ -172,6 +209,7 @@ export interface ChemDataset {
   frames: Frame[];
   modes: VibrationalMode[];
   excitedStates: ExcitedState[];
+  nmrShieldings?: NmrShielding[];
   convergence?: OptimizationStep[];
   cube?: CubeVolume;
   orbitalBasis?: OrbitalBasis;
@@ -200,12 +238,15 @@ export interface RenderSettings {
   lightIntensity: number;
   showLabels: boolean;
   labelMode: 'symbol-index' | 'index' | 'symbol' | 'charge';
+  colorByCharge: boolean;
+  showHBonds: boolean;
   showDipole: boolean;
   showIso: boolean;
   isoValue: number;
   isoOpacity: number;
   isoPosColor: string;
   isoNegColor: string;
+  espDisplayMode: EspDisplayMode;
   showModeVectors: boolean;
   modeAmplitude: number;
   modeSpeed: number;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Box,
   Camera,
@@ -8,6 +8,7 @@ import {
   Film,
   FolderOpen,
   Globe,
+  HelpCircle,
   Moon,
   PanelLeft,
   PanelRight,
@@ -49,6 +50,7 @@ interface TopBarProps {
   onToggleLeft: () => void;
   rightOpen: boolean;
   onToggleRight: () => void;
+  onOpenShortcuts: () => void;
   onOpenSettings: () => void;
 }
 
@@ -79,13 +81,19 @@ export function TopBar({
   onToggleLeft,
   rightOpen,
   onToggleRight,
+  onOpenShortcuts,
   onOpenSettings,
 }: TopBarProps) {
+  const headerRef = useRef<HTMLElement | null>(null);
+  const leftRef = useRef<HTMLDivElement | null>(null);
+  const centerRef = useRef<HTMLDivElement | null>(null);
+  const rightRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const exportWrapRef = useRef<HTMLDivElement | null>(null);
   const scaleWrapRef = useRef<HTMLDivElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [scaleOpen, setScaleOpen] = useState(false);
+  const [density, setDensity] = useState<'full' | 'compact' | 'tight'>('full');
   const [exportOpts, setExportOpts] = useState<ExportOptions>({
     scale: defaultPngScale,
     transparent: false,
@@ -95,6 +103,43 @@ export function TopBar({
   useEffect(() => {
     setExportOpts((prev) => ({ ...prev, scale: defaultPngScale }));
   }, [defaultPngScale]);
+
+  // Adapt TopBar density from width in rem AND real measured DOM widths so sections never overlap
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const widthRem = el.clientWidth / rootPx;
+      const next: 'full' | 'compact' | 'tight' =
+        widthRem < 61 ? 'tight' : widthRem < 80 ? 'compact' : 'full';
+      setDensity((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [uiScale, lang]);
+
+  // Post-layout safety check: if real rendered children still exceed header width, step down a tier
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const left = leftRef.current;
+    const center = centerRef.current;
+    const right = rightRef.current;
+    if (!header || !left || !center || !right) return;
+    const needed = left.scrollWidth + center.scrollWidth + right.scrollWidth + 32;
+    if (needed > header.clientWidth) {
+      if (density === 'full') setDensity('compact');
+      else if (density === 'compact') setDensity('tight');
+    }
+  }, [density, uiScale, lang, activeView]);
 
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
@@ -110,8 +155,11 @@ export function TopBar({
   }, []);
 
   return (
-    <header className="topbar">
-      <div className="topbar-left">
+    <header
+      ref={headerRef}
+      className={`topbar ${density === 'compact' ? 'is-compact' : density === 'tight' ? 'is-compact is-tight' : ''}`}
+    >
+      <div className="topbar-left" ref={leftRef}>
         {activeView === 'viewer' && (
           <button
             type="button"
@@ -165,6 +213,7 @@ export function TopBar({
             aria-selected={activeView === 'viewer'}
             className={`view-switch-btn ${activeView === 'viewer' ? 'active' : ''}`}
             onClick={() => onChangeActiveView('viewer')}
+            title={t(lang, 'tabView3D')}
           >
             <Box size={14} />
             <span>{t(lang, 'tabView3D')}</span>
@@ -175,6 +224,7 @@ export function TopBar({
             aria-selected={activeView === 'log'}
             className={`view-switch-btn ${activeView === 'log' ? 'active' : ''}`}
             onClick={() => onChangeActiveView('log')}
+            title={t(lang, 'tabLogAnalysis')}
           >
             <FileText size={14} />
             <span>{t(lang, 'tabLogAnalysis')}</span>
@@ -182,7 +232,7 @@ export function TopBar({
         </div>
       </div>
 
-      <div className="topbar-center">
+      <div className="topbar-center" ref={centerRef}>
         <input
           ref={fileRef}
           type="file"
@@ -196,7 +246,7 @@ export function TopBar({
         />
         <button type="button" className="tb-btn" onClick={onNewMolecule} title={t(lang, 'newDoc')}>
           <FilePlus2 size={15} />
-          <span>{t(lang, 'newDoc')}</span>
+          <span className="tb-label">{t(lang, 'newDoc')}</span>
         </button>
 
         <button
@@ -220,17 +270,17 @@ export function TopBar({
           title={t(lang, 'dropHint')}
         >
           <FolderOpen size={15} />
-          <span>{t(lang, 'openFile')}</span>
+          <span className="tb-label">{t(lang, 'openFile')}</span>
         </button>
 
-        <button type="button" className="tb-btn" onClick={onOpenImport} title={t(lang, 'importTitle')}>
+        <button type="button" className="tb-btn" onClick={onOpenImport} title={`${t(lang, 'importTitle')} (Ctrl+K)`}>
           <Globe size={15} />
-          <span>{t(lang, 'importBtn')}</span>
+          <span className="tb-label">{t(lang, 'importBtn')}</span>
         </button>
 
         <button type="button" className="tb-btn" onClick={onOpenCompChem} title={t(lang, 'compChemTitle')}>
           <Terminal size={15} />
-          <span>{t(lang, 'compChemBtn')}</span>
+          <span className="tb-label">{t(lang, 'compChemBtn')}</span>
         </button>
 
         <div className="tb-sep" />
@@ -255,11 +305,11 @@ export function TopBar({
         </button>
       </div>
 
-      <div className="topbar-right">
+      <div className="topbar-right" ref={rightRef}>
         <div className="export-wrap" ref={exportWrapRef}>
-          <button type="button" className="primary-btn" onClick={() => setExportOpen((o) => !o)}>
+          <button type="button" className="primary-btn" onClick={() => setExportOpen((o) => !o)} title={t(lang, 'exportPng')}>
             <Camera size={15} />
-            <span>{t(lang, 'exportPng')}</span>
+            <span className="tb-export-label">{t(lang, 'exportPng')}</span>
             <ChevronDown size={14} />
           </button>
 
@@ -393,6 +443,10 @@ export function TopBar({
           title={effectiveTheme === 'dark' ? t(lang, 'themeLight') : t(lang, 'themeDark')}
         >
           {effectiveTheme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+        </button>
+
+        <button type="button" className="icon-btn" onClick={onOpenShortcuts} title={`${t(lang, 'shortcutsTitle')} (?)`}>
+          <HelpCircle size={17} />
         </button>
 
         <button type="button" className="icon-btn" onClick={onOpenSettings} title={t(lang, 'settings')}>

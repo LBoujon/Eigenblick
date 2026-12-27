@@ -50,6 +50,14 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
       if (result.normals.buffer instanceof ArrayBuffer && result.normals.buffer !== result.positions.buffer) {
         transfers.push(result.normals.buffer);
       }
+      if (
+        result.colors &&
+        result.colors.buffer instanceof ArrayBuffer &&
+        result.colors.buffer !== result.positions.buffer &&
+        result.colors.buffer !== result.normals.buffer
+      ) {
+        transfers.push(result.colors.buffer);
+      }
       ctx.postMessage(reply, transfers);
     }
   } catch (err) {

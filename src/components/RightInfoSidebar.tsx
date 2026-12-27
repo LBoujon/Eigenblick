@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Activity,
   Atom as AtomIcon,
   ChevronDown,
   ChevronRight,
+  Copy,
   Eye,
   EyeOff,
   Layers,
@@ -11,14 +12,16 @@ import {
   Pause,
   Play,
   Ruler,
+  Scale,
   Square,
   Trash2,
 } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
+import { computeMolecularAnalytics, formatAnalyticsClipboard } from '../chemistry/molecularAnalytics';
 import { formatMoTag } from '../chemistry/moEvaluator';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree, HARTREE_TO_EV } from '../chemistry/units';
 import { t } from '../i18n';
-import type { Atom, ChemDataset, EnergyUnit, Lang, Measurement, RenderSettings } from '../types';
+import type { Atom, ChemDataset, EnergyUnit, EspDisplayMode, Lang, Measurement, RenderSettings } from '../types';
 
 interface RightInfoSidebarProps {
   lang: Lang;
@@ -39,7 +42,10 @@ interface RightInfoSidebarProps {
   onDeleteMeasurement: (id: string) => void;
   onClearMeasurements: () => void;
   onSelectMo?: (moIndex: number, gridSize: number) => void;
-  onEvaluateEsp?: (gridSize: number) => void;
+  onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode) => void;
+  onChangeEspMode?: (mode: EspDisplayMode, gridSize: number) => void;
+  onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
+  onNotify?: (msg: string) => void;
   onCollapse: () => void;
 }
 
@@ -63,6 +69,9 @@ export function RightInfoSidebar({
   onClearMeasurements,
   onSelectMo,
   onEvaluateEsp,
+  onChangeEspMode,
+  onDisplaceAlongMode,
+  onNotify,
   onCollapse,
 }: RightInfoSidebarProps) {
   const [editingMeasId, setEditingMeasId] = useState<string | null>(null);
@@ -70,6 +79,7 @@ export function RightInfoSidebar({
   const [moGridSize, setMoGridSize] = useState<number>(28);
   const [openSec, setOpenSec] = useState({
     summary: true,
+    analytics: false,
     orbitals: true,
     measurements: true,
     modes: true,
@@ -80,9 +90,15 @@ export function RightInfoSidebar({
     setOpenSec((prev) => ({ ...prev, [k]: !prev[k] }));
 
   const { summary, frames, modes, orbitalBasis } = dataset;
+  const analytics = useMemo(() => computeMolecularAnalytics(atoms), [atoms]);
   const hasCharges = atoms.some((a) => a.charge !== undefined && Number.isFinite(a.charge) && a.charge !== 0);
   const hasOrbitalsOrEsp = Boolean((orbitalBasis && orbitalBasis.mos.length > 0) || hasCharges);
-  const espActive = Boolean(settings.showIso && dataset.cube?.title.startsWith('ESP ('));
+  const espActive = Boolean(
+    settings.showIso &&
+      (dataset.cube?.kind === 'esp-mapped' ||
+        dataset.cube?.kind === 'esp-lobes' ||
+        dataset.cube?.title.startsWith('ESP ('))
+  );
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
 
@@ -178,9 +194,87 @@ export function RightInfoSidebar({
                   </strong>
                 </div>
               )}
+              {dataset.nmrShieldings && dataset.nmrShieldings.length > 0 && (
+                <div className="kv-row">
+                  <span>{t(lang, 'tabNmr')}</span>
+                  <strong className="mono-sm">{dataset.nmrShieldings.length} GIAO</strong>
+                </div>
+              )}
             </div>
           )}
         </section>
+
+        {/* Offline Molecular Analytics (MW, Exact Mass, ESI-MS, Elemental Analysis) */}
+        {analytics && (
+          <section className="panel-section">
+            <button type="button" className="section-toggle" onClick={() => toggleSec('analytics')}>
+              <span className="section-title">
+                <Scale size={14} />
+                <span>{t(lang, 'analyticsSection')}</span>
+              </span>
+              {openSec.analytics ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+
+            {openSec.analytics && (
+              <div className="section-body analytics-body">
+                <div className="summary-grid">
+                  <div className="kv-row">
+                    <span>{t(lang, 'molWeight')}</span>
+                    <strong className="mono-sm">{analytics.molecularWeight.toFixed(2)} g/mol</strong>
+                  </div>
+                  <div className="kv-row">
+                    <span>{t(lang, 'exactMass')}</span>
+                    <strong className="mono-sm">{analytics.exactMass.toFixed(4)} Da</strong>
+                  </div>
+                </div>
+
+                <div className="analytics-subblock">
+                  <div className="analytics-subtitle">{t(lang, 'esiMsAdducts')}</div>
+                  <div className="summary-grid">
+                    <div className="kv-row">
+                      <span>[M+H]⁺</span>
+                      <strong className="mono-sm">{analytics.esiPlusH.toFixed(4)}</strong>
+                    </div>
+                    <div className="kv-row">
+                      <span>[M+Na]⁺</span>
+                      <strong className="mono-sm">{analytics.esiPlusNa.toFixed(4)}</strong>
+                    </div>
+                    <div className="kv-row">
+                      <span>[M−H]⁻</span>
+                      <strong className="mono-sm">{analytics.esiMinusH.toFixed(4)}</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="analytics-subblock">
+                  <div className="analytics-subtitle">{t(lang, 'elementalAnalysis')}</div>
+                  <div className="ea-inline-list mono-sm">
+                    {analytics.elementalComposition.map((entry, idx) => (
+                      <span key={entry.element}>
+                        {idx > 0 && <span className="ea-sep"> · </span>}
+                        <strong>{entry.element}</strong> {entry.percent.toFixed(2)}%
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="mini-btn full-w"
+                  onClick={() => {
+                    const text = formatAnalyticsClipboard(summary.formula ?? '', analytics, lang);
+                    void navigator.clipboard?.writeText(text).then(() => {
+                      onNotify?.(t(lang, 'analyticsCopiedToast'));
+                    });
+                  }}
+                >
+                  <Copy size={12} />
+                  <span>{t(lang, 'copyAnalytics')}</span>
+                </button>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Measurements */}
         <section className="panel-section">
@@ -301,6 +395,28 @@ export function RightInfoSidebar({
                   </label>
                 </div>
 
+                {activeModeIndex !== null && modes[activeModeIndex]?.frequency < 0 && onDisplaceAlongMode && (
+                  <div className="ts-fixer-bar" title={t(lang, 'tsFixerHint')}>
+                    <span className="ts-fixer-label">{t(lang, 'tsFixerTitle')}</span>
+                    <div className="ts-fixer-actions">
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={() => onDisplaceAlongMode(activeModeIndex, -1)}
+                      >
+                        −Mode
+                      </button>
+                      <button
+                        type="button"
+                        className="mini-btn"
+                        onClick={() => onDisplaceAlongMode(activeModeIndex, 1)}
+                      >
+                        +Mode
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="slider-field">
                   <div className="slider-head">
                     <span>{t(lang, 'modeAmp')}</span>
@@ -378,7 +494,7 @@ export function RightInfoSidebar({
                       type="button"
                       className={`btn-soft sm${espActive ? ' active' : ''}`}
                       aria-pressed={espActive}
-                      onClick={() => onEvaluateEsp(moGridSize)}
+                      onClick={() => onEvaluateEsp(moGridSize, settings.espDisplayMode)}
                     >
                       {t(lang, 'evaluateEsp')}
                     </button>
@@ -397,6 +513,28 @@ export function RightInfoSidebar({
                     </select>
                   </label>
                 </div>
+
+                {hasCharges && (
+                  <div className="kv-row esp-mode-row">
+                    <span>{t(lang, 'espModeLabel')}</span>
+                    <div className="seg-group">
+                      <button
+                        type="button"
+                        className={`seg-btn ${settings.espDisplayMode === 'mapped' ? 'active' : ''}`}
+                        onClick={() => onChangeEspMode?.('mapped', moGridSize)}
+                      >
+                        {t(lang, 'espModeMapped')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${settings.espDisplayMode === 'lobes' ? 'active' : ''}`}
+                        onClick={() => onChangeEspMode?.('lobes', moGridSize)}
+                      >
+                        {t(lang, 'espModeLobes')}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {orbitalBasis && orbitalBasis.mos.length > 0 && onSelectMo && (
                   <div className="item-list" style={{ maxHeight: 190 }}>

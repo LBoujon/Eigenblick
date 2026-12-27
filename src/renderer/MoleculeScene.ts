@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { computeCentroid, getElement, inferBonds } from '../chemistry/elements';
+import { computeCentroid, detectHydrogenBonds, getElement, inferBonds, resolveAtomicCharges } from '../chemistry/elements';
 import { encodeAnimatedGif } from '../export/gifEncoder';
 import type {
   Atom,
@@ -100,6 +100,9 @@ export class MoleculeScene {
   private atomOutlineMeshes: THREE.Mesh[] = [];
   private bondEntries: { a: number; b: number; meshes: THREE.Mesh[]; outlines: THREE.Mesh[]; order: number; split: boolean }[] = [];
   private partialBondEntries: { a: number; b: number; segments: THREE.Mesh[]; outlines: THREE.Mesh[] }[] = [];
+  private hBondEntries: { a: number; b: number; segments: THREE.Mesh[] }[] = [];
+  private resolvedCharges: number[] = [];
+  private maxAbsCharge = 0.5;
   private toonGradient: THREE.DataTexture;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl = false;
@@ -980,7 +983,7 @@ export class MoleculeScene {
 
   public updateSettings(settings: RenderSettings) {
     const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}`;
-    const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.sphereQuality}|${JSON.stringify(this.settings.customColors)}`;
+    const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
     this.settings = settings;
 
@@ -991,7 +994,7 @@ export class MoleculeScene {
       this.rebuildHelpers();
     }
 
-    const newStyleKey = `${settings.preset}|${settings.canvasBgId}|${settings.canvasBgOverride}|${settings.atomScale}|${settings.bondScale}|${settings.outlineWidth}|${settings.showPartialBonds}|${settings.sphereQuality}|${JSON.stringify(settings.customColors)}`;
+    const newStyleKey = `${settings.preset}|${settings.canvasBgId}|${settings.canvasBgOverride}|${settings.atomScale}|${settings.bondScale}|${settings.outlineWidth}|${settings.showPartialBonds}|${settings.showHBonds}|${settings.colorByCharge}|${settings.sphereQuality}|${JSON.stringify(settings.customColors)}`;
     if (prevStyleKey !== newStyleKey) {
       this.rebuildMolecule();
       this.rebuildSelection();
@@ -1083,7 +1086,21 @@ export class MoleculeScene {
     }
   }
 
-  private getAtomColor(element: string): string {
+  private getChargeColorHex(q: number): string {
+    const norm = Math.max(-1, Math.min(1, q / Math.max(0.15, this.maxAbsCharge)));
+    const neutral = new THREE.Color('#eef2f7');
+    const neg = new THREE.Color('#dc2626');
+    const pos = new THREE.Color('#2563eb');
+    const c = norm < 0
+      ? neutral.clone().lerp(neg, Math.min(1, -norm))
+      : neutral.clone().lerp(pos, Math.min(1, norm));
+    return `#${c.getHexString()}`;
+  }
+
+  private getAtomColor(element: string, atomIdx?: number): string {
+    if (this.settings.colorByCharge && atomIdx !== undefined) {
+      return this.getChargeColorHex(this.resolvedCharges[atomIdx] ?? 0);
+    }
     const custom = this.settings.customColors[element];
     if (custom) return custom;
     const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
@@ -1155,6 +1172,16 @@ export class MoleculeScene {
     this.atomOutlineMeshes = [];
     this.bondEntries = [];
     this.partialBondEntries = [];
+    this.hBondEntries = [];
+
+    const { charges } = resolveAtomicCharges(this.displacedAtoms, this.bonds);
+    this.resolvedCharges = charges;
+    let maxQ = 0.15;
+    for (const q of charges) {
+      const aq = Math.abs(q);
+      if (aq > maxQ) maxQ = aq;
+    }
+    this.maxAbsCharge = maxQ;
 
     const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
     const outlineWidth = preset.id === 'paper-ink' ? Math.max(0, this.settings.outlineWidth) : 0;
@@ -1174,7 +1201,7 @@ export class MoleculeScene {
           : Math.max(0.18, info.covalentRadius * 0.86 + 0.18) * this.settings.atomScale;
 
       const geo = new THREE.SphereGeometry(radius, segs[0], segs[1]);
-      const mat = this.makeMaterial(this.getAtomColor(atom.element));
+      const mat = this.makeMaterial(this.getAtomColor(atom.element, idx));
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(atom.x, atom.y, atom.z);
       mesh.userData = { atomIndex: idx };
@@ -1197,10 +1224,10 @@ export class MoleculeScene {
     if (preset.showBonds && this.settings.bondScale > 0.01) {
       const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18, 1);
       const dashCount = 6;
-      const splitBonds = Boolean(preset.splitBonds);
+      const splitBonds = Boolean(preset.splitBonds || this.settings.colorByCharge);
       for (const bond of this.bonds) {
-        const colA = this.displacedAtoms[bond.a] ? this.getAtomColor(this.displacedAtoms[bond.a].element) : bondColor;
-        const colB = this.displacedAtoms[bond.b] ? this.getAtomColor(this.displacedAtoms[bond.b].element) : bondColor;
+        const colA = this.displacedAtoms[bond.a] ? this.getAtomColor(this.displacedAtoms[bond.a].element, bond.a) : bondColor;
+        const colB = this.displacedAtoms[bond.b] ? this.getAtomColor(this.displacedAtoms[bond.b].element, bond.b) : bondColor;
 
         if (bond.partial) {
           if (!this.settings.showPartialBonds) continue;
@@ -1251,6 +1278,28 @@ export class MoleculeScene {
 
         this.bondEntries.push({ a: bond.a, b: bond.b, meshes, outlines, order, split: splitBonds });
       }
+
+      // Non-covalent hydrogen bonds (D–H···A) as subtle turquoise dashed cylinders
+      if (this.settings.showHBonds) {
+        const hbonds = detectHydrogenBonds(this.displacedAtoms, this.bonds);
+        const hBondColor = this.isViewportLight() ? '#0d9488' : '#2dd4bf';
+        const hDashCount = 7;
+        for (const hb of hbonds) {
+          const segments: THREE.Mesh[] = [];
+          for (let s = 0; s < hDashCount; s += 1) {
+            const mat = new THREE.MeshBasicMaterial({
+              color: new THREE.Color(hBondColor),
+              transparent: true,
+              opacity: 0.78,
+            });
+            const seg = new THREE.Mesh(cylGeo.clone(), mat);
+            this.moleculeGroup.add(seg);
+            segments.push(seg);
+          }
+          this.hBondEntries.push({ a: hb.hydrogen, b: hb.acceptor, segments });
+        }
+      }
+
       cylGeo.dispose();
     }
 
@@ -1401,6 +1450,37 @@ export class MoleculeScene {
         }
       }
     }
+
+    // Hydrogen bond dashed cylinders (D–H···A)
+    for (const hEntry of this.hBondEntries) {
+      const aa = this.displacedAtoms[hEntry.a];
+      const ab = this.displacedAtoms[hEntry.b];
+      if (!aa || !ab) continue;
+
+      const p1 = new THREE.Vector3(aa.x, aa.y, aa.z);
+      const p2 = new THREE.Vector3(ab.x, ab.y, ab.z);
+      const dir = new THREE.Vector3().subVectors(p2, p1);
+      const len = dir.length();
+      if (len < 1e-4) continue;
+
+      const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
+      const r = Math.max(0.026, this.settings.bondScale * 0.34);
+      const n = hEntry.segments.length;
+      const marginStart = 0.14;
+      const marginEnd = 0.86;
+      const slot = (marginEnd - marginStart) / n;
+      const dashFrac = 0.48;
+
+      for (let s = 0; s < n; s += 1) {
+        const tMid = marginStart + (s + 0.5) * slot;
+        const segLen = len * slot * dashFrac;
+        const pos = new THREE.Vector3().lerpVectors(p1, p2, tMid);
+        const seg = hEntry.segments[s];
+        seg.position.copy(pos);
+        seg.quaternion.copy(quat);
+        seg.scale.set(r, segLen, r);
+      }
+    }
   }
 
   private getAccentColor(): string {
@@ -1533,7 +1613,8 @@ export class MoleculeScene {
       return;
     }
     const cube = this.cube;
-    const key = `${cube.title}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
+    const isMappedEsp = Boolean(cube.espColorData && cube.espColorRange);
+    const key = `${cube.title}|${cube.kind ?? ''}|${isMappedEsp ? 'm' : 'l'}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
     if (!force && cube === this.lastIsoCube && key === this.lastIsoKey) {
       this.updateIsosurfaceAppearance();
       return;
@@ -1544,7 +1625,7 @@ export class MoleculeScene {
     const isoValue = this.settings.isoValue;
 
     const jobs: Array<{ sign: 1 | -1; colorHex: string }> = [{ sign: 1, colorHex: this.settings.isoPosColor }];
-    if (cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
+    if (!isMappedEsp && cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
 
     void Promise.all(jobs.map((j) => runIsosurfaceInWorker(cube, isoValue, j.sign))).then((results) => {
       if (reqId !== this.isoRequestId) return;
@@ -1552,21 +1633,26 @@ export class MoleculeScene {
       results.forEach((data, idx) => {
         if (data.vertexCount === 0) return;
         const job = jobs[idx];
-        const colorHex = job.sign === 1 ? this.settings.isoPosColor : this.settings.isoNegColor;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
         geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+        const useVertexColors = Boolean(data.colors && data.colors.length === data.vertexCount * 3);
+        if (useVertexColors && data.colors) {
+          geo.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+        }
+        const colorHex = job.sign === 1 ? this.settings.isoPosColor : this.settings.isoNegColor;
         const mat = new THREE.MeshPhysicalMaterial({
-          color: new THREE.Color(colorHex),
+          color: useVertexColors ? new THREE.Color(0xffffff) : new THREE.Color(colorHex),
+          vertexColors: useVertexColors,
           transparent: true,
           opacity: this.settings.isoOpacity,
-          roughness: 0.35,
+          roughness: useVertexColors ? 0.34 : 0.35,
           metalness: 0.02,
           side: THREE.DoubleSide,
           depthWrite: false,
         });
         const mesh = new THREE.Mesh(geo, mat);
-        mesh.userData = { lobeSign: job.sign };
+        mesh.userData = { lobeSign: job.sign, mappedEsp: useVertexColors };
         this.isoGroup.add(mesh);
       });
       this.requestRender();
@@ -1577,6 +1663,7 @@ export class MoleculeScene {
     for (const child of this.isoGroup.children) {
       if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshPhysicalMaterial) {
         child.material.opacity = this.settings.isoOpacity;
+        if (child.userData.mappedEsp) continue;
         if (child.userData.lobeSign === 1) child.material.color.set(this.settings.isoPosColor);
         else if (child.userData.lobeSign === -1) child.material.color.set(this.settings.isoNegColor);
       }
@@ -1609,17 +1696,19 @@ export class MoleculeScene {
         if (this.settings.labelMode === 'index') text = `${idx + 1}`;
         else if (this.settings.labelMode === 'symbol') text = a.element;
         else if (this.settings.labelMode === 'charge') {
-          if (a.charge === undefined) return;
-          text = `${a.charge >= 0 ? '+' : ''}${a.charge.toFixed(2)}`;
+          const q = a.charge ?? this.resolvedCharges[idx];
+          if (q === undefined) return;
+          text = `${q >= 0 ? '+' : ''}${q.toFixed(2)}`;
           kind = 'charge';
         }
+        const qVal = a.charge ?? this.resolvedCharges[idx] ?? 0;
         labels.push({
           id: `atom-${idx}`,
           text,
           x: pr.x,
           y: pr.y,
           kind,
-          color: kind === 'charge' ? (a.charge! >= 0 ? '#3b82f6' : '#ef4444') : undefined,
+          color: kind === 'charge' ? (qVal >= 0 ? '#3b82f6' : '#ef4444') : undefined,
         });
       });
     }

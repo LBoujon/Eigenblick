@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Atom as AtomIcon,
@@ -18,7 +18,7 @@ import {
   Upload,
   Waves,
 } from 'lucide-react';
-import { getElement } from '../chemistry/elements';
+import { getElement, resolveAtomicCharges } from '../chemistry/elements';
 import { DEMOS, type DemoEntry } from '../demos';
 import { t } from '../i18n';
 import {
@@ -291,6 +291,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const ctxAtomElInfo = ctxAtom ? getElement(ctxAtom.element) : null;
   const ctxAtomFrozen =
     ctxMenu && ctxMenu.atomIndex !== null ? frozenAtoms.includes(ctxMenu.atomIndex) : false;
+
+  const chargeLegend = useMemo(() => {
+    if (!settings.colorByCharge || atoms.length === 0) return null;
+    const { charges, isEstimated } = resolveAtomicCharges(atoms, bondsOverride ?? undefined);
+    let maxAbs = 0.15;
+    for (const q of charges) {
+      const a = Math.abs(q);
+      if (a > maxAbs) maxAbs = a;
+    }
+    return { maxAbs, isEstimated };
+  }, [settings.colorByCharge, atoms, bondsOverride]);
 
   return (
     <div
@@ -632,6 +643,36 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {settings.showIso && cube?.espColorRange && (
+        <div className="esp-colorbar" aria-label={t(lang, 'espLegendLabel')}>
+          <div className="esp-colorbar-head">
+            <span>{t(lang, 'espLegendLabel')}</span>
+            <span className="mono-sm">a.u.</span>
+          </div>
+          <div className="esp-colorbar-bar" />
+          <div className="esp-colorbar-ticks mono-sm">
+            <span>{cube.espColorRange[0].toFixed(3)}</span>
+            <span>0.000</span>
+            <span>+{cube.espColorRange[1].toFixed(3)}</span>
+          </div>
+        </div>
+      )}
+
+      {chargeLegend && !(settings.showIso && cube?.espColorRange) && (
+        <div className="esp-colorbar" aria-label={t(lang, 'chargeLegendLabel')}>
+          <div className="esp-colorbar-head">
+            <span>{t(lang, 'chargeLegendLabel')}</span>
+            <span className="mono-sm">{chargeLegend.isEstimated ? 'q (est.)' : 'q (e)'}</span>
+          </div>
+          <div className="esp-colorbar-bar charge-bar" />
+          <div className="esp-colorbar-ticks mono-sm">
+            <span>-{chargeLegend.maxAbs.toFixed(2)}</span>
+            <span>0.00</span>
+            <span>+{chargeLegend.maxAbs.toFixed(2)}</span>
           </div>
         </div>
       )}

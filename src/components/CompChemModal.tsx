@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Copy, Download, Terminal, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Copy, Download, Terminal, Wand2, X } from 'lucide-react';
 import {
   BASIS_SETS,
+  METAL_BASIS_SETS,
   METHOD_GROUPS,
   NO_DISP_METHODS,
   ORCA_ONLY_METHODS,
@@ -9,13 +10,16 @@ import {
   buildCompChemInput,
   isMethodSupportedByEngine,
   type Engine,
+  type IrcDirection,
   type JobType,
+  type MetalBasis,
+  type ScanCoordinateConfig,
   type SolventModel,
   type SpinStates,
 } from '../chemistry/compChemBuilder';
 import { formatXyz, formatZMatrix } from '../chemistry/geometryEdit';
 import { t } from '../i18n';
-import type { Atom, Lang } from '../types';
+import type { Atom, Lang, Measurement } from '../types';
 
 type PreviewTab = 'gaussian' | 'orca' | 'xyz' | 'zmatrix';
 
@@ -27,6 +31,8 @@ interface CompChemModalProps {
   title: string;
   defaultCharge?: number;
   defaultMult?: number;
+  frozenAtoms?: number[];
+  measurements?: Measurement[];
   onNotify: (msg: string) => void;
 }
 
@@ -38,6 +44,8 @@ export function CompChemModal({
   title,
   defaultCharge = 0,
   defaultMult = 1,
+  frozenAtoms = [],
+  measurements = [],
   onNotify,
 }: CompChemModalProps) {
   const [activeTab, setActiveTab] = useState<PreviewTab>('gaussian');
@@ -60,6 +68,19 @@ export function CompChemModal({
   const [memGb, setMemGb] = useState(16);
   const [customText, setCustomText] = useState<string | null>(null);
 
+  // Progressive-disclosure advanced computational options
+  const [ircDirection, setIrcDirection] = useState<IrcDirection>('both');
+  const [ircMaxPoints, setIrcMaxPoints] = useState(30);
+  const [ircStepSize, setIrcStepSize] = useState(10);
+  const [scanMeasId, setScanMeasId] = useState<string>('');
+  const [scanSteps, setScanSteps] = useState(12);
+  const [scanStepSize, setScanStepSize] = useState(0.1);
+  const [includeFrozen, setIncludeFrozen] = useState(true);
+  const [useMixedBasis, setUseMixedBasis] = useState(false);
+  const [metalBasis, setMetalBasis] = useState<MetalBasis>('SDD');
+  const [extraKeywords, setExtraKeywords] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const engine: Engine = activeTab === 'orca' ? 'orca' : 'gaussian';
 
   useEffect(() => {
@@ -70,12 +91,34 @@ export function CompChemModal({
 
   useEffect(() => {
     if (!open) return;
+    if (measurements.length > 0 && !measurements.some((m) => m.id === scanMeasId)) {
+      const first = measurements[0];
+      setScanMeasId(first.id);
+      setScanStepSize(first.kind === 'distance' ? 0.1 : 10);
+    }
+  }, [open, measurements, scanMeasId]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+
+  const activeScanCoord: ScanCoordinateConfig | null = useMemo(() => {
+    if (jobType !== 'scan' || measurements.length === 0) return null;
+    const m = measurements.find((item) => item.id === scanMeasId) ?? measurements[0];
+    if (!m) return null;
+    return {
+      kind: m.kind,
+      atoms: m.atoms,
+      currentValue: m.value,
+      steps: scanSteps,
+      stepSize: scanStepSize,
+    };
+  }, [jobType, measurements, scanMeasId, scanSteps, scanStepSize]);
 
   const built = useMemo(
     () =>
@@ -100,6 +143,15 @@ export function CompChemModal({
         memGb,
         title: title || 'Eigenblick',
         atoms,
+        ircDirection,
+        ircMaxPoints,
+        ircStepSize,
+        scanCoord: activeScanCoord,
+        frozenAtoms,
+        includeFrozen: frozenAtoms.length > 0 && includeFrozen,
+        useMixedBasis,
+        metalBasis,
+        extraKeywords,
       }),
     [
       engine,
@@ -122,6 +174,15 @@ export function CompChemModal({
       memGb,
       title,
       atoms,
+      ircDirection,
+      ircMaxPoints,
+      ircStepSize,
+      activeScanCoord,
+      frozenAtoms,
+      includeFrozen,
+      useMixedBasis,
+      metalBasis,
+      extraKeywords,
     ]
   );
 
@@ -160,9 +221,16 @@ export function CompChemModal({
     setTimeout(() => URL.revokeObjectURL(url), 500);
   };
 
+  const formatMeasLabel = (m: Measurement) => {
+    const tag = m.atoms.map((i) => `${atoms[i]?.element ?? '?'}${i + 1}`).join('–');
+    const val = m.kind === 'distance' ? `${m.value.toFixed(3)} Å` : `${m.value.toFixed(1)}°`;
+    return `${t(lang, m.kind)} ${tag} (${val})`;
+  };
+
   const isInputTab = activeTab === 'gaussian' || activeTab === 'orca';
   const unsupported = isInputTab && !isMethodSupportedByEngine(functional, engine);
   const isTddft = jobType === 'tddft' || jobType === 'opt_s1';
+  const eCheck = built.electronCheck;
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -179,8 +247,8 @@ export function CompChemModal({
             <div>
               <div className="cc-eyebrow">
                 {lang === 'es'
-                  ? `QUÍMICA COMPUTACIONAL · ${atoms.length} ÁTOMOS`
-                  : `COMPUTATIONAL CHEMISTRY · ${atoms.length} ATOMS`}
+                  ? `QUÍMICA COMPUTACIONAL · ${atoms.length} ÁTOMOS · ${eCheck.totalElectrons} e⁻`
+                  : `COMPUTATIONAL CHEMISTRY · ${atoms.length} ATOMS · ${eCheck.totalElectrons} e⁻`}
               </div>
               <h2>{t(lang, 'compChemTitle')}</h2>
             </div>
@@ -190,7 +258,6 @@ export function CompChemModal({
           </button>
         </div>
 
-        {/* Radicraft-style full-width mode tabs */}
         <div className="settings-tabs">
           <button
             type="button"
@@ -222,7 +289,6 @@ export function CompChemModal({
           </button>
         </div>
 
-        {/* Vertical stacked body (exact Radicraft layout: controls on top, full-width preview at bottom) */}
         <div className="compchem-stack-body">
           {isInputTab && (
             <div className="cc-form-area">
@@ -232,6 +298,9 @@ export function CompChemModal({
                   <select value={jobType} onChange={(e) => { setJobType(e.target.value as JobType); setCustomText(null); }}>
                     <option value="opt_freq">{lang === 'es' ? 'Optimización + Frecuencias (S₀)' : 'Optimization + Frequencies (S₀)'}</option>
                     <option value="opt">{lang === 'es' ? 'Solo Optimización (S₀)' : 'Optimization only (S₀)'}</option>
+                    <option value="ts">{lang === 'es' ? 'Estado de Transición (TS + Freq)' : 'Transition State (TS + Freq)'}</option>
+                    <option value="irc">{lang === 'es' ? 'IRC (Coordenada de reacción)' : 'IRC (Reaction path)'}</option>
+                    <option value="scan">{lang === 'es' ? 'Scan relajado (desde medición 3D)' : 'Relaxed Scan (from 3D measurement)'}</option>
                     <option value="sp">{lang === 'es' ? 'Single Point (Energía)' : 'Single Point (Energy)'}</option>
                     <option value="tddft">{lang === 'es' ? 'TD-DFT (Absorción / UV-Vis)' : 'TD-DFT (Absorption / UV-Vis)'}</option>
                     <option value="opt_s1">{lang === 'es' ? 'Optimización S₁ (Emisión)' : 'Excited-state Opt (S₁)'}</option>
@@ -289,7 +358,14 @@ export function CompChemModal({
                   </label>
                   <label className="cc-field">
                     <span>{t(lang, 'ccMult')}</span>
-                    <input type="number" min={1} max={11} value={mult} onChange={(e) => { setMult(Math.max(1, Number(e.target.value))); setCustomText(null); }} />
+                    <input
+                      type="number"
+                      min={1}
+                      max={11}
+                      className={!eCheck.isParityValid ? 'input-warn' : undefined}
+                      value={mult}
+                      onChange={(e) => { setMult(Math.max(1, Number(e.target.value))); setCustomText(null); }}
+                    />
                   </label>
                   <label className="cc-field">
                     <span>CPU</span>
@@ -300,6 +376,70 @@ export function CompChemModal({
                     <input type="number" min={1} max={512} value={memGb} onChange={(e) => { setMemGb(Math.max(1, Number(e.target.value))); setCustomText(null); }} />
                   </label>
                 </div>
+
+                {/* Contextual IRC parameters */}
+                {jobType === 'irc' && (
+                  <div className="cc-grid-3">
+                    <label className="cc-field">
+                      <span>{t(lang, 'ccIrcDirection')}</span>
+                      <select value={ircDirection} onChange={(e) => { setIrcDirection(e.target.value as IrcDirection); setCustomText(null); }}>
+                        <option value="both">{t(lang, 'ccIrcBoth')}</option>
+                        <option value="forward">{t(lang, 'ccIrcForward')}</option>
+                        <option value="reverse">{t(lang, 'ccIrcReverse')}</option>
+                      </select>
+                    </label>
+                    <label className="cc-field">
+                      <span>{t(lang, 'ccIrcPoints')}</span>
+                      <input type="number" min={5} max={200} value={ircMaxPoints} onChange={(e) => { setIrcMaxPoints(Math.max(5, Number(e.target.value))); setCustomText(null); }} />
+                    </label>
+                    <label className="cc-field">
+                      <span>StepSize</span>
+                      <input type="number" min={1} max={50} value={ircStepSize} onChange={(e) => { setIrcStepSize(Math.max(1, Number(e.target.value))); setCustomText(null); }} />
+                    </label>
+                  </div>
+                )}
+
+                {/* Contextual Relaxed Scan parameters from 3D measurements */}
+                {jobType === 'scan' && (
+                  measurements.length > 0 ? (
+                    <div className="cc-grid-3">
+                      <label className="cc-field">
+                        <span>{t(lang, 'ccScanCoord')}</span>
+                        <select
+                          value={scanMeasId || measurements[0]?.id}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            setScanMeasId(nextId);
+                            const picked = measurements.find((m) => m.id === nextId);
+                            if (picked) setScanStepSize(picked.kind === 'distance' ? 0.1 : 10);
+                            setCustomText(null);
+                          }}
+                        >
+                          {measurements.map((m) => (
+                            <option key={m.id} value={m.id}>{formatMeasLabel(m)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="cc-field">
+                        <span>{t(lang, 'ccScanSteps')}</span>
+                        <input type="number" min={1} max={100} value={scanSteps} onChange={(e) => { setScanSteps(Math.max(1, Number(e.target.value))); setCustomText(null); }} />
+                      </label>
+                      <label className="cc-field">
+                        <span>
+                          {t(lang, 'ccScanStepSize')} ({activeScanCoord?.kind === 'distance' ? 'Å' : '°'})
+                        </span>
+                        <input
+                          type="number"
+                          step={activeScanCoord?.kind === 'distance' ? 0.05 : 5}
+                          value={scanStepSize}
+                          onChange={(e) => { setScanStepSize(Number(e.target.value)); setCustomText(null); }}
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="cc-inline-hint">{t(lang, 'ccScanNoMeas')}</div>
+                  )
+                )}
 
                 {isTddft && (
                   <div className="cc-grid-4">
@@ -339,6 +479,31 @@ export function CompChemModal({
                   <input type="checkbox" checked={counterpoise} onChange={(e) => { setCounterpoise(e.target.checked); setCustomText(null); }} />
                   <span>Counterpoise BSSE</span>
                 </label>
+
+                {/* Shown only if frozen atoms exist in the 3D scene */}
+                {frozenAtoms.length > 0 && (
+                  <label className="pop-check">
+                    <input
+                      type="checkbox"
+                      checked={includeFrozen}
+                      onChange={(e) => { setIncludeFrozen(e.target.checked); setCustomText(null); }}
+                    />
+                    <span>{t(lang, 'ccIncludeFrozen')} ({frozenAtoms.length})</span>
+                  </label>
+                )}
+
+                {/* Shown only when transition/heavy metals are detected */}
+                {eCheck.hasMetals && (
+                  <label className="pop-check">
+                    <input
+                      type="checkbox"
+                      checked={useMixedBasis}
+                      onChange={(e) => { setUseMixedBasis(e.target.checked); setCustomText(null); }}
+                    />
+                    <span>{t(lang, 'ccMixedBasis')} ({eCheck.metalElements.join(', ')})</span>
+                  </label>
+                )}
+
                 {isTddft && (
                   <>
                     <label className="pop-check">
@@ -357,14 +522,61 @@ export function CompChemModal({
                     )}
                   </>
                 )}
+
+                <button
+                  type="button"
+                  className="cc-adv-toggle"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                >
+                  {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>{t(lang, 'ccAdvanced')}</span>
+                </button>
               </div>
 
+              {/* Metal basis picker shown right away only when GenECP is checked */}
+              {eCheck.hasMetals && useMixedBasis && (
+                <div className="cc-grid-2">
+                  <label className="cc-field">
+                    <span>{t(lang, 'ccMetalBasisLabel')} ({eCheck.metalElements.join(', ')})</span>
+                    <select value={metalBasis} onChange={(e) => { setMetalBasis(e.target.value as MetalBasis); setCustomText(null); }}>
+                      {METAL_BASIS_SETS.map((mb) => <option key={mb} value={mb}>{mb}</option>)}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {/* Collapsed Advanced block for extra keywords */}
+              {showAdvanced && (
+                <div className="cc-advanced-box">
+                  <label className="cc-field">
+                    <span>{t(lang, 'ccExtraKeywords')}</span>
+                    <input
+                      type="text"
+                      value={extraKeywords}
+                      placeholder={engine === 'gaussian' ? 'SCF=XQC Int=UltraFine MaxDisk=50GB' : 'SlowConv VeryTightOpt DEFGRID3'}
+                      onChange={(e) => { setExtraKeywords(e.target.value); setCustomText(null); }}
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* Warnings + 1-click spin parity fixer */}
               {built.warnings.length > 0 && (
                 <div className="cc-warnings">
                   {built.warnings.map((w, idx) => (
                     <div key={idx} className="cc-warn-item">
                       <AlertTriangle size={14} />
                       <span>{w}</span>
+                      {!eCheck.isParityValid && idx === 0 && (
+                        <button
+                          type="button"
+                          className="cc-fix-btn"
+                          onClick={() => { setMult(eCheck.suggestedMult); setCustomText(null); }}
+                        >
+                          <Wand2 size={12} />
+                          <span>{t(lang, 'ccFixMult')} ({eCheck.suggestedMult})</span>
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -372,7 +584,6 @@ export function CompChemModal({
             </div>
           )}
 
-          {/* Full-width XYZ / Z-Matrix / Input preview at bottom (exact Radicraft layout) */}
           <div className="cc-bottom-preview">
             <div className="cc-preview-head">
               <span className="settings-card-title">

@@ -7,12 +7,15 @@ import {
   ChevronUp,
   Download,
   FileSpreadsheet,
+  Orbit,
   Pause,
   Play,
+  Radio,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { convertEnergy, energyUnitLabel, formatEnergy } from '../chemistry/units';
+import { formatMoTag } from '../chemistry/moEvaluator';
+import { convertEnergy, energyUnitLabel, formatEnergy, HARTREE_TO_EV } from '../chemistry/units';
 import { downloadCsv, downloadSvg, sanitizeFilename } from '../export/dataExport';
 import { t } from '../i18n';
 import type { ChemDataset, DrawerTab, EnergyUnit, Lang } from '../types';
@@ -32,6 +35,9 @@ interface BottomDrawerProps {
   onChangeEnergyUnit: (u: EnergyUnit) => void;
   activeModeIndex: number | null;
   onSelectMode: (idx: number | null) => void;
+  selectedAtoms?: number[];
+  onSelectAtom?: (atomIdx: number) => void;
+  onSelectMo?: (moIndex: number) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -75,16 +81,28 @@ export function BottomDrawer({
   onChangeEnergyUnit,
   activeModeIndex,
   onSelectMode,
+  selectedAtoms = [],
+  onSelectAtom,
+  onSelectMo,
   onNotify,
 }: BottomDrawerProps) {
   const [hoverPesIdx, setHoverPesIdx] = useState<number | null>(null);
   const [hoverModeIdx, setHoverModeIdx] = useState<number | null>(null);
   const [hoverUvIdx, setHoverUvIdx] = useState<number | null>(null);
+  const [hoverNmrIdx, setHoverNmrIdx] = useState<number | null>(null);
+  const [hoverMoIdx, setHoverMoIdx] = useState<number | null>(null);
   const [irFwhm, setIrFwhm] = useState<number>(35);
+  const [nmrNucleus, setNmrNucleus] = useState<'H' | 'C'>('H');
+  const [tmsRefH, setTmsRefH] = useState<number>(31.88);
+  const [tmsRefC, setTmsRefC] = useState<number>(182.4);
+  const [nmrWidthPpm, setNmrWidthPpm] = useState<number>(0.15);
+  const [moWindow, setMoWindow] = useState<number>(6);
 
   const hasPes = dataset.frames.length > 1;
   const hasIr = dataset.modes.length > 0;
   const hasUv = dataset.excitedStates.length > 0;
+  const hasNmr = Boolean(dataset.nmrShieldings && dataset.nmrShieldings.length > 0);
+  const hasMo = Boolean(dataset.orbitalBasis && dataset.orbitalBasis.mos.length > 0);
 
   // Compute effective tab so it always points to an available dataset section
   const activeTab: DrawerTab =
@@ -94,11 +112,19 @@ export function BottomDrawer({
         ? 'ir'
         : tab === 'uv' && hasUv
           ? 'uv'
-          : hasPes
-            ? 'pes'
-            : hasIr
-              ? 'ir'
-              : 'uv';
+          : tab === 'nmr' && hasNmr
+            ? 'nmr'
+            : tab === 'mo' && hasMo
+              ? 'mo'
+              : hasPes
+                ? 'pes'
+                : hasIr
+                  ? 'ir'
+                  : hasUv
+                    ? 'uv'
+                    : hasNmr
+                      ? 'nmr'
+                      : 'mo';
 
   // ── PES Data ──────────────────────────────────────────────────────────
   const pesData = useMemo(() => {
@@ -275,7 +301,165 @@ export function BottomDrawer({
     };
   }, [dataset.excitedStates, hasUv]);
 
-  if (!hasPes && !hasIr && !hasUv) {
+  // ── GIAO NMR Spectrum Data (1H: 12 -> 0 ppm, 13C: 220 -> 0 ppm) ───────
+  const nmrData = useMemo(() => {
+    const shieldings = dataset.nmrShieldings ?? [];
+    if (shieldings.length === 0) return null;
+    const hasH = shieldings.some((s) => s.element === 'H');
+    const hasC = shieldings.some((s) => s.element === 'C');
+    const effectiveNucleus: 'H' | 'C' =
+      nmrNucleus === 'H' && hasH ? 'H' : nmrNucleus === 'C' && hasC ? 'C' : hasH ? 'H' : 'C';
+    const tmsRef = effectiveNucleus === 'H' ? tmsRefH : tmsRefC;
+    const fwhm = effectiveNucleus === 'H' ? nmrWidthPpm : nmrWidthPpm * 10;
+    const gamma = Math.max(0.02, fwhm / 2);
+
+    const peaks = shieldings
+      .filter((s) => s.element === effectiveNucleus)
+      .map((s) => ({
+        ...s,
+        shiftPpm: tmsRef - s.isotropicPpm,
+      }))
+      .sort((a, b) => b.shiftPpm - a.shiftPpm);
+
+    const shifts = peaks.map((p) => p.shiftPpm);
+    const defaultLeft = effectiveNucleus === 'H' ? 12 : 220;
+    const xLeft =
+      shifts.length > 0
+        ? Math.max(defaultLeft, Math.ceil((Math.max(...shifts) + (effectiveNucleus === 'H' ? 1 : 15)) / (effectiveNucleus === 'H' ? 2 : 20)) * (effectiveNucleus === 'H' ? 2 : 20))
+        : defaultLeft;
+    const xRight =
+      shifts.length > 0 && Math.min(...shifts) < 0
+        ? Math.floor((Math.min(...shifts) - (effectiveNucleus === 'H' ? 0.5 : 10)) / (effectiveNucleus === 'H' ? 1 : 10)) * (effectiveNucleus === 'H' ? 1 : 10)
+        : 0;
+
+    const samples = 300;
+    const curvePts: { ppm: number; val: number }[] = [];
+    let maxCurve = 1;
+    for (let i = 0; i <= samples; i += 1) {
+      const ppm = xLeft - ((xLeft - xRight) * i) / samples;
+      let sum = 0;
+      for (const p of peaks) {
+        const d = ppm - p.shiftPpm;
+        sum += (gamma * gamma) / (d * d + gamma * gamma);
+      }
+      if (sum > maxCurve) maxCurve = sum;
+      curvePts.push({ ppm, val: sum });
+    }
+
+    const yMax = maxCurve * 1.15;
+    const xToPx = (ppm: number) => PAD.left + ((xLeft - ppm) / Math.max(1e-3, xLeft - xRight)) * PLOT_W;
+    const yToPx = (val: number) => PAD.top + PLOT_H - (val / yMax) * PLOT_H;
+
+    const pathD = curvePts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${xToPx(p.ppm).toFixed(2)} ${yToPx(p.val).toFixed(2)}`)
+      .join(' ');
+    const areaD = `${pathD} L ${xToPx(xRight).toFixed(2)} ${(PAD.top + PLOT_H).toFixed(2)} L ${xToPx(xLeft).toFixed(2)} ${(PAD.top + PLOT_H).toFixed(2)} Z`;
+
+    const tickStep = effectiveNucleus === 'H' ? 2 : 20;
+    const xTicks: number[] = [];
+    for (let ppm = Math.floor(xLeft / tickStep) * tickStep; ppm >= xRight; ppm -= tickStep) {
+      xTicks.push(ppm);
+    }
+
+    return {
+      effectiveNucleus,
+      hasH,
+      hasC,
+      tmsRef,
+      fwhm,
+      peaks,
+      xLeft,
+      xRight,
+      yMax,
+      xToPx,
+      yToPx,
+      pathD,
+      areaD,
+      xTicks,
+    };
+  }, [dataset.nmrShieldings, nmrNucleus, tmsRefH, tmsRefC, nmrWidthPpm]);
+
+  // ── MO Energy-Level Diagram Data ──────────────────────────────────────
+  const moData = useMemo(() => {
+    const basis = dataset.orbitalBasis;
+    if (!basis || basis.mos.length === 0) return null;
+    const homoIdx = basis.homoIndex ?? basis.mos.reduce((acc, m, i) => (m.occ > 0 ? i : acc), -1);
+    const total = basis.mos.length;
+    const start = moWindow >= 999 || homoIdx < 0 ? 0 : Math.max(0, homoIdx - moWindow);
+    const end = moWindow >= 999 || homoIdx < 0 ? total - 1 : Math.min(total - 1, homoIdx + 1 + moWindow);
+
+    const slice = basis.mos.slice(start, end + 1).map((mo, localIdx) => {
+      const arrIdx = start + localIdx;
+      const eEv = mo.energyHa * HARTREE_TO_EV;
+      const tag = formatMoTag(arrIdx, basis.homoIndex);
+      return {
+        arrIdx,
+        mo,
+        eEv,
+        tag,
+        isOcc: mo.occ > 0,
+        isHomo: arrIdx === homoIdx,
+        isLumo: homoIdx >= 0 && arrIdx === homoIdx + 1,
+      };
+    });
+
+    const energies = slice.map((s) => s.eEv);
+    let yMin = Math.min(...energies);
+    let yMax = Math.max(...energies);
+    const span = Math.max(1.5, yMax - yMin);
+    yMin -= span * 0.14;
+    yMax += span * 0.14;
+
+    const yToPx = (ev: number) => PAD.top + PLOT_H - ((ev - yMin) / Math.max(1e-6, yMax - yMin)) * PLOT_H;
+
+    // Group near-degenerate orbitals (within 0.18 eV) horizontally so bars never overlap
+    const occLevels = slice.filter((s) => s.isOcc);
+    const virtLevels = slice.filter((s) => !s.isOcc);
+    const layoutColumn = (items: typeof slice, centerX: number, maxBarW: number) => {
+      const groups: (typeof slice)[] = [];
+      for (const item of items) {
+        const last = groups[groups.length - 1];
+        if (last && Math.abs(last[0].eEv - item.eEv) < 0.22 && last.length < 4) {
+          last.push(item);
+        } else {
+          groups.push([item]);
+        }
+      }
+      const positioned: Array<(typeof slice)[number] & { x1: number; x2: number; y: number }> = [];
+      for (const grp of groups) {
+        const gap = 10;
+        const w = Math.min(maxBarW, (maxBarW * 1.45 - gap * (grp.length - 1)) / grp.length);
+        const totalW = grp.length * w + (grp.length - 1) * gap;
+        const left = centerX - totalW / 2;
+        grp.forEach((item, gi) => {
+          const x1 = left + gi * (w + gap);
+          positioned.push({ ...item, x1, x2: x1 + w, y: yToPx(item.eEv) });
+        });
+      }
+      return positioned;
+    };
+
+    const occPositioned = layoutColumn(occLevels, PAD.left + PLOT_W * 0.28, 120);
+    const virtPositioned = layoutColumn(virtLevels, PAD.left + PLOT_W * 0.72, 120);
+    const allLevels = [...occPositioned, ...virtPositioned];
+
+    const homoItem = allLevels.find((l) => l.isHomo) ?? null;
+    const lumoItem = allLevels.find((l) => l.isLumo) ?? null;
+    const gapEv = homoItem && lumoItem ? lumoItem.eEv - homoItem.eEv : dataset.summary.homoLumoGapEv;
+
+    return {
+      allLevels,
+      homoItem,
+      lumoItem,
+      gapEv,
+      yMin,
+      yMax,
+      yToPx,
+      yTicks: niceTicks(yMin, yMax, 4),
+    };
+  }, [dataset.orbitalBasis, dataset.summary.homoLumoGapEv, moWindow]);
+
+  if (!hasPes && !hasIr && !hasUv && !hasNmr && !hasMo) {
     return null;
   }
 
@@ -410,6 +594,81 @@ export function BottomDrawer({
 </svg>`;
       downloadSvg(`${baseName}_uvvis.svg`, svg);
       onNotify?.(t(lang, 'exportedSvgToast'));
+      return;
+    }
+
+    if (activeTab === 'nmr' && nmrData) {
+      const sx = (ppm: number) => padL + ((nmrData.xLeft - ppm) / Math.max(1e-3, nmrData.xLeft - nmrData.xRight)) * pw;
+      const sy = (val: number) => padT + ph - (val / nmrData.yMax) * ph;
+      const gamma = Math.max(0.02, nmrData.fwhm / 2);
+      const samples = 300;
+      const pts: string[] = [];
+      for (let i = 0; i <= samples; i += 1) {
+        const ppm = nmrData.xLeft - ((nmrData.xLeft - nmrData.xRight) * i) / samples;
+        let sum = 0;
+        for (const p of nmrData.peaks) {
+          const d = ppm - p.shiftPpm;
+          sum += (gamma * gamma) / (d * d + gamma * gamma);
+        }
+        pts.push(`${i === 0 ? 'M' : 'L'} ${sx(ppm).toFixed(2)} ${sy(sum).toFixed(2)}`);
+      }
+      const xTicksSvg = nmrData.xTicks.map((ppm) => {
+        const x = sx(ppm);
+        return `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + ph}" stroke="${grid}" stroke-width="1"/>
+          <text x="${x.toFixed(1)}" y="${padT + ph + 16}" text-anchor="middle" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${ppm}</text>`;
+      }).join('');
+      const sticksSvg = nmrData.peaks.map((p) => {
+        const x = sx(p.shiftPpm);
+        const y = sy(1);
+        return `<line x1="${x.toFixed(1)}" y1="${(padT + ph).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.4"/>`;
+      }).join('');
+      const nucLabel = nmrData.effectiveNucleus === 'H' ? '¹H' : '¹³C';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <rect width="${W}" height="${H}" fill="#ffffff"/>
+  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${nucLabel} NMR (GIAO, TMS = ${nmrData.tmsRef.toFixed(2)} ppm)</text>
+  ${xTicksSvg}
+  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
+  <line x1="${padL}" y1="${padT + ph}" x2="${W - padR}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
+  ${sticksSvg}
+  <path d="${pts.join(' ')}" fill="none" stroke="${accent}" stroke-width="2" stroke-linejoin="round"/>
+  <text x="${padL + pw / 2}" y="${H - 10}" text-anchor="middle" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'nmrShiftAxis'))}</text>
+  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'nmrIntensityAxis'))}</text>
+</svg>`;
+      downloadSvg(`${baseName}_${nmrData.effectiveNucleus === 'H' ? '1H' : '13C'}_nmr.svg`, svg);
+      onNotify?.(t(lang, 'exportedSvgToast'));
+      return;
+    }
+
+    if (activeTab === 'mo' && moData) {
+      const sy = (ev: number) => padT + ph - ((ev - moData.yMin) / Math.max(1e-6, moData.yMax - moData.yMin)) * ph;
+      const scaleX = (px: number) => padL + ((px - PAD.left) / PLOT_W) * pw;
+      const yTicksSvg = moData.yTicks.map((tick) => {
+        const y = sy(tick);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="${grid}" stroke-width="1"/>
+          <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${muted}" font-size="11" font-family="IBM Plex Mono, monospace">${tick.toFixed(1)}</text>`;
+      }).join('');
+      const levelsSvg = moData.allLevels.map((lvl) => {
+        const x1 = scaleX(lvl.x1);
+        const x2 = scaleX(lvl.x2);
+        const y = sy(lvl.eEv);
+        const col = lvl.isOcc ? accent : '#64748b';
+        const dash = lvl.isOcc ? '' : ' stroke-dasharray="5 3"';
+        const label = (lvl.isHomo || lvl.isLumo)
+          ? `<text x="${((x1 + x2) / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="10.5" font-weight="700" font-family="IBM Plex Mono, monospace">${escapeXml(lvl.tag)} (${lvl.eEv.toFixed(2)} eV)</text>`
+          : '';
+        return `<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col}" stroke-width="${lvl.isHomo || lvl.isLumo ? 3 : 2}"${dash}/>${label}`;
+      }).join('');
+      const gapText = moData.gapEv !== undefined ? ` (ΔE = ${moData.gapEv.toFixed(2)} eV)` : '';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <rect width="${W}" height="${H}" fill="#ffffff"/>
+  <text x="${padL}" y="24" fill="${ink}" font-size="14" font-weight="700" font-family="DM Sans, sans-serif">${escapeXml(dataset.name)} — ${escapeXml(t(lang, 'tabMo'))}${escapeXml(gapText)}</text>
+  ${yTicksSvg}
+  <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="${muted}" stroke-width="1.2"/>
+  ${levelsSvg}
+  <text x="18" y="${padT + ph / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + ph / 2})" fill="${ink}" font-size="12" font-weight="600" font-family="DM Sans, sans-serif">${escapeXml(t(lang, 'moEnergyAxis'))}</text>
+</svg>`;
+      downloadSvg(`${baseName}_mo_levels.svg`, svg);
+      onNotify?.(t(lang, 'exportedSvgToast'));
     }
   };
 
@@ -455,6 +714,39 @@ export function BottomDrawer({
           s.wavelengthNm.toFixed(2),
           s.oscillatorStrength.toFixed(5),
           s.label ?? '',
+        ])
+      );
+      onNotify?.(t(lang, 'exportedCsvToast'));
+      return;
+    }
+    if (activeTab === 'nmr' && nmrData) {
+      downloadCsv(
+        `${baseName}_${nmrData.effectiveNucleus === 'H' ? '1H' : '13C'}_nmr.csv`,
+        ['Atom_Index', 'Element', 'Isotropic_Shielding_ppm', 'Anisotropy_ppm', 'TMS_Ref_ppm', 'Chemical_Shift_ppm'],
+        nmrData.peaks.map((p) => [
+          p.atomIndex + 1,
+          p.element,
+          p.isotropicPpm.toFixed(4),
+          p.anisotropyPpm !== undefined ? p.anisotropyPpm.toFixed(4) : '',
+          nmrData.tmsRef.toFixed(2),
+          p.shiftPpm.toFixed(4),
+        ])
+      );
+      onNotify?.(t(lang, 'exportedCsvToast'));
+      return;
+    }
+    if (activeTab === 'mo' && dataset.orbitalBasis) {
+      const basis = dataset.orbitalBasis;
+      downloadCsv(
+        `${baseName}_mo_levels.csv`,
+        ['MO_Index', 'Tag', 'Spin', 'Occupancy', 'Energy_Ha', 'Energy_eV'],
+        basis.mos.map((mo, idx) => [
+          mo.index,
+          formatMoTag(idx, basis.homoIndex),
+          mo.spin ?? 'Alpha',
+          mo.occ.toFixed(2),
+          mo.energyHa.toFixed(6),
+          (mo.energyHa * HARTREE_TO_EV).toFixed(4),
         ])
       );
       onNotify?.(t(lang, 'exportedCsvToast'));
@@ -521,6 +813,36 @@ export function BottomDrawer({
               <span>{t(lang, 'tabUv')}</span>
             </button>
           )}
+          {hasNmr && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'nmr'}
+              className={`drawer-tab ${activeTab === 'nmr' ? 'active' : ''}`}
+              onClick={() => {
+                onChangeTab('nmr');
+                if (!open) onToggleOpen();
+              }}
+            >
+              <Radio size={13} />
+              <span>{t(lang, 'tabNmr')}</span>
+            </button>
+          )}
+          {hasMo && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'mo'}
+              className={`drawer-tab ${activeTab === 'mo' ? 'active' : ''}`}
+              onClick={() => {
+                onChangeTab('mo');
+                if (!open) onToggleOpen();
+              }}
+            >
+              <Orbit size={13} />
+              <span>{t(lang, 'tabMo')}</span>
+            </button>
+          )}
         </div>
 
         <div className="drawer-controls">
@@ -581,6 +903,70 @@ export function BottomDrawer({
                 <option value={18}>18 cm⁻¹</option>
                 <option value={35}>35 cm⁻¹</option>
                 <option value={60}>60 cm⁻¹</option>
+              </select>
+            </label>
+          )}
+
+          {activeTab === 'nmr' && nmrData && (
+            <>
+              <div className="seg-group">
+                <button
+                  type="button"
+                  className={`seg-btn ${nmrData.effectiveNucleus === 'H' ? 'active' : ''}`}
+                  disabled={!nmrData.hasH}
+                  onClick={() => setNmrNucleus('H')}
+                >
+                  ¹H
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${nmrData.effectiveNucleus === 'C' ? 'active' : ''}`}
+                  disabled={!nmrData.hasC}
+                  onClick={() => setNmrNucleus('C')}
+                >
+                  ¹³C
+                </button>
+              </div>
+              <label className="drawer-inline-ctrl" title={t(lang, 'nmrTmsRefHint')}>
+                <span>TMS σ</span>
+                <input
+                  type="number"
+                  step={0.1}
+                  className="drawer-num-input mono-sm"
+                  value={nmrData.effectiveNucleus === 'H' ? tmsRefH : tmsRefC}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (!Number.isFinite(v)) return;
+                    if (nmrData.effectiveNucleus === 'H') setTmsRefH(v);
+                    else setTmsRefC(v);
+                  }}
+                />
+              </label>
+              <select
+                className="drawer-select"
+                aria-label={t(lang, 'irFwhm')}
+                value={nmrWidthPpm}
+                onChange={(e) => setNmrWidthPpm(Number(e.target.value))}
+              >
+                <option value={0.08}>{nmrData.effectiveNucleus === 'H' ? '0.08 ppm' : '0.8 ppm'}</option>
+                <option value={0.15}>{nmrData.effectiveNucleus === 'H' ? '0.15 ppm' : '1.5 ppm'}</option>
+                <option value={0.3}>{nmrData.effectiveNucleus === 'H' ? '0.30 ppm' : '3.0 ppm'}</option>
+              </select>
+            </>
+          )}
+
+          {activeTab === 'mo' && moData && (
+            <label className="drawer-inline-ctrl">
+              <span>{t(lang, 'moWindowLabel')}</span>
+              <select
+                className="drawer-select"
+                value={moWindow}
+                onChange={(e) => setMoWindow(Number(e.target.value))}
+              >
+                <option value={4}>±4</option>
+                <option value={6}>±6</option>
+                <option value={10}>±10</option>
+                <option value={999}>{t(lang, 'moWindowAll')}</option>
               </select>
             </label>
           )}
@@ -854,6 +1240,198 @@ export function BottomDrawer({
                         y2={y}
                         className={`ir-stick ${isHovered ? 'active' : ''}`}
                       />
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
+
+          {/* GIAO NMR Spectrum SVG */}
+          {activeTab === 'nmr' && nmrData && (
+            <div className="chart-stage">
+              <div className="chart-readout">
+                <span className="mono-sm">
+                  {hoverNmrIdx !== null && nmrData.peaks[hoverNmrIdx]
+                    ? `${nmrData.peaks[hoverNmrIdx].element}${nmrData.peaks[hoverNmrIdx].atomIndex + 1} · δ = ${nmrData.peaks[hoverNmrIdx].shiftPpm.toFixed(2)} ppm · σ = ${nmrData.peaks[hoverNmrIdx].isotropicPpm.toFixed(2)} ppm`
+                    : `${nmrData.effectiveNucleus === 'H' ? '¹H' : '¹³C'} NMR · ${nmrData.peaks.length} ${t(lang, 'nmrSignalsCount')}`}
+                </span>
+                <span className="chart-hint">{t(lang, 'nmrClickPeakHint')}</span>
+              </div>
+
+              {nmrData.peaks.length === 0 ? (
+                <div className="chart-empty-state">{t(lang, 'nmrNoSignals')}</div>
+              ) : (
+                <svg
+                  className="chart-svg"
+                  viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+                  preserveAspectRatio="none"
+                  onMouseLeave={() => setHoverNmrIdx(null)}
+                >
+                  <defs>
+                    <linearGradient id="nmrFillGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.2" />
+                      <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
+                    </linearGradient>
+                  </defs>
+
+                  {nmrData.xTicks.map((ppm, i) => {
+                    const x = nmrData.xToPx(ppm);
+                    return (
+                      <g key={i}>
+                        <line x1={x} y1={PAD.top} x2={x} y2={PAD.top + PLOT_H} className="chart-grid-line" />
+                        <text x={x} y={PAD.top + PLOT_H + 17} textAnchor="middle" className="chart-tick">
+                          {ppm}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  <line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} className="chart-axis" />
+                  <line x1={PAD.left} y1={PAD.top + PLOT_H} x2={CHART_W - PAD.right} y2={PAD.top + PLOT_H} className="chart-axis" />
+
+                  <path d={nmrData.areaD} fill="url(#nmrFillGrad)" />
+                  <path d={nmrData.pathD} fill="none" stroke="var(--accent)" strokeWidth={1.8} strokeLinejoin="round" />
+
+                  {nmrData.peaks.map((p, idx) => {
+                    const x = nmrData.xToPx(p.shiftPpm);
+                    const y = nmrData.yToPx(1);
+                    const isSelected = selectedAtoms.includes(p.atomIndex);
+                    const isHovered = hoverNmrIdx === idx;
+                    return (
+                      <g
+                        key={`${p.atomIndex}-${idx}`}
+                        className="chart-point-hit"
+                        onMouseEnter={() => setHoverNmrIdx(idx)}
+                        onClick={() => onSelectAtom?.(p.atomIndex)}
+                      >
+                        <rect x={x - 7} y={PAD.top} width={14} height={PLOT_H} fill="transparent" />
+                        <line
+                          x1={x}
+                          y1={PAD.top + PLOT_H}
+                          x2={x}
+                          y2={y}
+                          className={`ir-stick ${isSelected ? 'active' : isHovered ? 'hovered' : ''}`}
+                        />
+                        {(isSelected || isHovered) && (
+                          <>
+                            <circle cx={x} cy={y} r={3.5} fill="var(--accent)" />
+                            <text x={x} y={Math.max(PAD.top + 10, y - 6)} textAnchor="middle" className="chart-tick">
+                              {p.element}{p.atomIndex + 1}
+                            </text>
+                          </>
+                        )}
+                      </g>
+                    );
+                  })}
+
+                  <text x={PAD.left + PLOT_W / 2} y={CHART_H - 4} textAnchor="middle" className="chart-axis-label">
+                    {t(lang, 'nmrShiftAxis')}
+                  </text>
+                </svg>
+              )}
+            </div>
+          )}
+
+          {/* Interactive MO Energy-Level Diagram */}
+          {activeTab === 'mo' && moData && (
+            <div className="chart-stage">
+              <div className="chart-readout">
+                <span className="mono-sm">
+                  {hoverMoIdx !== null && moData.allLevels[hoverMoIdx]
+                    ? `${moData.allLevels[hoverMoIdx].tag} · MO ${moData.allLevels[hoverMoIdx].mo.index} · ${moData.allLevels[hoverMoIdx].eEv.toFixed(2)} eV · occ ${moData.allLevels[hoverMoIdx].mo.occ.toFixed(0)}`
+                    : moData.gapEv !== undefined
+                      ? `ΔE (HOMO–LUMO) = ${moData.gapEv.toFixed(2)} eV`
+                      : `${dataset.orbitalBasis?.mos.length ?? 0} MOs`}
+                </span>
+                <span className="chart-hint">{t(lang, 'moClickLevelHint')}</span>
+              </div>
+
+              <svg
+                className="chart-svg"
+                viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+                preserveAspectRatio="none"
+                onMouseLeave={() => setHoverMoIdx(null)}
+              >
+                {moData.yTicks.map((tick, i) => {
+                  const y = moData.yToPx(tick);
+                  return (
+                    <g key={i}>
+                      <line x1={PAD.left} y1={y} x2={CHART_W - PAD.right} y2={y} className="chart-grid-line" />
+                      <text x={PAD.left - 8} y={y + 4} textAnchor="end" className="chart-tick">
+                        {tick.toFixed(1)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                <line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} className="chart-axis" />
+
+                {/* Column headers */}
+                <text x={PAD.left + PLOT_W * 0.28} y={PAD.top + PLOT_H + 17} textAnchor="middle" className="chart-axis-label">
+                  {t(lang, 'moOccupied')}
+                </text>
+                <text x={PAD.left + PLOT_W * 0.72} y={PAD.top + PLOT_H + 17} textAnchor="middle" className="chart-axis-label">
+                  {t(lang, 'moVirtual')}
+                </text>
+
+                {/* HOMO-LUMO gap indicator */}
+                {moData.homoItem && moData.lumoItem && moData.gapEv !== undefined && (
+                  <g className="mo-gap-indicator">
+                    <line
+                      x1={PAD.left + PLOT_W * 0.5}
+                      y1={moData.homoItem.y}
+                      x2={PAD.left + PLOT_W * 0.5}
+                      y2={moData.lumoItem.y}
+                      className="chart-crosshair"
+                    />
+                    <text
+                      x={PAD.left + PLOT_W * 0.5}
+                      y={(moData.homoItem.y + moData.lumoItem.y) / 2 + 4}
+                      textAnchor="middle"
+                      className="chart-tick"
+                    >
+                      ΔE {moData.gapEv.toFixed(2)} eV
+                    </text>
+                  </g>
+                )}
+
+                {moData.allLevels.map((lvl, idx) => {
+                  const isActiveCube = Boolean(
+                    dataset.cube?.title.startsWith(`${lvl.tag} (MO ${lvl.mo.index},`)
+                  );
+                  const isHovered = hoverMoIdx === idx;
+                  const midX = (lvl.x1 + lvl.x2) / 2;
+                  return (
+                    <g
+                      key={`${lvl.mo.index}-${lvl.arrIdx}`}
+                      className="chart-point-hit"
+                      onMouseEnter={() => setHoverMoIdx(idx)}
+                      onClick={() => onSelectMo?.(lvl.arrIdx)}
+                    >
+                      <rect x={lvl.x1 - 4} y={lvl.y - 8} width={lvl.x2 - lvl.x1 + 8} height={16} fill="transparent" />
+                      <line
+                        x1={lvl.x1}
+                        y1={lvl.y}
+                        x2={lvl.x2}
+                        y2={lvl.y}
+                        className={`mo-level-bar ${lvl.isOcc ? 'occ' : 'virt'} ${isActiveCube ? 'active' : isHovered ? 'hovered' : ''}`}
+                      />
+                      {lvl.isOcc && (
+                        <text x={midX} y={lvl.y - 3} textAnchor="middle" className="mo-occ-arrow">
+                          {lvl.mo.occ >= 1.5 ? '↑↓' : '↑'}
+                        </text>
+                      )}
+                      {(lvl.isHomo || lvl.isLumo || isActiveCube || isHovered) && (
+                        <text
+                          x={lvl.isOcc ? lvl.x1 - 6 : lvl.x2 + 6}
+                          y={lvl.y + 3.5}
+                          textAnchor={lvl.isOcc ? 'end' : 'start'}
+                          className={`chart-tick ${lvl.isHomo || lvl.isLumo ? 'mo-frontier-lbl' : ''}`}
+                        >
+                          {lvl.tag}
+                        </text>
+                      )}
                     </g>
                   );
                 })}

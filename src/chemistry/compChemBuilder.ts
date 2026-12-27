@@ -1,32 +1,42 @@
-import type { Atom as Atom3D } from '../types';
-
-const ATOMIC_Z: Record<string, number> = {
-  H: 1, He: 2, Li: 3, Be: 4, B: 5, C: 6, N: 7, O: 8, F: 9, Ne: 10,
-  Na: 11, Mg: 12, Al: 13, Si: 14, P: 15, S: 16, Cl: 17, Ar: 18, K: 19, Ca: 20,
-  Ti: 22, Cr: 24, Mn: 25, Fe: 26, Co: 27, Ni: 28, Cu: 29, Zn: 30,
-  Ga: 31, Ge: 32, As: 33, Se: 34, Br: 35, Kr: 36, Ru: 44, Rh: 45, Pd: 46, Ag: 47,
-  Sn: 50, Sb: 51, Te: 52, I: 53, Xe: 54, Ir: 77, Pt: 78, Au: 79, Hg: 80, Pb: 82,
-};
-
-const COVALENT_R: Record<string, number> = {
-  H: 0.31, B: 0.84, C: 0.76, N: 0.71, O: 0.66, F: 0.57, Na: 1.66, Mg: 1.41,
-  Al: 1.21, Si: 1.11, P: 1.07, S: 1.05, Cl: 1.02, K: 2.03, Ca: 1.76,
-  Fe: 1.32, Co: 1.26, Ni: 1.24, Cu: 1.32, Zn: 1.22, Br: 1.20, Pd: 1.39, I: 1.39, Pt: 1.36, Au: 1.36,
-};
-
-function inferDefaultMult(atoms: Atom3D[], charge: number): number {
-  const totalE = atoms.reduce((s, a) => s + (ATOMIC_Z[a.element] ?? 6), 0) - charge;
-  return totalE % 2 === 0 ? 1 : 2;
-}
+import { getElement, normalizeSymbol } from './elements';
+import type { Atom as Atom3D, MeasurementKind } from '../types';
 
 export type Engine = 'gaussian' | 'orca';
-export type JobType = 'opt_freq' | 'opt' | 'sp' | 'tddft' | 'opt_s1' | 'nmr' | 'nbo';
+export type JobType =
+  | 'opt_freq'
+  | 'opt'
+  | 'ts'
+  | 'irc'
+  | 'scan'
+  | 'sp'
+  | 'tddft'
+  | 'opt_s1'
+  | 'nmr'
+  | 'nbo';
 export type SolventModel = 'none' | 'smd' | 'pcm';
 export type SpinStates = 'singlets' | 'triplets' | '50-50';
+export type IrcDirection = 'both' | 'forward' | 'reverse';
+export type MetalBasis = 'SDD' | 'LANL2DZ' | 'def2-TZVP' | 'def2-SVP';
 
 export type FragmentChargeMult = {
   charge: number;
   mult: number;
+};
+
+export type ScanCoordinateConfig = {
+  kind: MeasurementKind;
+  atoms: number[]; // 0-based atom indices
+  currentValue: number;
+  steps: number;
+  stepSize: number; // Å for distance, degrees for angle/dihedral
+};
+
+export type ElectronCheckResult = {
+  totalElectrons: number;
+  isParityValid: boolean;
+  suggestedMult: number;
+  metalElements: string[];
+  hasMetals: boolean;
 };
 
 export type CompChemOptions = {
@@ -51,12 +61,23 @@ export type CompChemOptions = {
   title: string;
   atoms: Atom3D[];
   fragmentStates?: FragmentChargeMult[];
+  // Advanced computational chemistry extensions
+  ircDirection?: IrcDirection;
+  ircMaxPoints?: number;
+  ircStepSize?: number;
+  scanCoord?: ScanCoordinateConfig | null;
+  frozenAtoms?: number[];
+  includeFrozen?: boolean;
+  useMixedBasis?: boolean;
+  metalBasis?: MetalBasis;
+  extraKeywords?: string;
 };
 
 export type CompChemBuildResult = {
   input: string;
   warnings: string[];
   detectedFragCount: number;
+  electronCheck: ElectronCheckResult;
 };
 
 export const METHOD_GROUPS: Array<{ labelEs: string; labelEn: string; methods: string[] }> = [
@@ -94,6 +115,8 @@ export const BASIS_SETS = [
   '6-31G(d,p)', '6-311+G(d,p)', '6-311++G(d,p)', 'def2-SVP', 'def2-TZVP', 'def2-TZVPP', 'cc-pVDZ', 'cc-pVTZ', 'aug-cc-pVDZ', 'aug-cc-pVTZ',
 ];
 
+export const METAL_BASIS_SETS: MetalBasis[] = ['SDD', 'LANL2DZ', 'def2-TZVP', 'def2-SVP'];
+
 export const SOLVENTS: Array<{ labelEs: string; labelEn: string; gaussian: string; orca: string }> = [
   { labelEs: 'Acetonitrilo (MeCN)', labelEn: 'Acetonitrile (MeCN)', gaussian: 'Acetonitrile', orca: 'Acetonitrile' },
   { labelEs: 'Agua (H₂O)', labelEn: 'Water (H₂O)', gaussian: 'Water', orca: 'Water' },
@@ -105,6 +128,43 @@ export const SOLVENTS: Array<{ labelEs: string; labelEn: string; gaussian: strin
   { labelEs: 'Cloroformo (CHCl₃)', labelEn: 'Chloroform (CHCl₃)', gaussian: 'Chloroform', orca: 'Chloroform' },
 ];
 
+export function isMetalOrHeavyElement(symbol: string): boolean {
+  const el = getElement(symbol);
+  if (el.z < 21) return false;
+  // Transition metals, lanthanides, actinides, post-transition metals & heavy atoms (exclude noble gases & lighter nonmetals Se/Br/Kr)
+  const nonMetalsHeavy = new Set([33, 34, 35, 36, 52, 53, 54, 85, 86]);
+  return !nonMetalsHeavy.has(el.z);
+}
+
+export function computeElectronCheck(atoms: Atom3D[], charge: number, mult: number): ElectronCheckResult {
+  let totalZ = 0;
+  const metalSet = new Set<string>();
+  for (const a of atoms) {
+    const el = getElement(a.element);
+    totalZ += el.z || 6;
+    if (isMetalOrHeavyElement(el.symbol)) {
+      metalSet.add(el.symbol);
+    }
+  }
+  const totalElectrons = totalZ - charge;
+  const isEvenE = totalElectrons >= 0 && totalElectrons % 2 === 0;
+  const suggestedMult = isEvenE ? 1 : 2;
+  // Spin parity rule: even electrons -> odd multiplicity (1, 3, 5...); odd electrons -> even multiplicity (2, 4, 6...)
+  const isParityValid = totalElectrons >= 0 && mult >= 1 && (totalElectrons % 2 === 0 ? mult % 2 === 1 : mult % 2 === 0);
+  const metalElements = Array.from(metalSet).sort();
+  return {
+    totalElectrons,
+    isParityValid,
+    suggestedMult,
+    metalElements,
+    hasMetals: metalElements.length > 0,
+  };
+}
+
+function inferDefaultMult(atoms: Atom3D[], charge: number): number {
+  return computeElectronCheck(atoms, charge, 1).suggestedMult;
+}
+
 export function isMethodSupportedByEngine(method: string, engine: Engine): boolean {
   if (engine === 'gaussian' && ORCA_ONLY_METHODS.has(method)) return false;
   return true;
@@ -115,11 +175,12 @@ export function detect3DFragments(atoms: Atom3D[]): number[] {
   const n = atoms.length;
   const adj: number[][] = Array.from({ length: n }, () => []);
   for (let i = 0; i < n; i += 1) {
+    const ri = getElement(atoms[i].element).covalentRadius;
     for (let j = i + 1; j < n; j += 1) {
+      const rj = getElement(atoms[j].element).covalentRadius;
       const a = atoms[i], b = atoms[j];
       const d = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-      const rSum = (COVALENT_R[a.element] ?? 0.77) + (COVALENT_R[b.element] ?? 0.77);
-      if (d > 0.35 && d <= rSum + 0.42) {
+      if (d > 0.35 && d <= ri + rj + 0.42) {
         adj[i].push(j);
         adj[j].push(i);
       }
@@ -155,14 +216,43 @@ export function buildDefaultFragmentStates(atoms: Atom3D[], fragIds: number[]): 
   });
 }
 
+function buildGaussianScanLine(scan: ScanCoordinateConfig): string {
+  const code = scan.kind === 'distance' ? 'B' : scan.kind === 'angle' ? 'A' : 'D';
+  const idxs = scan.atoms.map((i) => i + 1).join(' ');
+  const steps = Math.max(1, Math.round(scan.steps));
+  const stepVal = Number.isFinite(scan.stepSize) ? scan.stepSize : (scan.kind === 'distance' ? 0.1 : 10);
+  return `${code} ${idxs} S ${steps} ${stepVal.toFixed(scan.kind === 'distance' ? 4 : 2)}`;
+}
+
+function buildOrcaScanLine(scan: ScanCoordinateConfig): string {
+  const code = scan.kind === 'distance' ? 'B' : scan.kind === 'angle' ? 'A' : 'D';
+  const idxs = scan.atoms.join(' '); // ORCA uses 0-based atom indices
+  const steps = Math.max(1, Math.round(scan.steps));
+  const stepVal = Number.isFinite(scan.stepSize) ? scan.stepSize : (scan.kind === 'distance' ? 0.1 : 10);
+  const start = scan.currentValue;
+  const end = start + steps * stepVal;
+  const prec = scan.kind === 'distance' ? 4 : 2;
+  return `${code} ${idxs} = ${start.toFixed(prec)}, ${end.toFixed(prec)}, ${steps + 1}`;
+}
+
 export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
   const {
     engine, jobType, functional, basis, dispersion, counterpoise,
     solventModel, solventIdx, nstates, root, spinStates, useTda, wantNto, wantSoc,
     charge, mult, nprocs, memGb, title, atoms, fragmentStates,
+    ircDirection = 'both', ircMaxPoints = 30, ircStepSize = 10,
+    scanCoord = null, frozenAtoms = [], includeFrozen = false,
+    useMixedBasis = false, metalBasis = 'SDD', extraKeywords = '',
   } = opts;
 
   const warnings: string[] = [];
+  const electronCheck = computeElectronCheck(atoms, charge, mult);
+  if (!electronCheck.isParityValid) {
+    warnings.push(
+      `Electron parity mismatch: ${electronCheck.totalElectrons} e⁻ cannot have multiplicity ${mult} (suggested: ${electronCheck.suggestedMult}).`,
+    );
+  }
+
   const safeTitle = (title || 'molecula').replace(/[^a-zA-Z0-9_-]/g, '_');
   const isTd = jobType === 'tddft' || jobType === 'opt_s1';
   const fragIds = detect3DFragments(atoms);
@@ -174,13 +264,23 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
     fragmentStates?.[i] ?? defaultFragStates[i] ?? { charge: 0, mult: 1 }
   ));
 
-  const formatCoordLine = (a: Atom3D, frag?: number, ghost = false) => {
+  const frozenSet = new Set(includeFrozen ? frozenAtoms.filter((i) => i >= 0 && i < atoms.length) : []);
+  const hasFrozen = frozenSet.size > 0;
+  const extraKwClean = extraKeywords.trim().replace(/\s+/g, ' ');
+
+  const metalEls = electronCheck.metalElements;
+  const uniqueEls = Array.from(new Set(atoms.map((a) => normalizeSymbol(a.element))));
+  const lightEls = uniqueEls.filter((el) => !metalEls.includes(el));
+  const applyMixedBasis = useMixedBasis && metalEls.length > 0;
+
+  const formatCoordLine = (a: Atom3D, frag?: number, ghost = false, freezeFlag = false) => {
     const elPart = frag !== undefined
       ? `${a.element}(Fragment=${frag})`.padEnd(14)
       : ghost
         ? `${a.element} :`.padEnd(4)
         : a.element.padEnd(2);
-    return ` ${elPart}  ${a.x.toFixed(6).padStart(12)}  ${a.y.toFixed(6).padStart(12)}  ${a.z.toFixed(6).padStart(12)}`;
+    const freezeCol = freezeFlag ? '  -1' : '';
+    return ` ${elPart}${freezeCol}  ${a.x.toFixed(6).padStart(12)}  ${a.y.toFixed(6).padStart(12)}  ${a.z.toFixed(6).padStart(12)}`;
   };
 
   const coords = atoms.map((a) => formatCoordLine(a)).join('\n');
@@ -195,6 +295,10 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
           : 'SCS-MP2 is not a native Gaussian 16 keyword. Switch to ORCA or select canonical MP2.',
       );
     }
+    if (jobType === 'scan' && !scanCoord) {
+      warnings.push('No 3D measurement selected for relaxed scan; create a distance, angle, or dihedral measurement in the 3D viewport.');
+    }
+
     const gFunc = functional === 'wB97X-D'
       ? 'wB97XD'
       : functional === 'M06-2X'
@@ -208,7 +312,11 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
               : functional === 'B2PLYP' && dispersion
                 ? 'B2PLYPD3'
                 : functional;
-    const gBasis = basis.replace('def2-', 'Def2');
+    const gBasisSingle = basis.replace('def2-', 'Def2');
+    const gMetalBasis = metalBasis.replace('def2-', 'Def2');
+    const metalNeedsEcp = metalBasis === 'SDD' || metalBasis === 'LANL2DZ' || metalEls.some((el) => getElement(el).z >= 37);
+    const gBasisRoute = applyMixedBasis ? (metalNeedsEcp ? 'GenECP' : 'Gen') : gBasisSingle;
+
     const dispKw = dispAllowed && gFunc !== 'B2PLYPD3' ? ' EmpiricalDispersion=GD3BJ' : '';
     const scrfKw = solventModel === 'none'
       ? ''
@@ -220,7 +328,13 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
     let jobKw = '';
     if (jobType === 'opt_freq') jobKw = 'Opt Freq';
     else if (jobType === 'opt') jobKw = 'Opt';
-    else if (jobType === 'sp') jobKw = '';
+    else if (jobType === 'ts') jobKw = 'Opt=(TS,CalcFC,NoEigenTest) Freq';
+    else if (jobType === 'irc') {
+      const dirPart = ircDirection === 'forward' ? ',Forward' : ircDirection === 'reverse' ? ',Reverse' : '';
+      jobKw = `IRC=(CalcFC,MaxPoints=${Math.max(5, Math.round(ircMaxPoints))},StepSize=${Math.max(1, Math.round(ircStepSize))}${dirPart})`;
+    } else if (jobType === 'scan') {
+      jobKw = 'Opt=ModRedundant';
+    } else if (jobType === 'sp') jobKw = '';
     else if (jobType === 'nmr') jobKw = 'NMR=GIAO';
     else if (jobType === 'nbo') jobKw = 'Pop=NBO';
     else if (isTd) {
@@ -231,24 +345,57 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
       jobKw = `${tdMode}=(${spinKw}NStates=${nstates},Root=${root})${optPart}${ntoPart}`;
     }
 
-    const route = `#p ${gFunc}/${gBasis}${dispKw}${scrfKw}${cpKw}${jobKw ? ` ${jobKw}` : ''}`.replace(/\s+/g, ' ').trim();
+    const extraPart = extraKwClean ? ` ${extraKwClean}` : '';
+    const route = `#p ${gFunc}/${gBasisRoute}${dispKw}${scrfKw}${cpKw}${jobKw ? ` ${jobKw}` : ''}${extraPart}`.replace(/\s+/g, ' ').trim();
     const chgMultLine = counterpoise
       ? `${charge} ${mult} ${resolvedFrags.map((f) => `${f.charge} ${f.mult}`).join(' ')}`
       : `${charge} ${mult}`;
     const gCoords = counterpoise
-      ? atoms.map((a, idx) => formatCoordLine(a, assignFrag(idx))).join('\n')
-      : coords;
+      ? atoms.map((a, idx) => formatCoordLine(a, assignFrag(idx), false, frozenSet.has(idx))).join('\n')
+      : atoms.map((a, idx) => formatCoordLine(a, undefined, false, frozenSet.has(idx))).join('\n');
     const cpNote = counterpoise && detectedFragCount < 2
       ? ' (Check Fragment=1/2 assignments)'
       : '';
+
+    const tailSections: string[] = [];
+    if (jobType === 'scan' && scanCoord) {
+      tailSections.push(buildGaussianScanLine(scanCoord));
+    }
+    if (applyMixedBasis) {
+      const basisLines: string[] = [];
+      if (lightEls.length > 0) {
+        basisLines.push(`${lightEls.join(' ')} 0`);
+        basisLines.push(gBasisSingle);
+        basisLines.push('****');
+      }
+      basisLines.push(`${metalEls.join(' ')} 0`);
+      basisLines.push(gMetalBasis);
+      basisLines.push('****');
+      tailSections.push(basisLines.join('\n'));
+      if (metalNeedsEcp) {
+        const ecpEls = metalBasis === 'SDD' || metalBasis === 'LANL2DZ'
+          ? metalEls
+          : metalEls.filter((el) => getElement(el).z >= 37);
+        if (ecpEls.length > 0) {
+          tailSections.push(`${ecpEls.join(' ')} 0\n${gMetalBasis}`);
+        }
+      }
+    }
+
+    const tail = tailSections.length > 0 ? `\n\n${tailSections.join('\n\n')}\n\n` : '\n\n';
     return {
-      input: `%chk=${safeTitle}.chk\n%nprocshared=${nprocs}\n%mem=${memGb}GB\n${route}\n\n${safeTitle} - generated by Eigenblick${cpNote}\n\n${chgMultLine}\n${gCoords}\n\n`,
+      input: `%chk=${safeTitle}.chk\n%nprocshared=${nprocs}\n%mem=${memGb}GB\n${route}\n\n${safeTitle} - generated by Eigenblick${cpNote}\n\n${chgMultLine}\n${gCoords}${tail}`,
       warnings,
       detectedFragCount,
+      electronCheck,
     };
   }
 
   // ORCA 5/6 input
+  if (jobType === 'scan' && !scanCoord) {
+    warnings.push('No 3D measurement selected for relaxed scan; create a distance, angle, or dihedral measurement in the 3D viewport.');
+  }
+
   const needsCorrAux = ['MP2', 'SCS-MP2', 'B2PLYP', 'CCSD', 'CCSD(T)', 'DLPNO-CCSD(T)'].includes(functional);
   const oFunc = functional === 'wB97X-D'
     ? 'wB97X-D3'
@@ -265,17 +412,20 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
               : functional;
   const dispKw = dispAllowed ? ' D3BJ' : '';
   const riKw = needsCorrAux
-    ? (basis.startsWith('def2') ? ` RIJCOSX def2/J ${basis}/C` : ' RIJCOSX AutoAux')
-    : (basis.startsWith('def2') ? ' RIJCOSX def2/J' : ' RIJCOSX AutoAux');
+    ? (basis.startsWith('def2') && !applyMixedBasis ? ` RIJCOSX def2/J ${basis}/C` : ' RIJCOSX AutoAux')
+    : (basis.startsWith('def2') && !applyMixedBasis ? ' RIJCOSX def2/J' : ' RIJCOSX AutoAux');
   const solvKw = solventModel === 'none' ? '' : ` CPCM(${solvent.orca})`;
   let jobKw = '';
   if (jobType === 'opt_freq') jobKw = ' Opt Freq';
-  else if (jobType === 'opt' || jobType === 'opt_s1') jobKw = ' Opt';
+  else if (jobType === 'opt' || jobType === 'opt_s1' || jobType === 'scan') jobKw = ' Opt';
+  else if (jobType === 'ts') jobKw = ' OptTS Freq';
+  else if (jobType === 'irc') jobKw = ' IRC';
   else if (jobType === 'nmr') jobKw = ' NMR';
   else if (jobType === 'nbo') jobKw = ' NBO';
 
   const maxcoreMb = Math.max(500, Math.floor((memGb * 1024 * 0.75) / Math.max(1, nprocs)));
-  const headerLine = `! ${oFunc} ${basis}${dispKw}${riKw}${solvKw}${jobKw} TightSCF`.replace(/\s+/g, ' ').trim();
+  const extraPart = extraKwClean ? ` ${extraKwClean}` : '';
+  const headerLine = `! ${oFunc} ${basis}${dispKw}${riKw}${solvKw}${jobKw} TightSCF${extraPart}`.replace(/\s+/g, ' ').trim();
   const blocks: string[] = [
     headerLine,
     `%pal nprocs ${nprocs} end`,
@@ -284,6 +434,53 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
 
   if (solventModel === 'smd') {
     blocks.push(`%cpcm\n  smd true\n  SMDsolvent "${solvent.orca}"\nend`);
+  }
+
+  if (applyMixedBasis) {
+    const basisLines = ['%basis'];
+    const orcaMetalGto = metalBasis === 'SDD' ? 'def2-TZVP' : metalBasis;
+    for (const el of metalEls) {
+      basisLines.push(`  NewGTO ${el} "${orcaMetalGto}" end`);
+      const z = getElement(el).z;
+      if (metalBasis === 'SDD') {
+        basisLines.push(`  NewECP ${el} "SDD" end`);
+      } else if (metalBasis === 'LANL2DZ') {
+        basisLines.push(`  NewECP ${el} "HayWadt" end`);
+      } else if (z >= 37) {
+        basisLines.push(`  NewECP ${el} "def2-ECP" end`);
+      }
+    }
+    basisLines.push('end');
+    blocks.push(basisLines.join('\n'));
+  }
+
+  // %geom block (TS Hessian, relaxed Scan, or Frozen Cartesian constraints)
+  const geomLines: string[] = [];
+  if (jobType === 'ts') {
+    geomLines.push('  Calc_Hess true');
+    geomLines.push('  Recalc_Hess 5');
+  }
+  if (jobType === 'scan' && scanCoord) {
+    geomLines.push('  Scan');
+    geomLines.push(`    ${buildOrcaScanLine(scanCoord)}`);
+    geomLines.push('  end');
+  }
+  if (hasFrozen) {
+    geomLines.push('  Constraints');
+    for (const idx of Array.from(frozenSet).sort((a, b) => a - b)) {
+      geomLines.push(`    { C ${idx} C }`);
+    }
+    geomLines.push('  end');
+  }
+  if (geomLines.length > 0) {
+    blocks.push(`%geom\n${geomLines.join('\n')}\nend`);
+  }
+
+  if (jobType === 'irc') {
+    const dir = ircDirection === 'reverse' ? 'backward' : ircDirection;
+    blocks.push(
+      `%irc\n  MaxIter ${Math.max(5, Math.round(ircMaxPoints))}\n  InitHess calc_anfreq\n  Direction ${dir}\nend`,
+    );
   }
 
   if (isTd) {
@@ -308,8 +505,7 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
   }
 
   if (counterpoise) {
-    // ORCA Boys-Bernardi Counterpoise BSSE multi-job: Full complex + each fragment with ghost atoms (:)
-    const spHeader = `! ${oFunc} ${basis}${dispKw}${riKw}${solvKw} TightSCF`.replace(/\s+/g, ' ').trim();
+    const spHeader = `! ${oFunc} ${basis}${dispKw}${riKw}${solvKw} TightSCF${extraPart}`.replace(/\s+/g, ' ').trim();
     blocks.push(`# Counterpoise BSSE Job 1: Full complex (${nFrags} fragments)\n* xyz ${charge} ${mult}\n${coords}\n*`);
     for (let f = 1; f <= nFrags; f += 1) {
       const fState = resolvedFrags[f - 1] ?? { charge: 0, mult: 1 };
@@ -320,6 +516,7 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
       input: `${blocks.join('\n\n')}\n`,
       warnings,
       detectedFragCount,
+      electronCheck,
     };
   }
 
@@ -328,5 +525,6 @@ export function buildCompChemInput(opts: CompChemOptions): CompChemBuildResult {
     input: `${blocks.join('\n\n')}\n`,
     warnings,
     detectedFragCount,
+    electronCheck,
   };
 }

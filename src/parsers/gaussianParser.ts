@@ -1,6 +1,6 @@
-import { computeFormula, getElement } from '../chemistry/elements';
+import { computeFormula, getElement, normalizeSymbol } from '../chemistry/elements';
 import { HARTREE_TO_EV } from '../chemistry/units';
-import type { Atom, ChemDataset, ExcitedState, Frame, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, NmrShielding, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 function parseOrientationBlock(lines: string[], startIndex: number): Atom[] {
   const atoms: Atom[] = [];
@@ -40,6 +40,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   const inputGeoms: { atoms: Atom[]; energy?: number }[] = [];
   const modes: VibrationalMode[] = [];
   const excitedStates: ExcitedState[] = [];
+  const nmrShieldings: NmrShielding[] = [];
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -47,7 +48,11 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   let terminationMessage: string | undefined;
   let lastScfEnergy: number | undefined;
   let zpe: number | undefined;
+  let thermalEnergy: number | undefined;
+  let enthalpy: number | undefined;
   let gibbsFreeEnergy: number | undefined;
+  let entropyCalMolK: number | undefined;
+  let temperatureK: number | undefined;
   let homoHartree: number | undefined;
   let lumoHartree: number | undefined;
   let inVirtBlock = false;
@@ -56,6 +61,10 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   let charge: number | undefined;
   let multiplicity: number | undefined;
   let method: string | undefined;
+  let hasScfFailure = false;
+  let hasOptMaxSteps = false;
+  let hasMemoryError = false;
+  let inThermalTable = false;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
@@ -100,11 +109,31 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     }
 
     // Thermochemistry
+    const tempMatch = line.match(/Temperature\s+(\d+\.\d+)\s+Kelvin/i);
+    if (tempMatch) temperatureK = Number(tempMatch[1]);
+
     const zpeMatch = line.match(/Zero-point correction=\s*(-?\d+\.\d+)/);
     if (zpeMatch) zpe = Number(zpeMatch[1]);
 
+    const thermEMatch = line.match(/Sum of electronic and thermal Energies=\s*(-?\d+\.\d+)/);
+    if (thermEMatch) thermalEnergy = Number(thermEMatch[1]);
+
+    const enthMatch = line.match(/Sum of electronic and thermal Enthalpies=\s*(-?\d+\.\d+)/);
+    if (enthMatch) enthalpy = Number(enthMatch[1]);
+
     const gibbsMatch = line.match(/Sum of electronic and thermal Free Energies=\s*(-?\d+\.\d+)/);
     if (gibbsMatch) gibbsFreeEnergy = Number(gibbsMatch[1]);
+
+    if (line.includes('E (Thermal)') && line.includes('CV') && line.includes('S')) {
+      inThermalTable = true;
+    } else if (inThermalTable && /^\s*Total\s+/.test(line)) {
+      const tp = line.trim().split(/\s+/);
+      if (tp.length >= 4) {
+        const sVal = Number(tp[3]);
+        if (Number.isFinite(sVal)) entropyCalMolK = sVal;
+      }
+      inThermalTable = false;
+    }
 
     // Frontier orbital energies: reset lumoHartree whenever a new occupied eigenvalue block begins
     if (line.includes('Alpha  occ. eigenvalues --')) {
@@ -193,13 +222,22 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       });
     }
 
-    // Termination status
+    // Termination status & error patterns
     if (line.includes('Normal termination of Gaussian')) {
       termination = 'normal';
       terminationMessage = line.trim();
     } else if (line.includes('Error termination')) {
       termination = 'error';
       terminationMessage = line.trim();
+    }
+    if (line.includes('Convergence failure -- run terminated') || /l502\.exe/i.test(line)) {
+      hasScfFailure = true;
+    }
+    if (line.includes('Number of steps exceeded') || line.includes('Optimization stopped')) {
+      hasOptMaxSteps = true;
+    }
+    if (line.includes('galloc: could not allocate memory') || line.includes('Out of memory') || line.includes('NtrErr')) {
+      hasMemoryError = true;
     }
 
     // Geometry optimization convergence criteria
@@ -258,6 +296,40 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
         label: dominantLabel,
       });
     }
+
+    // GIAO NMR magnetic shielding tensors (overwrite with latest block)
+    if (line.includes('SCF GIAO Magnetic shielding tensor')) {
+      nmrShieldings.length = 0;
+      let nj = i + 1;
+      while (nj < lines.length) {
+        const nl = lines[nj];
+        if (
+          nl.includes('Leave Link') ||
+          nl.includes('End of Minotr') ||
+          nl.includes('Total nuclear spin-spin') ||
+          nl.includes('Normal termination')
+        ) {
+          break;
+        }
+        const nm = nl.match(
+          /^\s*(\d+)\s+([A-Za-z]{1,2})\s+Isotropic\s*=\s*(-?\d+\.\d+)\s+Anisotropy\s*=\s*(-?\d+\.\d+)/
+        );
+        if (nm) {
+          const atomIdx1 = Number(nm[1]);
+          const iso = Number(nm[3]);
+          const aniso = Number(nm[4]);
+          if (Number.isInteger(atomIdx1) && atomIdx1 >= 1 && Number.isFinite(iso)) {
+            nmrShieldings.push({
+              atomIndex: atomIdx1 - 1,
+              element: normalizeSymbol(nm[2]),
+              isotropicPpm: iso,
+              anisotropyPpm: Number.isFinite(aniso) ? aniso : undefined,
+            });
+          }
+        }
+        nj += 1;
+      }
+    }
   }
 
   const geoms = standardGeoms.length > 0 ? standardGeoms : inputGeoms;
@@ -283,6 +355,68 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
   const imaginaryCount = modes.filter((m) => m.frequency < 0).length;
 
+  const diagnostics: LogDiagnostic[] = [];
+  if (hasScfFailure) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'G16_SCF_FAIL',
+      titleEn: 'SCF failed to converge (L502)',
+      titleEs: 'Fallo de convergencia SCF (L502)',
+      hintEn: 'Try SCF=(XQC,MaxCycle=256) or verify charge, spin multiplicity, and initial geometry.',
+      hintEs: 'Prueba SCF=(XQC,MaxCycle=256) o revisa carga, multiplicidad y geometría inicial.',
+    });
+  }
+  if (hasOptMaxSteps) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'G16_OPT_MAXSTEPS',
+      titleEn: 'Geometry optimization exceeded maximum cycles',
+      titleEs: 'La optimización superó el máximo de pasos',
+      hintEn: 'Restart from the last frame using Opt=(MaxCycles=150,CalcFC) or check flat modes.',
+      hintEs: 'Reinicia desde el último paso con Opt=(MaxCycles=150,CalcFC) o revisa modos planos.',
+    });
+  }
+  if (hasMemoryError) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'G16_MEMORY',
+      titleEn: 'Memory or scratch disk allocation failure',
+      titleEs: 'Error de memoria o disco temporal',
+      hintEn: 'Increase %mem or verify scratch disk space (%rwf / GAUSS_SCRDIR).',
+      hintEs: 'Aumenta %mem o comprueba el espacio en disco temporal (%rwf / GAUSS_SCRDIR).',
+    });
+  }
+  if (termination === 'error' && diagnostics.length === 0) {
+    diagnostics.push({
+      severity: 'error',
+      code: 'G16_ERROR_TERM',
+      titleEn: 'Gaussian terminated with an error',
+      titleEs: 'Gaussian terminó con error',
+      hintEn: terminationMessage || 'Inspect the end of the raw log for the failing link.',
+      hintEs: terminationMessage || 'Revisa el final del log en bruto para ver el enlace que falló.',
+    });
+  }
+  const isTsJob = Boolean(method && /\b(ts|qst2|qst3|saddle)\b/i.test(method));
+  if (imaginaryCount > 0 && !isTsJob) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'IMAGINARY_MODES',
+      titleEn: `${imaginaryCount} imaginary ${imaginaryCount === 1 ? 'frequency' : 'frequencies'} found`,
+      titleEs: `${imaginaryCount} ${imaginaryCount === 1 ? 'frecuencia imaginaria detectada' : 'frecuencias imaginarias detectadas'}`,
+      hintEn: 'Not a true minimum. Use the 3D TS Fixer (±Mode) to displace along the imaginary mode and re-optimize.',
+      hintEs: 'No es un mínimo verdadero. Usa el TS Fixer (±Mode) en el panel 3D para desplazar el modo imaginario y reoptimizar.',
+    });
+  } else if (isTsJob && imaginaryCount > 1) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'TS_MULTI_IMAG',
+      titleEn: `Higher-order saddle point (${imaginaryCount} imaginary modes)`,
+      titleEs: `Punto silla de orden superior (${imaginaryCount} modos imaginarios)`,
+      hintEn: 'A true transition state has exactly 1 imaginary frequency. Displace along the undesired mode using TS Fixer.',
+      hintEs: 'Un estado de transición verdadero tiene exactamente 1 frecuencia imaginaria. Desplaza el modo espurio con TS Fixer.',
+    });
+  }
+
   return {
     id: `gaussian-${Date.now()}`,
     name: fileName,
@@ -290,6 +424,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     frames,
     modes,
     excitedStates,
+    nmrShieldings: nmrShieldings.length > 0 ? nmrShieldings : undefined,
     convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,
@@ -298,7 +433,11 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       multiplicity,
       scfEnergy: lastScfEnergy,
       zpe,
+      thermalEnergy,
+      enthalpy,
       gibbsFreeEnergy,
+      entropyCalMolK,
+      temperatureK,
       homoEv,
       lumoEv,
       homoLumoGapEv,
@@ -307,6 +446,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       imaginaryCount,
       termination,
       terminationMessage,
+      diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
     },
   };
 }

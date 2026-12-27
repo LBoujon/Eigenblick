@@ -359,3 +359,123 @@ export function computeCentroid(atoms: Atom[]): Vec3 {
   }
   return [sx / atoms.length, sy / atoms.length, sz / atoms.length];
 }
+
+const HBOND_DONOR_ACCEPTOR = new Set(['N', 'O', 'F', 'Cl', 'S']);
+
+/**
+ * Detects non-covalent hydrogen bonds D–H···A from 3D coordinates and covalent bonds.
+ * Criteria: D, A ∈ {N, O, F, Cl, S}, 1.50 <= d(H···A) <= 2.70 Å, d(D···A) <= 3.50 Å,
+ * ∠D–H···A >= 120°, excluding pairs already covalently bonded.
+ */
+export function detectHydrogenBonds(
+  atoms: Atom[],
+  inputBonds?: Bond[],
+): Array<{
+  donor: number;
+  hydrogen: number;
+  acceptor: number;
+  distanceHA: number;
+  distanceDA: number;
+  angleDHA: number;
+}> {
+  if (atoms.length < 3) return [];
+  const bonds = inputBonds ?? inferBonds(atoms);
+  const covalentPairs = new Set<string>();
+  const hDonor = new Map<number, number>();
+
+  for (const b of bonds) {
+    if (b.partial) continue;
+    const key = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
+    covalentPairs.add(key);
+    const ea = normalizeSymbol(atoms[b.a].element);
+    const eb = normalizeSymbol(atoms[b.b].element);
+    if (ea === 'H' && HBOND_DONOR_ACCEPTOR.has(eb)) {
+      if (!hDonor.has(b.a) || measureDistance(atoms[b.a], atoms[b.b]) < measureDistance(atoms[b.a], atoms[hDonor.get(b.a)!])) {
+        hDonor.set(b.a, b.b);
+      }
+    } else if (eb === 'H' && HBOND_DONOR_ACCEPTOR.has(ea)) {
+      if (!hDonor.has(b.b) || measureDistance(atoms[b.b], atoms[b.a]) < measureDistance(atoms[b.b], atoms[hDonor.get(b.b)!])) {
+        hDonor.set(b.b, b.a);
+      }
+    }
+  }
+
+  const results: Array<{
+    donor: number;
+    hydrogen: number;
+    acceptor: number;
+    distanceHA: number;
+    distanceDA: number;
+    angleDHA: number;
+  }> = [];
+
+  for (const [hIdx, dIdx] of hDonor.entries()) {
+    const hAtom = atoms[hIdx];
+    const dAtom = atoms[dIdx];
+    for (let aIdx = 0; aIdx < atoms.length; aIdx += 1) {
+      if (aIdx === hIdx || aIdx === dIdx) continue;
+      const aSym = normalizeSymbol(atoms[aIdx].element);
+      if (!HBOND_DONOR_ACCEPTOR.has(aSym)) continue;
+      const keyHA = hIdx < aIdx ? `${hIdx}:${aIdx}` : `${aIdx}:${hIdx}`;
+      const keyDA = dIdx < aIdx ? `${dIdx}:${aIdx}` : `${aIdx}:${dIdx}`;
+      if (covalentPairs.has(keyHA) || covalentPairs.has(keyDA)) continue;
+
+      const dHA = measureDistance(hAtom, atoms[aIdx]);
+      if (dHA < 1.5 || dHA > 2.7) continue;
+      const dDA = measureDistance(dAtom, atoms[aIdx]);
+      if (dDA > 3.5) continue;
+      const angle = measureAngle(dAtom, hAtom, atoms[aIdx]);
+      if (angle < 120) continue;
+
+      results.push({
+        donor: dIdx,
+        hydrogen: hIdx,
+        acceptor: aIdx,
+        distanceHA: dHA,
+        distanceDA: dDA,
+        angleDHA: angle,
+      });
+    }
+  }
+
+  return results;
+}
+
+const PAULING_EN: Record<string, number> = {
+  H: 2.20, Li: 0.98, Be: 1.57, B: 2.04, C: 2.55, N: 3.04, O: 3.44, F: 3.98,
+  Na: 0.93, Mg: 1.31, Al: 1.61, Si: 1.90, P: 2.19, S: 2.58, Cl: 3.16,
+  K: 0.82, Ca: 1.00, Ti: 1.54, Cr: 1.66, Mn: 1.55, Fe: 1.83, Co: 1.88,
+  Ni: 1.91, Cu: 1.90, Zn: 1.65, Br: 2.96, Pd: 2.20, Ag: 1.93, Sn: 1.96,
+  I: 2.66, Pt: 2.28, Au: 2.54,
+};
+
+/**
+ * Returns Mulliken/log partial charges when available on atoms; otherwise computes a
+ * zero-sum electronegativity-based estimate across covalent bonds so 3D charge coloring
+ * and charge labels remain informative for plain XYZ / SMILES structures.
+ */
+export function resolveAtomicCharges(atoms: Atom[], inputBonds?: Bond[]): {
+  charges: number[];
+  isEstimated: boolean;
+} {
+  const hasReal = atoms.some((a) => typeof a.charge === 'number' && Number.isFinite(a.charge));
+  if (hasReal) {
+    return {
+      charges: atoms.map((a) => (typeof a.charge === 'number' && Number.isFinite(a.charge) ? a.charge : 0)),
+      isEstimated: false,
+    };
+  }
+  const charges = new Array<number>(atoms.length).fill(0);
+  const bonds = inputBonds ?? inferBonds(atoms);
+  for (const b of bonds) {
+    if (b.partial) continue;
+    const enA = PAULING_EN[normalizeSymbol(atoms[b.a].element)] ?? 2.2;
+    const enB = PAULING_EN[normalizeSymbol(atoms[b.b].element)] ?? 2.2;
+    const orderFactor = Math.min(2, b.order ?? 1) * 0.14;
+    const delta = (enB - enA) * orderFactor;
+    charges[b.a] += delta;
+    charges[b.b] -= delta;
+  }
+  return { charges, isEstimated: true };
+}
+

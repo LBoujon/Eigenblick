@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Download, RotateCcw, ShieldCheck, Upload, X } from 'lucide-react';
 import { t } from '../i18n';
 import {
   CANVAS_BG_ORDER,
@@ -53,6 +53,10 @@ interface SettingsModalProps {
   onChangeProjection: (p: CameraProjection) => void;
   energyUnit: EnergyUnit;
   onChangeEnergyUnit: (u: EnergyUnit) => void;
+  offlineMode: boolean;
+  onChangeOfflineMode: (v: boolean) => void;
+  onExportBackup: () => void;
+  onImportBackup: (jsonText: string) => void;
   onResetDefaults: () => void;
 }
 
@@ -76,9 +80,14 @@ export function SettingsModal({
   onChangeProjection,
   energyUnit,
   onChangeEnergyUnit,
+  offlineMode,
+  onChangeOfflineMode,
+  onExportBackup,
+  onImportBackup,
   onResetDefaults,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
   const newProjectBehavior = (() => {
     try {
       const v = window.localStorage.getItem('eigenblick:newProjectBehavior');
@@ -356,6 +365,10 @@ export function SettingsModal({
                   <input type="checkbox" checked={settings.showPartialBonds} onChange={(e) => onChangeSettings({ showPartialBonds: e.target.checked })} />
                 </label>
                 <label className="switch-row">
+                  <span>{t(lang, 'showHBonds')}</span>
+                  <input type="checkbox" checked={settings.showHBonds} onChange={(e) => onChangeSettings({ showHBonds: e.target.checked })} />
+                </label>
+                <label className="switch-row">
                   <span>{t(lang, 'labels')}</span>
                   <input type="checkbox" checked={settings.showLabels} onChange={(e) => onChangeSettings({ showLabels: e.target.checked })} />
                 </label>
@@ -405,6 +418,50 @@ export function SettingsModal({
                     <option value="hartree">Hartree</option>
                     <option value="ev">eV</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <label className="switch-row">
+                  <span>{t(lang, 'offlineModeLabel')}</span>
+                  <input
+                    type="checkbox"
+                    checked={offlineMode}
+                    onChange={(e) => onChangeOfflineMode(e.target.checked)}
+                  />
+                </label>
+                <p className="hint-text">{t(lang, 'offlineModeDesc')}</p>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-title">{t(lang, 'backupTitle')}</div>
+                <p className="hint-text">{t(lang, 'backupDesc')}</p>
+                <div className="backup-actions">
+                  <button type="button" className="mini-btn" onClick={onExportBackup}>
+                    <Download size={13} />
+                    <span>{t(lang, 'exportSettingsBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => backupFileRef.current?.click()}
+                  >
+                    <Upload size={13} />
+                    <span>{t(lang, 'importSettingsBtn')}</span>
+                  </button>
+                  <input
+                    ref={backupFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    hidden
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        void file.text().then((txt) => onImportBackup(txt));
+                      }
+                      e.target.value = '';
+                    }}
+                  />
                 </div>
               </div>
 

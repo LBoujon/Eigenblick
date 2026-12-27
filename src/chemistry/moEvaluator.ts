@@ -1,4 +1,5 @@
 import type { Atom, CubeVolume, GtoShell, MolecularOrbital, OrbitalBasis, Vec3 } from '../types';
+import { getElement } from './elements';
 import { ANGSTROM_TO_BOHR, BOHR_TO_ANGSTROM, HARTREE_TO_EV } from './units';
 
 const SQRT_3 = Math.sqrt(3);
@@ -284,6 +285,7 @@ export function evaluateMoGrid(
     data,
     maxAbs,
     hasNegative,
+    kind: 'mo',
   };
 }
 
@@ -333,7 +335,7 @@ export function evaluateEspGrid(atoms: Atom[], gridSize = 28): CubeVolume {
   }
 
   return {
-    title: `ESP (point-charge, ${BOHR_TO_ANGSTROM > 0 ? 'a.u.' : ''})`,
+    title: `ESP (lobes, ${BOHR_TO_ANGSTROM > 0 ? 'a.u.' : ''})`,
     atoms,
     nx,
     ny,
@@ -345,5 +347,100 @@ export function evaluateEspGrid(atoms: Atom[], gridSize = 28): CubeVolume {
     data,
     maxAbs,
     hasNegative,
+    kind: 'esp-lobes',
+  };
+}
+
+/**
+ * Evaluates a smooth van der Waals / promolecular density envelope (data) together with
+ * the point-charge Electrostatic Potential V(r) on the exact same 3D grid (espColorData),
+ * enabling standard red-white-blue ESP color-mapping onto the molecular surface.
+ */
+export function evaluateEspMappedGrid(atoms: Atom[], gridSize = 28): CubeVolume {
+  const { origin, ax, ay, az, nx, ny, nz } = computeBoundingGrid(atoms, gridSize, 2.6);
+  const total = nx * ny * nz;
+  const densityData = new Float32Array(total);
+  const espData = new Float32Array(total);
+  const eps2 = 0.45 * 0.45; // Bohr^2 softening
+
+  const charges = atoms.map((a) => (Number.isFinite(a.charge) ? (a.charge as number) : 0));
+  const vdwRadii = atoms.map((a) => Math.max(1.1, getElement(a.element).vdwRadius));
+  const coordsA = atoms.map((a) => [a.x, a.y, a.z] as Vec3);
+  const coordsB = atoms.map((a) => [
+    a.x * ANGSTROM_TO_BOHR,
+    a.y * ANGSTROM_TO_BOHR,
+    a.z * ANGSTROM_TO_BOHR,
+  ] as Vec3);
+
+  let maxDensity = 0;
+  let surfaceMaxAbsV = 0;
+  let ptr = 0;
+
+  for (let ix = 0; ix < nx; ix += 1) {
+    const pxA = origin[0] + ix * ax[0];
+    const pxB = pxA * ANGSTROM_TO_BOHR;
+    for (let iy = 0; iy < ny; iy += 1) {
+      const pyA = origin[1] + iy * ay[1];
+      const pyB = pyA * ANGSTROM_TO_BOHR;
+      for (let iz = 0; iz < nz; iz += 1) {
+        const pzA = origin[2] + iz * az[2];
+        const pzB = pzA * ANGSTROM_TO_BOHR;
+
+        let rho = 0;
+        let v = 0;
+        for (let ai = 0; ai < atoms.length; ai += 1) {
+          const [cxA, cyA, czA] = coordsA[ai];
+          const dxA = pxA - cxA;
+          const dyA = pyA - cyA;
+          const dzA = pzA - czA;
+          const r2A = dxA * dxA + dyA * dyA + dzA * dzA;
+          const rVdw = vdwRadii[ai];
+          // Smooth promolecular envelope: equals ~0.25 around 0.8 * R_vdW
+          const normR2 = r2A / (rVdw * rVdw);
+          if (normR2 < 9) {
+            rho += Math.exp(-2.15 * normR2);
+          }
+
+          const q = charges[ai];
+          if (q !== 0) {
+            const [cxB, cyB, czB] = coordsB[ai];
+            const dxB = pxB - cxB;
+            const dyB = pyB - cyB;
+            const dzB = pzB - czB;
+            v += q / Math.sqrt(dxB * dxB + dyB * dyB + dzB * dzB + eps2);
+          }
+        }
+
+        densityData[ptr] = rho;
+        espData[ptr] = v;
+        ptr += 1;
+        if (rho > maxDensity) maxDensity = rho;
+        // Sample ESP magnitude specifically near the molecular surface shell
+        if (rho >= 0.14 && rho <= 0.42) {
+          const av = Math.abs(v);
+          if (av > surfaceMaxAbsV) surfaceMaxAbsV = av;
+        }
+      }
+    }
+  }
+
+  const span = surfaceMaxAbsV > 1e-4 ? Number((surfaceMaxAbsV * 0.9).toFixed(4)) : 0.05;
+
+  return {
+    title: 'ESP (mapped, a.u.)',
+    atoms,
+    nx,
+    ny,
+    nz,
+    origin,
+    ax,
+    ay,
+    az,
+    data: densityData,
+    maxAbs: maxDensity,
+    hasNegative: false,
+    espColorData: espData,
+    espColorRange: [-span, span],
+    kind: 'esp-mapped',
   };
 }

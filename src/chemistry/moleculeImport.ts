@@ -1,4 +1,4 @@
-import { computeFormula, ELEMENTS_BY_SYMBOL, getElement, normalizeSymbol } from './elements';
+import { computeFormula, ELEMENTS_BY_SYMBOL, getElement, inferBonds, normalizeSymbol } from './elements';
 import { parseMolOrSdf } from '../parsers/molParser';
 import { parsePdb } from '../parsers/pdbParser';
 import { parseXyz } from '../parsers/xyzParser';
@@ -78,10 +78,12 @@ interface LocalMolEntry {
   bonds?: Bond[];
 }
 
+export type QueryKind = 'cas' | 'inchi' | 'smiles' | 'name';
+
 const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
   {
     name: 'Water',
-    aliases: ['water', 'agua', 'h2o', 'o'],
+    aliases: ['water', 'agua', 'h2o', 'o', '7732-18-5', 'inchi=1s/h2o/h1h2'],
     atoms: [
       { element: 'O', x: 0.0, y: 0.0, z: 0.1173 },
       { element: 'H', x: 0.0, y: 0.7572, z: -0.4692 },
@@ -91,7 +93,7 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
   },
   {
     name: 'Methane',
-    aliases: ['methane', 'metano', 'ch4', 'c'],
+    aliases: ['methane', 'metano', 'ch4', 'c', '74-82-8', 'inchi=1s/ch4/h1h4'],
     atoms: [
       { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
       { element: 'H', x: 0.6291, y: 0.6291, z: 0.6291 },
@@ -101,8 +103,20 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
     ],
   },
   {
+    name: 'Methanol',
+    aliases: ['methanol', 'metanol', 'ch3oh', 'co', '67-56-1', 'inchi=1s/ch4o/c1-2/h2h,1h3'],
+    atoms: [
+      { element: 'C', x: -0.665, y: 0.0, z: 0.0 },
+      { element: 'O', x: 0.756, y: 0.0, z: 0.0 },
+      { element: 'H', x: 1.092, y: 0.903, z: 0.0 },
+      { element: 'H', x: -1.028, y: 0.514, z: 0.89 },
+      { element: 'H', x: -1.028, y: 0.514, z: -0.89 },
+      { element: 'H', x: -1.028, y: -1.028, z: 0.0 },
+    ],
+  },
+  {
     name: 'Ethanol',
-    aliases: ['ethanol', 'etanol', 'cco'],
+    aliases: ['ethanol', 'etanol', 'cco', '64-17-5', 'inchi=1s/c2h6o/c1-2-3/h3h,2h2,1h3'],
     atoms: [
       { element: 'C', x: -0.747, y: 0.025, z: 0.0 },
       { element: 'C', x: 0.744, y: -0.233, z: 0.0 },
@@ -117,7 +131,7 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
   },
   {
     name: 'Benzene',
-    aliases: ['benzene', 'benceno', 'c6h6', 'c1ccccc1'],
+    aliases: ['benzene', 'benceno', 'c6h6', 'c1ccccc1', '71-43-2', 'inchi=1s/c6h6/c1-2-4-6-5-3-1/h1-6h'],
     atoms: [
       { element: 'C', x: 1.395, y: 0.0, z: 0.0 },
       { element: 'C', x: 0.6975, y: 1.2081, z: 0.0 },
@@ -149,7 +163,7 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
   },
   {
     name: 'Acetone',
-    aliases: ['acetone', 'acetona', 'cc(=o)c'],
+    aliases: ['acetone', 'acetona', 'cc(=o)c', '67-64-1', 'inchi=1s/c3h6o/c1-3(2)4/h1-2h3'],
     atoms: [
       { element: 'C', x: 0.0, y: 0.184, z: 0.0 },
       { element: 'O', x: 0.0, y: 1.404, z: 0.0 },
@@ -176,7 +190,7 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
   },
   {
     name: 'Acetic acid',
-    aliases: ['acetic acid', 'acido acetico', 'ácido acético', 'cc(=o)o'],
+    aliases: ['acetic acid', 'acido acetico', 'ácido acético', 'cc(=o)o', '64-19-7'],
     atoms: [
       { element: 'C', x: -0.095, y: 0.119, z: 0.0 },
       { element: 'O', x: -0.642, y: 1.201, z: 0.0 },
@@ -197,17 +211,94 @@ const LOCAL_FALLBACK_MOLECULES: LocalMolEntry[] = [
       { a: 3, b: 7, order: 1 },
     ],
   },
+  {
+    name: 'Acetonitrile',
+    aliases: ['acetonitrile', 'acetonitrilo', 'cc#n', '75-05-8'],
+    atoms: [
+      { element: 'C', x: -1.174, y: 0.0, z: 0.0 },
+      { element: 'C', x: 0.285, y: 0.0, z: 0.0 },
+      { element: 'N', x: 1.442, y: 0.0, z: 0.0 },
+      { element: 'H', x: -1.538, y: 1.028, z: 0.0 },
+      { element: 'H', x: -1.538, y: -0.514, z: 0.89 },
+      { element: 'H', x: -1.538, y: -0.514, z: -0.89 },
+    ],
+    bonds: [
+      { a: 0, b: 1, order: 1 },
+      { a: 1, b: 2, order: 3 },
+      { a: 0, b: 3, order: 1 },
+      { a: 0, b: 4, order: 1 },
+      { a: 0, b: 5, order: 1 },
+    ],
+  },
+  {
+    name: 'Dichloromethane',
+    aliases: ['dichloromethane', 'diclorometano', 'dcm', 'clcl', 'c(cl)cl', '75-09-2'],
+    atoms: [
+      { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
+      { element: 'Cl', x: 1.466, y: 0.996, z: 0.0 },
+      { element: 'Cl', x: -1.466, y: 0.996, z: 0.0 },
+      { element: 'H', x: 0.0, y: -0.629, z: 0.89 },
+      { element: 'H', x: 0.0, y: -0.629, z: -0.89 },
+    ],
+  },
+  {
+    name: 'Ammonia',
+    aliases: ['ammonia', 'amoniaco', 'amoníaco', 'nh3', 'n', '7664-41-7'],
+    atoms: [
+      { element: 'N', x: 0.0, y: 0.0, z: 0.112 },
+      { element: 'H', x: 0.0, y: 0.938, z: -0.262 },
+      { element: 'H', x: 0.812, y: -0.469, z: -0.262 },
+      { element: 'H', x: -0.812, y: -0.469, z: -0.262 },
+    ],
+  },
+  {
+    name: 'Carbon dioxide',
+    aliases: ['carbon dioxide', 'dioxido de carbono', 'dióxido de carbono', 'co2', 'o=c=o', '124-38-9'],
+    atoms: [
+      { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
+      { element: 'O', x: 1.163, y: 0.0, z: 0.0 },
+      { element: 'O', x: -1.163, y: 0.0, z: 0.0 },
+    ],
+    bonds: [{ a: 0, b: 1, order: 2 }, { a: 0, b: 2, order: 2 }],
+  },
+  {
+    name: 'Pyridine',
+    aliases: ['pyridine', 'piridina', 'c1ccncc1', '110-86-1'],
+    atoms: [
+      { element: 'N', x: 0.0, y: 1.378, z: 0.0 },
+      { element: 'C', x: 1.142, y: 0.692, z: 0.0 },
+      { element: 'C', x: 1.196, y: -0.699, z: 0.0 },
+      { element: 'C', x: 0.0, y: -1.414, z: 0.0 },
+      { element: 'C', x: -1.196, y: -0.699, z: 0.0 },
+      { element: 'C', x: -1.142, y: 0.692, z: 0.0 },
+      { element: 'H', x: 2.055, y: 1.281, z: 0.0 },
+      { element: 'H', x: 2.155, y: -1.206, z: 0.0 },
+      { element: 'H', x: 0.0, y: -2.499, z: 0.0 },
+      { element: 'H', x: -2.155, y: -1.206, z: 0.0 },
+      { element: 'H', x: -2.055, y: 1.281, z: 0.0 },
+    ],
+  },
 ];
 
 export function looksLikeSmiles(raw: string): boolean {
   const q = raw.trim();
   if (!q || /\s/.test(q)) return false;
+  if (/^\d{2,7}-\d{2}-\d$/.test(q)) return false;
+  if (/^InChI=/i.test(q)) return false;
   if (/[=#()[\]@\\/+-]/.test(q)) return true;
   // Ring closures like c1ccccc1, C1CCCCC1, c1ccncc1
   if (/[A-Za-z]\d/.test(q) && /^[A-Za-z0-9=#()[\]@\\/+.-]+$/.test(q)) return true;
   // Short uppercase organic SMILES like CCO, CCCO, CCN, CCl
   if (/^(C|N|O|S|P|F|Cl|Br|I)+$/.test(q) && q.length >= 2) return true;
   return false;
+}
+
+export function detectQueryKind(raw: string): QueryKind {
+  const q = raw.trim();
+  if (/^\d{2,7}-\d{2}-\d$/.test(q)) return 'cas';
+  if (/^InChI=/i.test(q)) return 'inchi';
+  if (looksLikeSmiles(q)) return 'smiles';
+  return 'name';
 }
 
 export function extractV2000Bonds(sdfText: string): Bond[] | null {
@@ -244,11 +335,21 @@ export function extractV2000Bonds(sdfText: string): Bond[] | null {
   return bonds.length > 0 ? bonds : null;
 }
 
-async function fetchPubChemSdf(endpoint: string): Promise<string | null> {
+async function fetchPubChemSdf(endpoint: string, postBody?: string): Promise<string | null> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 9000);
+  const timeout = globalThis.setTimeout(() => controller.abort(), 9000);
   try {
-    const res = await fetch(endpoint, { signal: controller.signal });
+    const res = await fetch(
+      endpoint,
+      postBody
+        ? {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: postBody,
+            signal: controller.signal,
+          }
+        : { signal: controller.signal }
+    );
     if (!res.ok) return null;
     const text = await res.text();
     if (!/V2000|V3000/i.test(text)) return null;
@@ -256,66 +357,125 @@ async function fetchPubChemSdf(endpoint: string): Promise<string | null> {
   } catch {
     return null;
   } finally {
-    window.clearTimeout(timeout);
+    globalThis.clearTimeout(timeout);
   }
 }
 
-export async function fetchMoleculeByQuery(rawQuery: string): Promise<ImportedMoleculeResult> {
+export async function fetchPubChemAutocomplete(
+  rawQuery: string,
+  signal?: AbortSignal
+): Promise<string[]> {
+  const query = rawQuery.trim();
+  if (query.length < 3 || detectQueryKind(query) !== 'name') return [];
+  const lower = query.toLowerCase();
+  const resolved = SPANISH_NAME_ALIASES[lower] ?? query;
+  try {
+    const res = await fetch(
+      `https://pubchem.ncbi.nlm.nih.gov/rest/autocomplete/compound/${encodeURIComponent(resolved)}/json?limit=6`,
+      { signal }
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      dictionary_terms?: { compound?: string[] };
+    };
+    const list = json.dictionary_terms?.compound;
+    return Array.isArray(list) ? list.slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface FetchMoleculeOptions {
+  offlineMode?: boolean;
+}
+
+export async function fetchMoleculeByQuery(
+  rawQuery: string,
+  options?: FetchMoleculeOptions
+): Promise<ImportedMoleculeResult> {
   const query = rawQuery.trim();
   if (!query) {
     throw new Error('Empty query');
   }
 
   const lower = query.toLowerCase();
-  const isSmiles = looksLikeSmiles(query);
-  const resolvedName = isSmiles ? query : (SPANISH_NAME_ALIASES[lower] ?? query);
-  const encoded = encodeURIComponent(resolvedName);
-  const pathKind = isSmiles ? 'smiles' : 'name';
+  const kind = detectQueryKind(query);
+  const resolvedName = kind === 'name' ? (SPANISH_NAME_ALIASES[lower] ?? query) : query;
 
-  // 1. Try PubChem 3D conformer SDF
-  let sdf = await fetchPubChemSdf(
-    `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/${pathKind}/${encoded}/SDF?record_type=3d`
-  );
-  let needsUffRelax = false;
+  // Hard privacy gate: never perform network requests in offline mode
+  if (!options?.offlineMode) {
+    let sdf: string | null = null;
+    let needsUffRelax = false;
 
-  // 2. Fallback to PubChem 2D SDF (+ UFF relaxation)
-  if (!sdf) {
-    sdf = await fetchPubChemSdf(
-      `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/${pathKind}/${encoded}/SDF`
-    );
-    if (sdf) needsUffRelax = true;
-  }
+    if (kind === 'inchi') {
+      const body = `inchi=${encodeURIComponent(query)}`;
+      sdf = await fetchPubChemSdf(
+        'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchi/SDF?record_type=3d',
+        body
+      );
+      if (!sdf) {
+        sdf = await fetchPubChemSdf(
+          'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/inchi/SDF',
+          body
+        );
+        if (sdf) needsUffRelax = true;
+      }
+    } else {
+      const encoded = encodeURIComponent(resolvedName);
+      // PubChem resolves CAS numbers directly under the `name` namespace
+      const pathKind = kind === 'smiles' ? 'smiles' : 'name';
 
-  // 3. If it looked like SMILES and failed, try as name (e.g. "H2O" or "CO2")
-  if (!sdf && isSmiles) {
-    const nameFallback = SPANISH_NAME_ALIASES[lower] ?? query;
-    sdf = await fetchPubChemSdf(
-      `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(nameFallback)}/SDF?record_type=3d`
-    );
-  }
+      // 1. Try PubChem 3D conformer SDF
+      sdf = await fetchPubChemSdf(
+        `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/${pathKind}/${encoded}/SDF?record_type=3d`
+      );
 
-  if (sdf) {
-    const displayName = isSmiles ? query : query.charAt(0).toUpperCase() + query.slice(1);
-    const dataset = parseMolOrSdf(sdf, displayName, 'sdf');
-    dataset.id = `pubchem-${Date.now()}`;
-    dataset.name = displayName;
-    dataset.rawText = sdf;
-    dataset.summary = {
-      ...dataset.summary,
-      method: needsUffRelax ? 'PubChem 2D → UFF' : 'PubChem 3D',
-    };
-    const bonds = extractV2000Bonds(sdf);
-    return {
-      dataset,
-      bonds,
-      needsUffRelax,
-      sourceLabel: needsUffRelax ? 'PubChem (2D → UFF)' : 'PubChem 3D',
-    };
+      // 2. Fallback to PubChem 2D SDF (+ UFF relaxation)
+      if (!sdf) {
+        sdf = await fetchPubChemSdf(
+          `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/${pathKind}/${encoded}/SDF`
+        );
+        if (sdf) needsUffRelax = true;
+      }
+
+      // 3. If it looked like SMILES and failed, try as name (e.g. "H2O" or "CO2")
+      if (!sdf && kind === 'smiles') {
+        const nameFallback = SPANISH_NAME_ALIASES[lower] ?? query;
+        sdf = await fetchPubChemSdf(
+          `https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/${encodeURIComponent(nameFallback)}/SDF?record_type=3d`
+        );
+      }
+    }
+
+    if (sdf) {
+      const displayName =
+        kind === 'smiles' || kind === 'cas'
+          ? query
+          : kind === 'inchi'
+            ? query.split('/')[1] || 'InChI'
+            : query.charAt(0).toUpperCase() + query.slice(1);
+      const dataset = parseMolOrSdf(sdf, displayName, 'sdf');
+      dataset.id = `pubchem-${Date.now()}`;
+      dataset.name = displayName;
+      dataset.rawText = sdf;
+      dataset.summary = {
+        ...dataset.summary,
+        method: needsUffRelax ? 'PubChem 2D → UFF' : 'PubChem 3D',
+      };
+      const bonds = extractV2000Bonds(sdf);
+      return {
+        dataset,
+        bonds,
+        needsUffRelax,
+        sourceLabel: needsUffRelax ? 'PubChem (2D → UFF)' : 'PubChem 3D',
+      };
+    }
   }
 
   // 4. Local offline fallback catalog
-  const localHit = LOCAL_FALLBACK_MOLECULES.find((entry) =>
-    entry.aliases.includes(lower) || entry.aliases.includes(resolvedName.toLowerCase())
+  const localHit = LOCAL_FALLBACK_MOLECULES.find(
+    (entry) =>
+      entry.aliases.includes(lower) || entry.aliases.includes(resolvedName.toLowerCase())
   );
   if (localHit) {
     const atoms = localHit.atoms.map((a) => ({ ...a }));
@@ -340,7 +500,83 @@ export async function fetchMoleculeByQuery(rawQuery: string): Promise<ImportedMo
     };
   }
 
-  throw new Error('NOT_FOUND');
+  throw new Error(options?.offlineMode ? 'OFFLINE_NOT_FOUND' : 'NOT_FOUND');
+}
+
+/**
+ * Appends incoming atoms and bonds to an existing structure by translating the
+ * incoming molecule along +X clear of the existing bounding box.
+ */
+export function appendAtomsWithOffset(
+  existingAtoms: Atom[],
+  existingBonds: Bond[] | null,
+  incomingAtoms: Atom[],
+  incomingBonds: Bond[] | null,
+  clearanceAng = 2.6
+): { atoms: Atom[]; bonds: Bond[] | null; addedIndices: number[] } {
+  if (existingAtoms.length === 0) {
+    return {
+      atoms: incomingAtoms.map((a) => ({ ...a })),
+      bonds: incomingBonds ? incomingBonds.map((b) => ({ ...b })) : null,
+      addedIndices: incomingAtoms.map((_, i) => i),
+    };
+  }
+  if (incomingAtoms.length === 0) {
+    return {
+      atoms: existingAtoms.map((a) => ({ ...a })),
+      bonds: existingBonds ? existingBonds.map((b) => ({ ...b })) : null,
+      addedIndices: [],
+    };
+  }
+
+  let existMaxX = -Infinity;
+  let existCy = 0;
+  let existCz = 0;
+  for (const a of existingAtoms) {
+    if (a.x > existMaxX) existMaxX = a.x;
+    existCy += a.y;
+    existCz += a.z;
+  }
+  existCy /= existingAtoms.length;
+  existCz /= existingAtoms.length;
+
+  let incMinX = Infinity;
+  let incCy = 0;
+  let incCz = 0;
+  for (const a of incomingAtoms) {
+    if (a.x < incMinX) incMinX = a.x;
+    incCy += a.y;
+    incCz += a.z;
+  }
+  incCy /= incomingAtoms.length;
+  incCz /= incomingAtoms.length;
+
+  const dx = existMaxX - incMinX + clearanceAng;
+  const dy = existCy - incCy;
+  const dz = existCz - incCz;
+
+  const offset = existingAtoms.length;
+  const shifted = incomingAtoms.map((a) => ({
+    ...a,
+    x: a.x + dx,
+    y: a.y + dy,
+    z: a.z + dz,
+  }));
+
+  const mergedAtoms = [...existingAtoms.map((a) => ({ ...a })), ...shifted];
+  const addedIndices = shifted.map((_, i) => offset + i);
+
+  let mergedBonds: Bond[] | null = null;
+  if (existingBonds || incomingBonds) {
+    const baseBonds = existingBonds ? existingBonds.map((b) => ({ ...b })) : inferBonds(existingAtoms);
+    const incBonds = incomingBonds ? incomingBonds.map((b) => ({ ...b })) : inferBonds(incomingAtoms);
+    mergedBonds = [
+      ...baseBonds,
+      ...incBonds.map((b) => ({ ...b, a: b.a + offset, b: b.b + offset })),
+    ];
+  }
+
+  return { atoms: mergedAtoms, bonds: mergedBonds, addedIndices };
 }
 
 /**
