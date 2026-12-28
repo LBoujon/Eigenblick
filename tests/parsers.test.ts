@@ -102,6 +102,27 @@ import {
 } from '../src/export/chartSvg.ts';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../src/themes.ts';
 import { extractIsosurfaceMesh } from '../src/renderer/marchingCubes.ts';
+import { TRANSLATIONS, t } from '../src/i18n.ts';
+import {
+  ANGSTROM_TO_BOHR,
+  BOHR_TO_ANGSTROM,
+  HARTREE_TO_EV,
+  HARTREE_TO_KCAL,
+  HARTREE_TO_KJ,
+  convertEnergy,
+  energyUnitLabel,
+  formatEnergy,
+  formatHartree,
+} from '../src/chemistry/units.ts';
+import { buildCsv, escapeCsvCell, sanitizeFilename } from '../src/export/dataExport.ts';
+import {
+  CANVAS_BGS,
+  CANVAS_BG_ORDER,
+  OUTPUT_PRESETS,
+  OUTPUT_PRESET_ORDER,
+  RENDER_PRESETS,
+  resolveCanvasBgHex,
+} from '../src/renderer/presets.ts';
 
 test('chemistry geometry math: distance, angle, dihedral, formula, bonds', () => {
   const a = { element: 'C', x: 0, y: 0, z: 0 };
@@ -2051,6 +2072,104 @@ test('upgraded FIRE UFF optimizer flattens manually built fused naphthalene and 
   const cySpread = maxPlaneSpread(cyCarbons);
   assert.ok(cySpread > 0.25, `expected cyclohexane chair to stay puckered (spread > 0.25 Å), got ${cySpread.toFixed(3)} Å`);
 });
+
+test('i18n parity: EN and ES translation dictionaries have identical keys, non-empty strings, and matching placeholders', () => {
+  const enKeys = Object.keys(TRANSLATIONS.en).sort();
+  const esKeys = Object.keys(TRANSLATIONS.es).sort();
+  const missingInEs = enKeys.filter((k) => !(k in TRANSLATIONS.es));
+  const missingInEn = esKeys.filter((k) => !(k in TRANSLATIONS.en));
+  assert.deepEqual(missingInEs, [], `keys missing in ES: ${missingInEs.join(', ')}`);
+  assert.deepEqual(missingInEn, [], `keys missing in EN: ${missingInEn.join(', ')}`);
+
+  const placeholderRe = /\{[a-zA-Z0-9_]+\}/g;
+  for (const key of enKeys as Array<keyof typeof TRANSLATIONS.en>) {
+    const enVal = TRANSLATIONS.en[key];
+    const esVal = TRANSLATIONS.es[key];
+    assert.ok(enVal.trim().length > 0, `empty EN translation for "${key}"`);
+    assert.ok(esVal.trim().length > 0, `empty ES translation for "${key}"`);
+    const enPh = (enVal.match(placeholderRe) ?? []).sort();
+    const esPh = (esVal.match(placeholderRe) ?? []).sort();
+    assert.deepEqual(esPh, enPh, `placeholder mismatch for "${key}": EN=${enPh.join(',')} ES=${esPh.join(',')}`);
+  }
+  assert.equal(t('en', 'tagline'), TRANSLATIONS.en.tagline);
+  assert.equal(t('es', 'tagline'), TRANSLATIONS.es.tagline);
+});
+
+test('units conversion and formatting: Hartree, kcal/mol, kJ/mol, eV, and Bohr/Angstrom constants', () => {
+  assert.ok(Math.abs(BOHR_TO_ANGSTROM * ANGSTROM_TO_BOHR - 1) < 1e-12);
+  assert.equal(convertEnergy(1, 'hartree'), 1);
+  assert.equal(convertEnergy(1, 'kcal'), HARTREE_TO_KCAL);
+  assert.equal(convertEnergy(1, 'kj'), HARTREE_TO_KJ);
+  assert.equal(convertEnergy(1, 'ev'), HARTREE_TO_EV);
+
+  assert.equal(energyUnitLabel('hartree'), 'Ha');
+  assert.equal(energyUnitLabel('kcal'), 'kcal/mol');
+  assert.equal(energyUnitLabel('kj'), 'kJ/mol');
+  assert.equal(energyUnitLabel('ev'), 'eV');
+
+  assert.equal(formatEnergy(-76.4089534, 'hartree'), '-76.408953');
+  assert.equal(formatEnergy(3.4567, 'ev'), '3.457');
+  assert.equal(formatEnergy(12.3456, 'kcal'), '12.35');
+  assert.equal(formatEnergy(Number.NaN, 'kcal'), '—');
+  assert.equal(formatHartree(-1.1167), '-1.116700 Ha');
+  assert.equal(formatHartree(undefined), '—');
+});
+
+test('dataExport CSV escaping, UTF-8 BOM formatting, and filename sanitization', () => {
+  assert.equal(escapeCsvCell(null), '');
+  assert.equal(escapeCsvCell(undefined), '');
+  assert.equal(escapeCsvCell(42), '42');
+  assert.equal(escapeCsvCell('a,b'), '"a,b"');
+  assert.equal(escapeCsvCell('say "hi"'), '"say ""hi"""');
+  assert.equal(escapeCsvCell('line1\nline2'), '"line1\nline2"');
+
+  const csv = buildCsv(['Name', 'Energy, kcal/mol'], [['TS "1"', 12.5], ['Min', null]]);
+  assert.ok(csv.startsWith('\uFEFFName,"Energy, kcal/mol"\r\n'));
+  assert.ok(csv.includes('"TS ""1""",12.5\r\n'));
+  assert.ok(csv.includes('Min,\r\n'));
+
+  assert.equal(sanitizeFilename('SN2 TS (B3LYP/6-31G*)'), 'SN2_TS_B3LYP_6-31G');
+  assert.equal(sanitizeFilename('   !!!   ', 'fallback_name'), 'fallback_name');
+});
+
+test('presets, canvas backgrounds, and themes reference valid keys and i18n labels', () => {
+  for (const id of OUTPUT_PRESET_ORDER) {
+    const preset = OUTPUT_PRESETS[id];
+    assert.ok(preset, `missing output preset ${id}`);
+    assert.ok(RENDER_PRESETS[preset.renderPreset], `invalid renderPreset ${preset.renderPreset}`);
+    assert.ok(CANVAS_BGS[preset.canvasBgId], `invalid canvasBgId ${preset.canvasBgId}`);
+    assert.ok(preset.labelKey in TRANSLATIONS.en && preset.labelKey in TRANSLATIONS.es);
+  }
+  for (const bgId of CANVAS_BG_ORDER) {
+    const bg = CANVAS_BGS[bgId];
+    assert.ok(bg && /^#[0-9a-f]{6}$/i.test(bg.hex), `invalid canvas bg hex for ${bgId}`);
+    assert.ok(bg.labelKey in TRANSLATIONS.en && bg.labelKey in TRANSLATIONS.es);
+  }
+  assert.equal(resolveCanvasBgHex('custom', '#123456'), '#123456');
+  assert.equal(resolveCanvasBgHex('white', null), '#ffffff');
+
+  assert.ok(DARK_THEME_PRESETS.length >= 5);
+  assert.ok(LIGHT_THEME_PRESETS.length >= 5);
+  for (const preset of [...DARK_THEME_PRESETS, ...LIGHT_THEME_PRESETS]) {
+    assert.ok(preset.nameEs.trim().length > 0 && preset.nameEn.trim().length > 0);
+  }
+});
+
+test('parseQuantumFile auto-detects formats by extension and content sniffing', () => {
+  const xyz = '2\nH2\nH 0 0 0\nH 0 0 0.74\n';
+  const fromExt = parseQuantumFile('h2.xyz', xyz);
+  assert.equal(fromExt.frames.length, 1);
+  assert.equal(fromExt.frames[0].atoms.length, 2);
+
+  const fromSniff = parseQuantumFile('unknown_file.dat', xyz);
+  assert.equal(fromSniff.frames[0].atoms.length, 2);
+
+  const pdb = 'ATOM      1  O   HOH A   1       0.000   0.000   0.000  1.00  0.00           O\nEND\n';
+  const pdbSniff = parseQuantumFile('structure.txt', pdb);
+  assert.equal(pdbSniff.frames[0].atoms.length, 1);
+  assert.equal(pdbSniff.frames[0].atoms[0].element, 'O');
+});
+
 
 
 
