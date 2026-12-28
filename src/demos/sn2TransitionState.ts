@@ -6,8 +6,8 @@ function makeSn2Frame(rc: number, energyKcalRel: number, baseHa: number, label: 
   // rc = -1 (reactant) .. 0 (TS) .. +1 (product)
   const clLeftX = -2.32 + rc * 0.54;
   const clRightX = 2.32 + rc * 0.54;
-  // CH3 umbrella flips gently across TS
-  const hX = -rc * 0.36;
+  // CH3 umbrella flips gently across TS (away from the closer/bonded Cl: Walden inversion)
+  const hX = rc * 0.36;
   const rH = 1.078;
   const atoms: Atom[] = [
     { element: 'C', x: 0, y: 0, z: 0, charge: 0.14 },

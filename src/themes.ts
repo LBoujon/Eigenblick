@@ -23,10 +23,10 @@ export interface ThemePreset {
 export const DARK_THEME_PRESETS: ThemePreset[] = [
   { id: 'eigenblick-indigo', nameEs: 'Eigenblick Índigo', nameEn: 'Eigenblick Indigo', palette: {} },
   {
-    id: 'oled-black',
-    nameEs: 'Negro OLED',
-    nameEn: 'OLED Black',
-    palette: { side: '#0b0d12', soft: '#141720', ink: '#f1f5f9', line: '#232836', accent: '#818cf8' },
+    id: 'obsidian-oled',
+    nameEs: 'Obsidian OLED',
+    nameEn: 'Obsidian OLED',
+    palette: { side: '#0b0d12', soft: '#141720', ink: '#f1f5f9', line: '#232836', accent: '#7c3aed' },
   },
   {
     id: 'arctic-nord',
