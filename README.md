@@ -75,23 +75,6 @@ Eigenblick collects no telemetry and makes no automatic network requests. The on
 
 ---
 
-## Keyboard Shortcuts
-
-Single-key shortcuts can be customized in the **Keyboard Shortcuts** modal (`?`):
-
-| Group | Keys | Action |
-| :--- | :--- | :--- |
-| **Tools & 3D Editing** | `1` – `7` | Orbit (`1`), Select (`2`), Move (`3`), Add (`4`), Bond (`5`), Delete (`6`), Pan (`7`) |
-| | `Del` | Delete selected atoms |
-| **Navigation & Playback** | `F` / `O` | Fit molecule in view / Toggle Perspective & Orthographic |
-| | `Space` | Play or pause vibration / trajectory |
-| | `[` / `]` | Toggle left / right sidebar |
-| **Workspace** | `Ctrl+K` / `Ctrl+V` | Quick import (Name, CAS, SMILES, InChI) / Paste XYZ, MOL, PDB |
-| | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo geometry edit |
-| | `?` | Open keyboard shortcuts guide |
-
----
-
 ## Installation
 
 ### Web (no installation)
@@ -122,29 +105,3 @@ npm install
 npm run desktop:build:win
 ```
 The generated `.exe` files will appear inside the `release/` folder.
-
-### Development & Tests
-```bash
-npm install
-npm run dev
-npm test
-npm run build
-```
-
----
-
-## Project Structure
-```text
-src/
-  chemistry/    # Elements, UFF/VSEPR optimizer, geometry edits, symmetry/RMSD, thermochemistry, input builder
-  parsers/      # XYZ, MOL/SDF, PDB, CIF, Gaussian, ORCA 5/6, Cube, Molden, FCHK
-  renderer/     # Three.js MoleculeScene, visual presets, Marching Tetrahedra
-  components/   # TopBar, sidebars, Viewport3D, BottomDrawer, LogAnalysisView, modals
-  export/       # GIF89a encoder, publication SVG chart exporter, Excel/LaTeX/CSV table exporter
-  workers/      # Web Worker for isosurface extraction and UFF relaxation
-  themes.ts     # 6 dark + 6 light token-based themes
-  i18n.ts       # Full EN / ES translations
-  shortcuts.ts  # Customizable keyboard shortcut map
-tests/          # Unit tests (41 passing)
-docs/           # Release screenshots
-```
