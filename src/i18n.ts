@@ -482,6 +482,7 @@ export const TRANSLATIONS = {
     // Customizable shortcuts, Airplane mode, Copy PNG & Excel/LaTeX Table Exporter
     scToggleProjection: 'Toggle Perspective / Orthographic',
     scToggleLeftPanel: 'Toggle left panel',
+    scToggleBottomPanel: 'Toggle bottom panel',
     scToggleRightPanel: 'Toggle right panel',
     scCustomizeHint: 'Click any highlighted key to assign a custom shortcut (Esc cancels).',
     scClickToRebind: 'Click to customize key',
@@ -1065,6 +1066,7 @@ export const TRANSLATIONS = {
     // Customizable shortcuts, Airplane mode, Copy PNG & Excel/LaTeX Table Exporter
     scToggleProjection: 'Alternar Perspectiva / Ortográfica',
     scToggleLeftPanel: 'Mostrar / ocultar panel izquierdo',
+    scToggleBottomPanel: 'Mostrar / ocultar panel inferior',
     scToggleRightPanel: 'Mostrar / ocultar panel derecho',
     scCustomizeHint: 'Haz clic en cualquier tecla resaltada para personalizar el atajo (Esc cancela).',
     scClickToRebind: 'Haz clic para cambiar tecla',

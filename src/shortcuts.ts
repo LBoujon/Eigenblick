@@ -12,6 +12,7 @@ export type ShortcutAction =
   | 'toggleProjection'
   | 'playPause'
   | 'toggleLeftPanel'
+  | 'toggleBottomPanel'
   | 'toggleRightPanel'
   | 'toggleView'
   | 'toggleLabels'
@@ -45,6 +46,7 @@ export const SHORTCUT_CATALOG: ShortcutCatalogEntry[] = [
   { action: 'playPause', category: 'nav', labelKey: 'scPlayPause', defaultKey: ' ' },
   { action: 'toggleLabels', category: 'nav', labelKey: 'scToggleLabels', defaultKey: 'l' },
   { action: 'toggleLeftPanel', category: 'nav', labelKey: 'scToggleLeftPanel', defaultKey: 'q' },
+  { action: 'toggleBottomPanel', category: 'nav', labelKey: 'scToggleBottomPanel', defaultKey: 'w' },
   { action: 'toggleRightPanel', category: 'nav', labelKey: 'scToggleRightPanel', defaultKey: 'e' },
   // Workflow Actions (user-bindable or ready with non-conflicting combos)
   { action: 'toggleView', category: 'actions', labelKey: 'scToggleView', defaultKey: 'alt+l' },

@@ -547,6 +547,9 @@ export default function App() {
       } else if (action === 'toggleLeftPanel') {
         e.preventDefault();
         setLeftOpen((o) => !o);
+      } else if (action === 'toggleBottomPanel') {
+        e.preventDefault();
+        setDrawerOpen((o) => !o);
       } else if (action === 'toggleRightPanel') {
         e.preventDefault();
         setRightOpen((o) => !o);
