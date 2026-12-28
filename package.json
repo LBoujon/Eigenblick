@@ -40,7 +40,6 @@
     "linux": {
       "icon": "build/icon.png",
       "category": "Science",
-      "desktopName": "eigenblick.desktop",
       "syncDesktopName": true,
       "maintainer": "Lucas Boujon <lboujon@users.noreply.github.com>",
       "target": [
