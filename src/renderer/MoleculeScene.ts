@@ -186,6 +186,7 @@ export class MoleculeScene {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       alpha: true,
+      stencil: true,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
@@ -1342,6 +1343,65 @@ export class MoleculeScene {
     return info.cpkColor;
   }
 
+  /**
+   * BackSide outline material for atom spheres in Paper & Ink mode.
+   * Pulls the rear hemisphere forward toward the equatorial plane (z_back <= z_center <= z_front)
+   * so bonds receding behind the atom cannot slice a thin gap inside the atom's ink ring.
+   */
+  private makeAtomOutlineMaterial(outlineRadius: number, colorHex = 0x11151e): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uColor: { value: new THREE.Color(colorHex) },
+        uOutlineRadius: { value: outlineRadius },
+      },
+      vertexShader: `
+        uniform float uOutlineRadius;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+          vec3 vNorm = normalize(normalMatrix * normal);
+          float behindCenter = max(0.0, -vNorm.z);
+          mvPosition.z += behindCenter * uOutlineRadius * 0.98;
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        void main() {
+          gl_FragColor = vec4(uColor, 1.0);
+        }
+      `,
+    });
+  }
+
+  /**
+   * BackSide outline material for bond cylinders in Paper & Ink mode.
+   * Uses the stencil buffer (stencil !== 1) so the bond outline never pokes through
+   * FrontSide atom spheres or neighboring double/triple bond cylinders, while remaining
+   * full-length so no concentric-tube seam can ever appear.
+   */
+  private makeBondOutlineMaterial(colorHex = 0x11151e): THREE.MeshBasicMaterial {
+    return new THREE.MeshBasicMaterial({
+      color: colorHex,
+      side: THREE.BackSide,
+      stencilWrite: true,
+      stencilRef: 1,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.KeepStencilOp,
+      stencilZFail: THREE.KeepStencilOp,
+      stencilZPass: THREE.KeepStencilOp,
+    });
+  }
+
+  private enableBodyStencil(mat: THREE.Material): void {
+    mat.stencilWrite = true;
+    mat.stencilRef = 1;
+    mat.stencilFunc = THREE.AlwaysStencilFunc;
+    mat.stencilFail = THREE.KeepStencilOp;
+    mat.stencilZFail = THREE.KeepStencilOp;
+    mat.stencilZPass = THREE.ReplaceStencilOp;
+  }
+
   private makeMaterial(colorHex: string): THREE.Material {
     const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
     if (preset.material === 'toon') {
@@ -1431,8 +1491,10 @@ export class MoleculeScene {
 
       const geo = new THREE.SphereGeometry(radius, segs[0], segs[1]);
       const mat = this.makeMaterial(this.getAtomColor(atom.element, idx));
+      if (outlineWidth > 0) this.enableBodyStencil(mat);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(atom.x, atom.y, atom.z);
+      mesh.renderOrder = 0;
       mesh.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
       mesh.receiveShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
       mesh.userData = { atomIndex: idx };
@@ -1440,20 +1502,20 @@ export class MoleculeScene {
       this.atomMeshes.push(mesh);
 
       if (outlineWidth > 0) {
-        const outGeo = new THREE.SphereGeometry(radius + outlineWidth, 24, 18);
-        const outMat = new THREE.MeshBasicMaterial({
-          color: 0x11151e,
-          side: THREE.BackSide,
-        });
+        const outRadius = radius + outlineWidth;
+        const outGeo = new THREE.SphereGeometry(outRadius, segs[0], segs[1]);
+        const outMat = this.makeAtomOutlineMaterial(outRadius, 0x11151e);
         const outMesh = new THREE.Mesh(outGeo, outMat);
         outMesh.position.copy(mesh.position);
+        outMesh.renderOrder = 1;
         this.moleculeGroup.add(outMesh);
         this.atomOutlineMeshes.push(outMesh);
       }
     });
 
     if (preset.showBonds && this.settings.bondScale > 0.01) {
-      const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18, 1);
+      const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 20, 1);
+      const outCylGeo = new THREE.CylinderGeometry(1, 1, 1, 24, 1, true);
       const dashCount = 6;
       const splitBonds = Boolean(preset.splitBonds || this.settings.colorByCharge);
       for (const bond of this.bonds) {
@@ -1471,13 +1533,16 @@ export class MoleculeScene {
               mat.transparent = true;
               mat.opacity = 0.85;
             }
+            if (outlineWidth > 0) this.enableBodyStencil(mat);
             const seg = new THREE.Mesh(cylGeo.clone(), mat);
+            seg.renderOrder = 0;
             this.moleculeGroup.add(seg);
             segments.push(seg);
 
             if (outlineWidth > 0) {
-              const outMat = new THREE.MeshBasicMaterial({ color: 0x11151e, side: THREE.BackSide });
-              const outSeg = new THREE.Mesh(cylGeo.clone(), outMat);
+              const outMat = this.makeBondOutlineMaterial(0x11151e);
+              const outSeg = new THREE.Mesh(outCylGeo.clone(), outMat);
+              outSeg.renderOrder = 1;
               this.moleculeGroup.add(outSeg);
               outlines.push(outSeg);
             }
@@ -1495,15 +1560,18 @@ export class MoleculeScene {
           for (let h = 0; h < halves; h += 1) {
             const cHex = splitBonds ? (h === 0 ? colA : colB) : bondColor;
             const mat = this.makeMaterial(cHex);
+            if (outlineWidth > 0) this.enableBodyStencil(mat);
             const mesh = new THREE.Mesh(cylGeo.clone(), mat);
+            mesh.renderOrder = 0;
             mesh.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
             mesh.receiveShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
             this.moleculeGroup.add(mesh);
             meshes.push(mesh);
 
             if (outlineWidth > 0) {
-              const outMat = new THREE.MeshBasicMaterial({ color: 0x11151e, side: THREE.BackSide });
-              const outline = new THREE.Mesh(cylGeo.clone(), outMat);
+              const outMat = this.makeBondOutlineMaterial(0x11151e);
+              const outline = new THREE.Mesh(outCylGeo.clone(), outMat);
+              outline.renderOrder = 1;
               this.moleculeGroup.add(outline);
               outlines.push(outline);
             }
@@ -1535,6 +1603,7 @@ export class MoleculeScene {
       }
 
       cylGeo.dispose();
+      outCylGeo.dispose();
     }
 
     this.syncBondTransforms();
@@ -1604,7 +1673,16 @@ export class MoleculeScene {
         entry.order === 1 ? this.settings.bondScale
           : entry.order === 2 ? this.settings.bondScale * 0.64
             : this.settings.bondScale * 0.52;
-      const spacing = r * 2.1;
+      const baseSpacing = r * 2.1;
+      // In Paper & Ink mode, keep parallel double/triple bond outlines from overlapping each other
+      const bondOutline =
+        entry.order === 1
+          ? outlineWidth * 0.85
+          : Math.min(outlineWidth * (entry.order === 2 ? 0.6 : 0.48), r * 0.48);
+      const spacing = outlineWidth > 0 && entry.order > 1
+        ? Math.max(baseSpacing, 2 * (r + bondOutline) + r * 0.16)
+        : baseSpacing;
+      const rOut = r + bondOutline;
 
       if (entry.split) {
         const midA = new THREE.Vector3().lerpVectors(p1, p2, 0.25);
@@ -1623,9 +1701,10 @@ export class MoleculeScene {
             }
             const outline = entry.outlines[idx];
             if (outline) {
+              outline.visible = true;
               outline.position.copy(pos);
               outline.quaternion.copy(quat);
-              outline.scale.set(r + outlineWidth * 0.85, halfLen, r + outlineWidth * 0.85);
+              outline.scale.set(rOut, halfLen, rOut);
             }
           }
         }
@@ -1640,9 +1719,10 @@ export class MoleculeScene {
 
           const outline = entry.outlines[k];
           if (outline) {
+            outline.visible = true;
             outline.position.copy(pos);
             outline.quaternion.copy(quat);
-            outline.scale.set(r + outlineWidth * 0.85, len, r + outlineWidth * 0.85);
+            outline.scale.set(rOut, len, rOut);
           }
         }
       }
@@ -1662,6 +1742,7 @@ export class MoleculeScene {
 
       const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
       const r = this.settings.bondScale * 0.62;
+      const rOut = r + outlineWidth * 0.7;
       const n = pEntry.segments.length;
       const marginStart = 0.2;
       const marginEnd = 0.8;
@@ -1680,7 +1761,7 @@ export class MoleculeScene {
         if (out) {
           out.position.copy(pos);
           out.quaternion.copy(quat);
-          out.scale.set(r + outlineWidth * 0.7, segLen, r + outlineWidth * 0.7);
+          out.scale.set(rOut, segLen, rOut);
         }
       }
     }
