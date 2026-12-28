@@ -20,7 +20,7 @@ fi
 
 cd "$APP_DIR"
 echo "1/3 Instalando dependencias..."
-npm install
+npm install --no-audit --no-fund
 
 echo "2/3 Compilando Eigenblick..."
 npm run build
