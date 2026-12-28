@@ -1409,7 +1409,24 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .theme-card:hover { border-color: var(--muted); }
 .theme-card.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.theme-preview { width: 1.6rem; height: 1.2rem; border-radius: 4px; border: 1px solid rgba(128, 138, 158, 0.35); flex: none; }
+.theme-preview {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.theme-preview-base {
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 999px;
+  border: 1.5px solid rgba(128, 138, 158, 0.45);
+}
+.theme-preview-accent {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin-left: -0.35rem;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+}
 
 .theme-token-list { display: grid; gap: 0.4rem; margin-top: 0.25rem; }
 .theme-token-row {

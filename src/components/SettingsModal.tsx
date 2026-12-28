@@ -213,6 +213,7 @@ export function SettingsModal({
                   {presets.map((tp) => {
                     const side = tp.palette.side ?? defaults.side;
                     const accent = tp.palette.accent ?? defaults.accent;
+                    const line = tp.palette.line ?? defaults.line;
                     return (
                       <button
                         key={tp.id}
@@ -220,10 +221,16 @@ export function SettingsModal({
                         className={`theme-card ${isPresetActive(tp.palette) ? 'active' : ''}`}
                         onClick={() => onChangeCustomThemes({ ...customThemes, [effective]: { ...tp.palette } })}
                       >
-                        <span
-                          className="theme-preview"
-                          style={{ background: `linear-gradient(135deg, ${side} 0%, ${side} 58%, ${accent} 58%, ${accent} 100%)` }}
-                        />
+                        <span className="theme-preview" aria-hidden="true">
+                          <span
+                            className="theme-preview-base"
+                            style={{ background: side, borderColor: line }}
+                          />
+                          <span
+                            className="theme-preview-accent"
+                            style={{ background: accent, borderColor: side }}
+                          />
+                        </span>
                         <span>{lang === 'es' ? tp.nameEs : tp.nameEn}</span>
                       </button>
                     );

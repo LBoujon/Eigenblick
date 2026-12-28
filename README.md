@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./build/icon.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./build/icon-light.svg" />
-    <img src="./build/icon.svg" alt="Eigenblick logo" width="84" />
+    <img src="./build/icon.svg" alt="Eigenblick logo" width="128" />
   </picture>
 </p>
 
