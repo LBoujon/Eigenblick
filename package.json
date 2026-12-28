@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Eigenblick — Molecular visualization at a glance. Local 3D visualizer and computational output analyzer.",
   "homepage": "https://github.com/LBoujon/eigenblick",
+  "license": "MIT",
   "author": "Lucas Boujon <lboujon@users.noreply.github.com>",
   "main": "electron/main.cjs",
   "scripts": {

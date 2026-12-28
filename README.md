@@ -105,3 +105,13 @@ npm install
 npm run desktop:build:win
 ```
 The generated `.exe` files will appear inside the `release/` folder.
+
+---
+
+## Citing Eigenblick
+
+If you use Eigenblick in a paper, thesis, or teaching material, you can cite it using the [`CITATION.cff`](./CITATION.cff) file in this repository (via GitHub's *"Cite this repository"* button).
+
+## License
+
+Released under the **MIT License** — see [`LICENSE`](./LICENSE) for details.
