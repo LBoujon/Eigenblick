@@ -32,7 +32,7 @@
 
 Eigenblick is an open-source 3D molecular builder and viewer. It also reads computational chemistry log files, so your structures and results can live in the same place.
 
-You can start a molecule from scratch, building it directly in the workspace. If you already have one, you can open it from common chemical file formats such as XYZ or PDB, among others.
+You can start a molecule from scratch, building it directly in the workspace. If you already have one, you can open it from common chemical file formats such as XYZ or PDB, among others. From any geometry you create or import, you can also generate Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) input files directly.
 
 When you load the output of a computational chemistry calculation, you can look through the results with the 3D geometry right there beside them. This makes it easier to connect the numbers with the molecule they describe.
 
