@@ -42,30 +42,35 @@ Shortcuts and presets are highly customizable, so you can shape Eigenblick aroun
 
 ---
 
-## Key Features
+## Features
 
-### 3D Visualization & Rendering
-- **10 rendering styles** (including `ball-and-stick`, `split-ball-stick`, `licorice`, `space-filling`, `wireframe`, and editorial presets) with perspective/orthographic camera, depth cueing, and studio shadows.
-- **Volumetric orbitals & ESP maps**: render Gaussian `.cube` files (including multi-MO cubes), `.molden`, and `.fchk` files via Marching Tetrahedra isosurfaces running in a Web Worker, plus on-the-fly point-charge ESP mapped surfaces.
-- **Publication export**: high-resolution PNG export (2×–4×) with optional transparent background, labels, and scale bar, clipboard copy, animated **GIF89a** export (turntable / vibration / trajectory), and `.xyz` export.
+### Visualization
 
-### Interactive 3D Builder & Geometry Editing
-- Full **118-element periodic table** with bilingual (EN/ES) search and valence-aware **Auto-H** saturation.
-- **Expanded 3D fragment library** (organic groups, rings, and coordination ligands) with bond rotation.
-- **VSEPR-aware UFF relaxation** with support for frozen atoms, running off the main thread in a Web Worker.
-- **Direct geometry tools**: measure and edit bond distances, angles, and dihedrals; invert enantiomers; align principal axes; displace along imaginary TS normal modes; detect **point group symmetry** (`C1`, `C2v`, `C2h`, `Td`, `D6h`, `D∞h`, `C∞v`, …); and perform **Kabsch 3D superposition / RMSD** overlays.
-- **Multi-tab workspace** with undo/redo, right-click quick actions, and customizable keyboard shortcuts.
+Eigenblick offers ten rendering styles, from classic ball-and-stick and space-filling to presets designed for figures. You can adjust the perspective, depth and shadows until the molecule looks the way you want.
 
-### Computational Chemistry Analysis
-- **Multi-format parsers**: `.xyz`, `.mol` / `.sdf` (V2000), `.pdb`, `.cif`, Gaussian `.log` (`.out`), ORCA 5 & 6 `.out`, Gaussian `.cube`, `.molden`, and `.fchk`.
-- **Log analysis view**: SCF/optimization convergence, termination diagnostics, **full thermochemistry** (`E(SCF)`, `ZPE`, `H`, `G`), HOMO–LUMO gaps, dipoles, Mulliken charges, GIAO NMR shielding tensors, vibrational modes / IR spectra, and TD-DFT UV-Vis transitions.
-- **Boltzmann conformer comparator** and one-click **Supporting Information (SI)** export in Markdown and LaTeX.
-- **Publication chart & table exporters**: customizable SVG/CSV spectrum & PES charts, plus Excel (`.xls` SpreadsheetML), LaTeX (`.tex`), and CSV tables.
-- **Input builder**: generate Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) inputs with charge/multiplicity parity checks, TS/IRC/Scan presets, frozen atoms, and GenECP options.
+It can also display orbitals and electrostatic potential maps from cube, Molden and fchk files. Finished images can be saved as high-resolution PNGs, with a transparent background if needed, and molecular motion can be exported as an animated GIF.
 
-### Privacy & Themes
-- **100% local & offline-first**: zero telemetry and zero automatic network requests. An explicit **offline mode** (airplane toggle) gates optional lookups by name, CAS, SMILES, or InChI.
-- **12 curated themes** (6 dark + 6 light) and full **English / Spanish** interface parity.
+### Building and editing
+
+You can build a molecule using the full periodic table and a library of common fragments and ligands, with hydrogens added automatically. If you already have XYZ coordinates copied, just paste them onto the canvas and the molecule appears.
+
+A quick geometry cleanup helps turn a rough sketch into a sensible structure. From there, you can measure and change distances and angles, check the symmetry, or overlay two structures to see how they differ. You can also work on several molecules in separate tabs.
+
+### Computational chemistry
+
+Open a Gaussian or ORCA output to check whether the calculation converged and explore its energies, orbitals, vibrations and predicted spectra. You can also compare conformers.
+
+The charts and tables generated from your logs can be customized and exported in the format you need. Charts can be saved as SVG or CSV, and tables as Excel, LaTeX or CSV. Supporting Information can be exported in Markdown or LaTeX.
+
+When it's time to run the next calculation, Eigenblick can prepare Gaussian 16 or ORCA 5/6 input files for you.
+
+### Customization
+
+You can set up your own keyboard shortcuts and choose from a range of light and dark themes. Rendering presets and export layouts can also be adjusted to suit the way you work. The interface is available in English and Spanish.
+
+### Privacy
+
+Eigenblick collects no telemetry and makes no automatic network requests. The only online feature is optional molecule lookup in PubChem, for example by name or SMILES. If you want to be sure nothing leaves your computer, turn on offline mode and work 100% offline.
 
 ---
 
