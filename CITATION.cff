@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: "Eigenblick: Local-First 3D Molecular Visualizer, Builder, and Quantum Chemistry Log Analyzer"
+message: "If you use Eigenblick in your research, publications, or teaching, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Boujon
+    given-names: Lucas
+version: "0.1.1"
+date-released: "2026-12-28"
+license: MIT
+keywords:
+  - quantum chemistry
+  - computational chemistry
+  - molecular visualization
+  - Gaussian
+  - ORCA
+  - thermochemistry
+  - spectroscopy
+  - 3D molecular builder
+abstract: >-
+  Eigenblick is a local-first web and desktop application for 3D molecular visualization,
+  valence-aware 3D structure building, Gaussian and ORCA input generation, and interactive
+  quantum chemistry log analysis (IR, UV-Vis, GIAO NMR, IRC/optimization profiles,
+  thermochemistry, Boltzmann populations, reaction energy diagrams, and publication-ready exports).

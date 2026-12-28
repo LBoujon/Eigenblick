@@ -3,6 +3,7 @@ import {
   Activity,
   Atom as AtomIcon,
   ClipboardPaste,
+  Compass,
   Crosshair,
   FolderOpen,
   Globe,
@@ -89,6 +90,7 @@ interface Viewport3DProps {
   onContextPasteXyz?: () => void;
   onAutoH?: () => void;
   onOptimizeUff?: () => void;
+  onAlignPrincipalAxes?: () => void;
   showEmptyOverlay?: boolean;
 }
 
@@ -134,6 +136,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onContextPasteXyz,
     onAutoH,
     onOptimizeUff,
+    onAlignPrincipalAxes,
     showEmptyOverlay = false,
   },
   ref
@@ -311,10 +314,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     return { maxAbs, isEstimated };
   }, [settings.colorByCharge, atoms, bondsOverride]);
 
+  const aspectClass =
+    settings.viewportAspect === '16:9'
+      ? 'vp-aspect-16-9'
+      : settings.viewportAspect === '4:3'
+        ? 'vp-aspect-4-3'
+        : settings.viewportAspect === '1:1'
+          ? 'vp-aspect-1-1'
+          : '';
+
   return (
     <div
       ref={wrapRef}
-      className={`viewport-wrap ${isLightViewport ? 'vp-light' : 'vp-dark'}`}
+      className={`viewport-wrap ${isLightViewport ? 'vp-light' : 'vp-dark'} ${aspectClass}`}
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -369,7 +381,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
               type="button"
               className={toolMode === 'pan' ? 'active' : ''}
               onClick={() => onChangeToolMode('pan')}
-              title={`${t(lang, 'toolPan')} (7)`}
+              title={`${t(lang, 'toolPan')} (2)`}
             >
               <Hand size={12} />
             </button>
@@ -382,6 +394,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         <button type="button" onClick={() => sceneRef.current?.setCameraAxis('fit')} title={t(lang, 'fitView')}>
           <Maximize2 size={12} />
         </button>
+        {onAlignPrincipalAxes && atoms.length >= 2 && (
+          <button
+            type="button"
+            onClick={onAlignPrincipalAxes}
+            title={t(lang, 'alignPrincipalAxes')}
+          >
+            <Compass size={12} />
+          </button>
+        )}
         <span className="vt-sep" />
         <button
           type="button"
@@ -399,6 +420,20 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         >
           {t(lang, 'orthographic')}
         </button>
+        {onOptimizeUff && atoms.length >= 2 && (
+          <>
+            <span className="vt-sep" />
+            <button
+              type="button"
+              className="vp-optimize-btn"
+              onClick={onOptimizeUff}
+              title={`${t(lang, 'optimizeUff')} (Shift+U)`}
+            >
+              <Sparkles size={12} />
+              <span>{t(lang, 'optimizeShort')}</span>
+            </button>
+          </>
+        )}
       </div>
 
       {/* Right-click contextual menu (solid surface, zero backdrop-filter over WebGL) */}

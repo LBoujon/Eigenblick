@@ -36,7 +36,9 @@ import { buildCompChemInput, computeElectronCheck } from '../src/chemistry/compC
 import {
   attachFragment,
   attachFragmentWithValence,
+  createCustomFragmentFromAtoms,
   placeFragmentAtPosition,
+  placeFragmentAtPositionWithBonds,
 } from '../src/chemistry/fragments.ts';
 import {
   alignPrincipalAxes,
@@ -50,6 +52,11 @@ import {
   setDihedralAngle,
 } from '../src/chemistry/geometryEdit.ts';
 import { computeKabschOverlay, detectPointGroup } from '../src/chemistry/symmetryAndRmsd.ts';
+import { analyzeStereochemistry, classifyMolecularPair } from '../src/chemistry/stereochemistry.ts';
+import {
+  buildReactionProfileSvg,
+  DEFAULT_REACTION_PATHWAYS,
+} from '../src/export/reactionProfileSvg.ts';
 import {
   computeBoltzmannComparison,
   formatComparisonLatex,
@@ -62,8 +69,11 @@ import {
 } from '../src/projects.ts';
 import {
   DEFAULT_SHORTCUTS,
+  SHORTCUT_CATALOG,
   formatShortcutKey,
   matchShortcutAction,
+  normalizeKeyEvent,
+  normalizeShortcutKey,
   rebindShortcut,
   sanitizeShortcutMap,
 } from '../src/shortcuts.ts';
@@ -606,7 +616,7 @@ test('valence-aware builder: C -> CH4, attach -> CH3-CH3, bond edits -> C2H6/C2H
 
   // 6. Place fragment at exact click coordinates and attach with valence (CH4 + -Ph -> toluene C7H8)
   const placedPh = placeFragmentAtPosition([], 'ph', [1.5, -2.0, 0.5]);
-  assert.equal(computeFormula(placedPh), 'C6H5');
+  assert.equal(computeFormula(placedPh), 'C6H6');
   assert.ok(Math.abs(placedPh[0].x - 1.5) < 1e-6);
   assert.ok(Math.abs(placedPh[0].y + 2.0) < 1e-6);
   assert.ok(Math.abs(placedPh[0].z - 0.5) < 1e-6);
@@ -1630,12 +1640,34 @@ test('expanded 3D fragment library (rings & ligands) and rotateFragmentAroundBon
   assert.ok(Math.abs(Math.abs(diff) - 60) < 0.5, `expected ~60 deg twist, got ${diff}`);
 });
 
-test('customizable keyboard shortcuts cover keys 1, 7, O and handle collision-free rebinding', () => {
+test('customizable keyboard shortcuts place Orbit (1) and Pan (2) in 3D Builder (1–7), support combos, unbinding, and collision-free rebinding', () => {
   assert.equal(DEFAULT_SHORTCUTS.orbit, '1');
-  assert.equal(DEFAULT_SHORTCUTS.pan, '7');
+  assert.equal(DEFAULT_SHORTCUTS.pan, '2');
+  assert.equal(DEFAULT_SHORTCUTS.select, '3');
+  assert.equal(DEFAULT_SHORTCUTS.move, '4');
+  assert.equal(DEFAULT_SHORTCUTS.add, '5');
+  assert.equal(DEFAULT_SHORTCUTS.bond, '6');
+  assert.equal(DEFAULT_SHORTCUTS.delete, '7');
+  const buildIds = SHORTCUT_CATALOG.filter((c) => c.category === 'build').map((c) => c.action);
+  assert.deepEqual(buildIds, ['orbit', 'pan', 'select', 'move', 'add', 'bond', 'delete']);
   assert.equal(DEFAULT_SHORTCUTS.toggleProjection, 'o');
+  assert.equal(DEFAULT_SHORTCUTS.toggleLeftPanel, 'q');
+  assert.equal(DEFAULT_SHORTCUTS.toggleRightPanel, 'e');
+  assert.equal(DEFAULT_SHORTCUTS.autoH, 'shift+h');
+  assert.equal(DEFAULT_SHORTCUTS.toggleView, 'alt+l');
+  assert.ok(SHORTCUT_CATALOG.length >= 17);
   assert.equal(formatShortcutKey(' '), 'Space');
   assert.equal(formatShortcutKey('o'), 'O');
+  assert.equal(formatShortcutKey('shift+h'), 'Shift + H');
+  assert.equal(formatShortcutKey('alt+l'), 'Alt + L');
+  assert.equal(formatShortcutKey('ctrl+b'), 'Ctrl + B');
+  assert.equal(formatShortcutKey(''), '');
+
+  // Combo normalization
+  assert.equal(normalizeShortcutKey('Shift+H'), 'shift+h');
+  assert.equal(normalizeShortcutKey('Alt+L'), 'alt+l');
+  assert.equal(normalizeShortcutKey('Ctrl+B'), 'ctrl+b');
+  assert.equal(normalizeShortcutKey(''), '');
 
   // Rebinding orbit to 'f' swaps fitView to '1' so no shortcut is silently lost
   const swapped = rebindShortcut(DEFAULT_SHORTCUTS, 'orbit', 'F');
@@ -1644,11 +1676,57 @@ test('customizable keyboard shortcuts cover keys 1, 7, O and handle collision-fr
   assert.equal(matchShortcutAction(swapped, 'f'), 'orbit');
   assert.equal(matchShortcutAction(swapped, '1'), 'fitView');
 
-  // Sanitization rejects invalid/multi-char values and preserves valid custom bindings
-  const clean = sanitizeShortcutMap({ orbit: 'q', pan: 'INVALID', toggleProjection: 'p' });
-  assert.equal(clean.orbit, 'q');
-  assert.equal(clean.pan, '7');
+  // Unbinding sets '' and never matches an action
+  const unbound = rebindShortcut(DEFAULT_SHORTCUTS, 'autoH', '');
+  assert.equal(unbound.autoH, '');
+  assert.equal(matchShortcutAction(unbound, ''), null);
+  assert.equal(matchShortcutAction(unbound, 'shift+h'), null);
+
+  // Sanitization rejects invalid/multi-char values and preserves valid custom bindings, combos, and explicit unbinds
+  const clean = sanitizeShortcutMap({
+    orbit: 'x',
+    pan: 'INVALID',
+    toggleProjection: 'p',
+    autoH: '',
+    optimizeUff: 'Ctrl+U',
+  });
+  assert.equal(clean.orbit, 'x');
+  assert.equal(clean.pan, '2');
   assert.equal(clean.toggleProjection, 'p');
+  assert.equal(clean.autoH, '');
+  assert.equal(clean.optimizeUff, 'ctrl+u');
+
+  // Legacy untouched defaults (1..7 builder + [ / ] sidebars) migrate cleanly
+  const migrated = sanitizeShortcutMap({
+    orbit: '1',
+    pan: '7',
+    select: '2',
+    move: '3',
+    add: '4',
+    bond: '5',
+    delete: '6',
+    toggleLeftPanel: '[',
+    toggleRightPanel: ']',
+  });
+  assert.equal(migrated.pan, '2');
+  assert.equal(migrated.select, '3');
+  assert.equal(migrated.delete, '7');
+  assert.equal(migrated.toggleLeftPanel, 'q');
+  assert.equal(migrated.toggleRightPanel, 'e');
+
+  // AltGraph symbol keys on Spanish/ISO keyboards still normalize cleanly
+  const fakeAltGrLeft = {
+    key: '[',
+    code: 'BracketLeft',
+    ctrlKey: true,
+    altKey: true,
+    shiftKey: false,
+    metaKey: false,
+    getModifierState: (m: string) => m === 'AltGraph',
+  } as unknown as KeyboardEvent;
+  assert.equal(normalizeKeyEvent(fakeAltGrLeft), '[');
+  assert.equal(matchShortcutAction(DEFAULT_SHORTCUTS, 'q'), 'toggleLeftPanel');
+  assert.equal(matchShortcutAction(DEFAULT_SHORTCUTS, 'e'), 'toggleRightPanel');
 });
 
 test('tableExport generates valid Excel SpreadsheetML (.xls), customized LaTeX (.tex), and CSV', () => {
@@ -1712,3 +1790,267 @@ test('tableExport generates valid Excel SpreadsheetML (.xls), customized LaTeX (
   assert.ok(csv.includes('Property;E_SCF (Ha);ΔG (kcal/mol)'));
   assert.ok(csv.includes('TS_1 & Reactant;-76.42;12.35'));
 });
+
+test('3D stereochemistry (CIP R/S, E/Z) and isomer/enantiomer pair classification work offline', () => {
+  // (R)-Bromochlorofluoromethane: Br(1) > Cl(2) > F(3) > H(4)
+  // H along -z, Br at top (+y), Cl bottom-right (+x,-y), F bottom-left (-x,-y) => clockwise => R
+  const chBrClF_R = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'Br', x: 0, y: 1.82, z: 0.64 },
+    { element: 'Cl', x: 1.45, y: -0.84, z: 0.59 },
+    { element: 'F', x: -1.11, y: -0.64, z: 0.45 },
+    { element: 'H', x: 0, y: 0, z: -1.09 },
+  ];
+  const chBrClF_S = chBrClF_R.map((a) => ({ ...a, x: -a.x }));
+
+  const stereoR = analyzeStereochemistry(chBrClF_R);
+  const stereoS = analyzeStereochemistry(chBrClF_S);
+  assert.equal(stereoR.chiralCenters.length, 1);
+  assert.equal(stereoR.chiralCenters[0].label, 'R');
+  assert.equal(stereoS.chiralCenters.length, 1);
+  assert.equal(stereoS.chiralCenters[0].label, 'S');
+
+  const pairEnant = classifyMolecularPair(chBrClF_R, chBrClF_S);
+  assert.equal(pairEnant.relation, 'enantiomers');
+  assert.ok(pairEnant.mirrorRmsd !== null && pairEnant.mirrorRmsd < 1e-4);
+
+  const pairSame = classifyMolecularPair(chBrClF_R, chBrClF_R);
+  assert.equal(pairSame.relation, 'identical');
+
+  // (E)- vs (Z)-1,2-dichloroethene with explicit C=C double bond
+  const alkeneBonds = [
+    { a: 0, b: 1, order: 2 },
+    { a: 0, b: 2, order: 1 },
+    { a: 0, b: 3, order: 1 },
+    { a: 1, b: 4, order: 1 },
+    { a: 1, b: 5, order: 1 },
+  ];
+  const dceE = [
+    { element: 'C', x: -0.67, y: 0, z: 0 },
+    { element: 'C', x: 0.67, y: 0, z: 0 },
+    { element: 'Cl', x: -1.52, y: 1.47, z: 0 },
+    { element: 'H', x: -1.21, y: -0.94, z: 0 },
+    { element: 'Cl', x: 1.52, y: -1.47, z: 0 },
+    { element: 'H', x: 1.21, y: 0.94, z: 0 },
+  ];
+  const dceZ = [
+    { element: 'C', x: -0.67, y: 0, z: 0 },
+    { element: 'C', x: 0.67, y: 0, z: 0 },
+    { element: 'Cl', x: -1.52, y: 1.47, z: 0 },
+    { element: 'H', x: -1.21, y: -0.94, z: 0 },
+    { element: 'Cl', x: 1.52, y: 1.47, z: 0 },
+    { element: 'H', x: 1.21, y: -0.94, z: 0 },
+  ];
+
+  const stE = analyzeStereochemistry(dceE, alkeneBonds);
+  const stZ = analyzeStereochemistry(dceZ, alkeneBonds);
+  assert.equal(stE.doubleBonds[0]?.label, 'E');
+  assert.equal(stZ.doubleBonds[0]?.label, 'Z');
+
+  const pairDiast = classifyMolecularPair(dceE, dceZ, false, alkeneBonds, alkeneBonds);
+  assert.equal(pairDiast.relation, 'diastereomers');
+});
+
+test('custom 3D fragment creation aligns anchor to origin and attaches cleanly with valence', () => {
+  const scaffold = [
+    { element: 'N', x: 3.0, y: 2.0, z: -1.0 },
+    { element: 'C', x: 4.2, y: 2.0, z: -1.0 },
+    { element: 'C', x: 3.0, y: 3.2, z: -1.0 },
+  ];
+  const custom = createCustomFragmentFromAtoms(scaffold, [0, 1, 2], 'MyLigand', 'custom:test1');
+  assert.ok(custom !== null);
+  assert.equal(custom.atoms[0].element, 'N');
+  assert.ok(Math.abs(custom.atoms[0].x) < 1e-4 && Math.abs(custom.atoms[0].y) < 1e-4 && Math.abs(custom.atoms[0].z) < 1e-4);
+
+  const pd = [{ element: 'Pd', x: 0, y: 0, z: 0 }];
+  const attached = attachFragmentWithValence(pd, null, 'custom:test1', 0, false, [custom]);
+  assert.equal(attached.atoms.length, 4);
+  assert.equal(attached.atoms[1].element, 'N');
+});
+
+test('buildReactionProfileSvg renders multi-pathway reaction energy diagram with TS markers', () => {
+  const svg = buildReactionProfileSvg(
+    [
+      { id: 'r', label: 'Reactants', energy: 0, stepIndex: 0, pathway: 0, isTs: false },
+      { id: 'ts1', label: 'TS1', energy: 18.4, stepIndex: 1, pathway: 0, isTs: true },
+      { id: 'ts2', label: 'TS2', energy: 24.1, stepIndex: 1, pathway: 1, isTs: true },
+      { id: 'p', label: 'Product', energy: -11.2, stepIndex: 2, pathway: 0, isTs: false },
+    ],
+    DEFAULT_REACTION_PATHWAYS,
+    {
+      title: 'SN2 Competition',
+      yAxisLabel: '',
+      xAxisLabel: 'Reaction coordinate',
+      energyUnit: 'kcal',
+      energyMetric: 'G',
+      showValues: true,
+      showGrid: true,
+      showLegend: true,
+      connectorStyle: 'curved',
+      theme: 'light',
+      transparentBg: false,
+    }
+  );
+  assert.ok(svg.startsWith('<svg '));
+  assert.ok(svg.includes('SN2 Competition'));
+  assert.ok(svg.includes('TS1‡'));
+  assert.ok(svg.includes('TS2‡'));
+  assert.ok(svg.includes('+18.4'));
+  assert.ok(svg.includes('-11.2'));
+  assert.ok(svg.includes('ΔG (kcal/mol)'));
+});
+
+test('all 18 whole-ring building blocks place neutral formulas with zero valence warnings and attach cleanly', () => {
+  const expectedRings: Array<{
+    id:
+      | 'ph' | 'cy' | 'chex' | 'cpn' | 'cbu' | 'cpr'
+      | 'py' | 'pym' | 'pip' | 'fur' | 'pyr' | 'im' | 'th'
+      | 'thf' | 'mor' | 'naph' | 'ind' | 'quin';
+    formula: string;
+    hasDoubleBond: boolean;
+  }> = [
+    { id: 'ph', formula: 'C6H6', hasDoubleBond: true },
+    { id: 'cy', formula: 'C6H12', hasDoubleBond: false },
+    { id: 'chex', formula: 'C6H10', hasDoubleBond: true },
+    { id: 'cpn', formula: 'C5H10', hasDoubleBond: false },
+    { id: 'cbu', formula: 'C4H8', hasDoubleBond: false },
+    { id: 'cpr', formula: 'C3H6', hasDoubleBond: false },
+    { id: 'py', formula: 'C5H5N', hasDoubleBond: true },
+    { id: 'pym', formula: 'C4H4N2', hasDoubleBond: true },
+    { id: 'pip', formula: 'C5H11N', hasDoubleBond: false },
+    { id: 'fur', formula: 'C4H4O', hasDoubleBond: true },
+    { id: 'pyr', formula: 'C4H5N', hasDoubleBond: true },
+    { id: 'im', formula: 'C3H4N2', hasDoubleBond: true },
+    { id: 'th', formula: 'C4H4S', hasDoubleBond: true },
+    { id: 'thf', formula: 'C4H8O', hasDoubleBond: false },
+    { id: 'mor', formula: 'C4H9NO', hasDoubleBond: false },
+    { id: 'naph', formula: 'C10H8', hasDoubleBond: true },
+    { id: 'ind', formula: 'C8H7N', hasDoubleBond: true },
+    { id: 'quin', formula: 'C9H7N', hasDoubleBond: true },
+  ];
+
+  for (const ring of expectedRings) {
+    const res = placeFragmentAtPositionWithBonds([], null, ring.id, [0, 0, 0]);
+    assert.equal(
+      computeFormula(res.atoms),
+      ring.formula,
+      `${ring.id} standalone formula mismatch: got ${computeFormula(res.atoms)}, expected ${ring.formula}`
+    );
+    assert.ok(res.customBonds && res.customBonds.length >= 3, `${ring.id} should include explicit bonds`);
+    const hasDbl = res.customBonds.some((b) => b.order === 2);
+    assert.equal(hasDbl, ring.hasDoubleBond, `${ring.id} double-bond flag mismatch`);
+    const warnings = analyzeValenceWarnings(res.atoms, res.customBonds);
+    assert.equal(
+      warnings.length,
+      0,
+      `${ring.id} produced valence warnings: ${JSON.stringify(warnings)}`
+    );
+  }
+
+  // Substituent attachment: attach phenyl onto pyridine (removing anchor H on both -> C11H9N)
+  const py = placeFragmentAtPositionWithBonds([], null, 'py', [0, 0, 0]);
+  const biphenylPyr = attachFragmentWithValence(py.atoms, py.customBonds, 'ph', 0, true);
+  assert.equal(computeFormula(biphenylPyr.atoms), 'C11H9N');
+  assert.equal(analyzeValenceWarnings(biphenylPyr.atoms, biphenylPyr.customBonds).length, 0);
+});
+
+test('upgraded FIRE UFF optimizer flattens manually built fused naphthalene and twisted alkenes while keeping cyclohexane puckered', () => {
+  // Helper: compute max out-of-plane residual from best-fit plane of atoms via Z spread (when aligned near XY)
+  const maxPlaneSpread = (pts: Array<{ x: number; y: number; z: number }>) => {
+    const zs = pts.map((p) => p.z);
+    return Math.max(...zs) - Math.min(...zs);
+  };
+
+  // 1. Manually built naphthalene starting from benzene (x <= 2.42, explicit double bonds)
+  //    + 4 new C atoms (x > 2.45) closed with SINGLE bonds, folded 70° around the bridgehead axis (x = 2.42)!
+  const naphTemplate = placeFragmentAtPositionWithBonds([], null, 'naph', [0, 0, 0]);
+  const foldedAtoms = naphTemplate.atoms.map((a) => {
+    if (a.x > 2.45) {
+      const dx = a.x - 2.42;
+      const rad = (70 * Math.PI) / 180;
+      return {
+        ...a,
+        x: 2.42 + dx * Math.cos(rad),
+        z: a.z + dx * Math.sin(rad),
+      };
+    }
+    return { ...a };
+  });
+  // Demote bonds in the second ring to single bonds to simulate closing with the single-bond tool
+  const manualBonds = (naphTemplate.customBonds ?? []).map((b) => {
+    const a = naphTemplate.atoms[b.a];
+    const c = naphTemplate.atoms[b.b];
+    if (a.x > 2.45 || c.x > 2.45) {
+      return { ...b, order: 1 };
+    }
+    return { ...b };
+  });
+
+  // 1a. Free optimization should flatten the entire naphthalene to near-exact planarity
+  const relNaph = optimizeGeometryUff(foldedAtoms, manualBonds, 420);
+  assert.ok(relNaph.energyFinal < relNaph.energyInitial);
+  const spreadFree = (() => {
+    const wrap = (ang: number) => Math.min(Math.abs(ang), Math.abs(180 - Math.abs(ang)));
+    const badDihedrals: number[] = [];
+    for (const b of manualBonds) {
+      if (relNaph.atoms[b.a].element !== 'C' || relNaph.atoms[b.b].element !== 'C') continue;
+      const n1 = manualBonds
+        .filter((e) => (e.a === b.a || e.b === b.a) && e !== b)
+        .map((e) => (e.a === b.a ? e.b : e.a))
+        .find((i) => relNaph.atoms[i].element === 'C');
+      const n2 = manualBonds
+        .filter((e) => (e.a === b.b || e.b === b.b) && e !== b)
+        .map((e) => (e.a === b.b ? e.b : e.a))
+        .find((i) => relNaph.atoms[i].element === 'C');
+      if (n1 !== undefined && n2 !== undefined && n1 !== n2) {
+        badDihedrals.push(wrap(measureDihedral(relNaph.atoms[n1], relNaph.atoms[b.a], relNaph.atoms[b.b], relNaph.atoms[n2])));
+      }
+    }
+    assert.ok(badDihedrals.length >= 6);
+    return Math.max(...badDihedrals);
+  })();
+  assert.ok(spreadFree < 3.0, `expected planar naphthalene (max dihedral dev < 3°), got ${spreadFree.toFixed(2)}°`);
+
+  // 1b. Freezing the original benzene ring (x <= 2.45) should flatten the new ring into z = 0
+  const frozenBenzene = new Set<number>();
+  foldedAtoms.forEach((a, i) => {
+    if (a.x <= 2.45) frozenBenzene.add(i);
+  });
+  const relFrozen = optimizeGeometryUff(foldedAtoms, manualBonds, 420, frozenBenzene);
+  const spreadZ = maxPlaneSpread(relFrozen.atoms);
+  assert.ok(spreadZ < 0.08, `expected free ring flattened into frozen benzene plane (z spread < 0.08 Å), got ${spreadZ.toFixed(3)} Å`);
+
+  // 2. Twisted alkene (75° around C=C double bond) flattens to coplanar (~0° / 180°)
+  const rad75 = (75 * Math.PI) / 180;
+  const twistedEthene = [
+    { element: 'C', x: -0.67, y: 0, z: 0 },
+    { element: 'C', x: 0.67, y: 0, z: 0 },
+    { element: 'H', x: -1.23, y: 0.93, z: 0 },
+    { element: 'H', x: -1.23, y: -0.93, z: 0 },
+    { element: 'H', x: 1.23, y: 0.93 * Math.cos(rad75), z: 0.93 * Math.sin(rad75) },
+    { element: 'H', x: 1.23, y: -0.93 * Math.cos(rad75), z: -0.93 * Math.sin(rad75) },
+  ];
+  const etheneBonds = [
+    { a: 0, b: 1, order: 2 },
+    { a: 0, b: 2, order: 1 },
+    { a: 0, b: 3, order: 1 },
+    { a: 1, b: 4, order: 1 },
+    { a: 1, b: 5, order: 1 },
+  ];
+  const relEthene = optimizeGeometryUff(twistedEthene, etheneBonds, 320);
+  const dih = Math.abs(measureDihedral(relEthene.atoms[2], relEthene.atoms[0], relEthene.atoms[1], relEthene.atoms[4]));
+  assert.ok(
+    dih < 5 || Math.abs(dih - 180) < 5,
+    `expected twisted ethene to flatten to 0°/180°, got ${dih.toFixed(2)}°`
+  );
+
+  // 3. Saturated cyclohexane chair MUST remain puckered (never artificially flattened!)
+  const cy = placeFragmentAtPositionWithBonds([], null, 'cy', [0, 0, 0]);
+  const relCy = optimizeGeometryUff(cy.atoms, cy.customBonds ?? undefined, 260);
+  const cyCarbons = relCy.atoms.filter((a) => a.element === 'C');
+  const cySpread = maxPlaneSpread(cyCarbons);
+  assert.ok(cySpread > 0.25, `expected cyclohexane chair to stay puckered (spread > 0.25 Å), got ${cySpread.toFixed(3)} Å`);
+});
+
+
+

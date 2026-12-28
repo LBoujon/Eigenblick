@@ -189,7 +189,7 @@ export class MoleculeScene {
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.resolvePixelRatio(initialSettings.renderPixelRatio));
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -326,6 +326,12 @@ export class MoleculeScene {
       return { width: cw, height: ch };
     }
     return this.lastViewportSize;
+  }
+
+  private resolvePixelRatio(pref?: RenderSettings['renderPixelRatio']): number {
+    if (this.isSoftwareGl) return 1;
+    if (pref === 1 || pref === 1.5 || pref === 2) return pref;
+    return Math.min(window.devicePixelRatio || 1, 2);
   }
 
   private handleResize() {
@@ -1131,7 +1137,14 @@ export class MoleculeScene {
     const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}`;
     const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${Boolean(this.settings.studioShadows)}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
+    const prevPr = this.settings.renderPixelRatio;
     this.settings = settings;
+
+    if (prevPr !== settings.renderPixelRatio) {
+      const { width, height } = this.getViewportSize();
+      this.renderer.setPixelRatio(this.resolvePixelRatio(settings.renderPixelRatio));
+      this.renderer.setSize(width, height);
+    }
 
     this.applyBackground();
 

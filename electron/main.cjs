@@ -142,6 +142,57 @@ ipcMain.handle('eigenblick:save-and-close', (e, payload) => {
   return true;
 });
 
+function getWindowStatePayload(win) {
+  if (!win || win.isDestroyed()) return null;
+  const [width, height] = win.getSize();
+  return {
+    width,
+    height,
+    maximized: win.isMaximized(),
+    fullScreen: win.isFullScreen(),
+    alwaysOnTop: win.isAlwaysOnTop(),
+  };
+}
+
+ipcMain.handle('eigenblick:get-window-state', (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  return getWindowStatePayload(win);
+});
+
+ipcMain.handle('eigenblick:set-window-size', (e, width, height) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return null;
+  const safeW = Math.max(960, Math.min(3840, Math.round(Number(width) || 1440)));
+  const safeH = Math.max(640, Math.min(2400, Math.round(Number(height) || 880)));
+  if (win.isFullScreen()) win.setFullScreen(false);
+  if (win.isMaximized()) win.unmaximize();
+  win.setSize(safeW, safeH, true);
+  win.center();
+  return getWindowStatePayload(win);
+});
+
+ipcMain.handle('eigenblick:set-window-mode', (e, mode) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return null;
+  if (mode === 'fullscreen') {
+    win.setFullScreen(true);
+  } else if (mode === 'maximized') {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    win.maximize();
+  } else {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+  }
+  return getWindowStatePayload(win);
+});
+
+ipcMain.handle('eigenblick:set-always-on-top', (e, flag) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win || win.isDestroyed()) return null;
+  win.setAlwaysOnTop(Boolean(flag));
+  return getWindowStatePayload(win);
+});
+
 function createWindow() {
   const saved = loadWindowState();
   const win = new BrowserWindow({

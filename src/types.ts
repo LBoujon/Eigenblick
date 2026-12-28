@@ -258,6 +258,9 @@ export interface RenderSettings {
   sphereQuality: SphereQuality;
   depthCueing?: boolean;
   studioShadows?: boolean;
+  renderPixelRatio?: 'auto' | 1 | 1.5 | 2;
+  viewportAspect?: 'free' | '16:9' | '4:3' | '1:1';
+  defaultPngScale?: 2 | 3 | 4;
 }
 
 export interface ExportOptions {

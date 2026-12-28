@@ -1108,6 +1108,25 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .viewport-toolbar button:hover { background: rgba(255, 255, 255, 0.12); }
 .vp-light .viewport-toolbar button:hover { background: rgba(15, 23, 42, 0.08); }
 .viewport-toolbar button.active { background: var(--accent); color: #ffffff; }
+.viewport-toolbar button.vp-optimize-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0 0.6rem;
+  color: #ffffff;
+  background: var(--accent);
+}
+.vp-light .viewport-toolbar button.vp-optimize-btn { color: #ffffff; background: var(--accent); }
+.viewport-toolbar button.vp-optimize-btn:hover { filter: brightness(1.08); background: var(--accent); }
+.mini-btn-accent {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+.mini-btn-accent:hover {
+  background: var(--accent) !important;
+  color: #ffffff !important;
+}
 .vt-sep { width: 1px; height: 1rem; background: rgba(255, 255, 255, 0.16); margin: 0 0.2rem; }
 .vp-light .vt-sep { background: rgba(15, 23, 42, 0.14); }
 
@@ -1337,8 +1356,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .settings-modal {
-  width: min(36rem, 95vw);
-  max-height: min(44rem, 90vh);
+  width: min(42rem, 96vw);
+  max-height: min(46rem, 90vh);
   background: var(--side);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1359,14 +1378,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 .settings-tabs {
   display: flex;
-  gap: 0.3rem;
+  flex-wrap: wrap;
+  gap: 0.28rem;
   padding: 0.55rem 1rem;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 .settings-tab {
   height: 2rem;
-  padding: 0 0.9rem;
+  padding: 0 0.78rem;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -1409,24 +1429,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .theme-card:hover { border-color: var(--muted); }
 .theme-card.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.theme-preview {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-}
-.theme-preview-base {
-  width: 1.05rem;
-  height: 1.05rem;
-  border-radius: 999px;
-  border: 1.5px solid rgba(128, 138, 158, 0.45);
-}
-.theme-preview-accent {
-  width: 1.05rem;
-  height: 1.05rem;
-  margin-left: -0.35rem;
-  border-radius: 999px;
-  border: 1.5px solid transparent;
-}
+.theme-preview { width: 1.6rem; height: 1.2rem; border-radius: 4px; border: 1px solid rgba(128, 138, 158, 0.35); flex: none; }
 
 .theme-token-list { display: grid; gap: 0.4rem; margin-top: 0.25rem; }
 .theme-token-row {
@@ -2661,11 +2664,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--muted);
 }
 .kbd-key {
-  flex-shrink: 0;
-  white-space: nowrap;
-  width: auto;
-  min-width: 1.55rem;
-  padding: 0.14rem 0.42rem;
+  min-width: 1.45rem;
+  padding: 0.12rem 0.36rem;
   border-radius: 5px;
   border: 1px solid var(--line);
   background: var(--side);
@@ -2721,11 +2721,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 /* ── Contextual TS Fixer Bar (Right Info Sidebar) ────────────────── */
 .ts-fixer-bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.4rem;
-  max-width: 100%;
+  gap: 0.45rem;
   padding: 0.42rem 0.55rem;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
@@ -3752,3 +3750,263 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   outline: none;
   border-color: var(--accent);
 }
+
+/* ── Settings Graphics/Window & Shortcuts Tabs ───────────────────── */
+.settings-win-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+.settings-win-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.settings-shortcuts-list {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 0.2rem;
+}
+.settings-sc-cat {
+  display: grid;
+  gap: 0.35rem;
+}
+.settings-sc-cat-title {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-bottom: 0.2rem;
+  border-bottom: 1px solid var(--line);
+}
+.shortcut-key-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.kbd-editable.is-empty {
+  border-style: dashed;
+  color: var(--muted);
+  font-weight: 500;
+}
+.shortcut-clear-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.shortcut-clear-btn:hover {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+}
+
+/* ── Optional 3D Viewport Aspect Ratio Framing ───────────────────── */
+.viewport-wrap.vp-aspect-16-9,
+.viewport-wrap.vp-aspect-4-3,
+.viewport-wrap.vp-aspect-1-1 {
+  margin: auto;
+  flex: 0 1 auto;
+  max-width: 100%;
+  max-height: 100%;
+  height: 100%;
+  width: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+}
+.viewport-wrap.vp-aspect-16-9 {
+  aspect-ratio: 16 / 9;
+}
+.viewport-wrap.vp-aspect-4-3 {
+  aspect-ratio: 4 / 3;
+}
+.viewport-wrap.vp-aspect-1-1 {
+  aspect-ratio: 1 / 1;
+}
+
+/* ── Custom 3D Fragments Library ─────────────────────────────────── */
+.custom-frag-save-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+}
+.custom-frag-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 0.45rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+.custom-frag-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.frag-btn-wrap {
+  position: relative;
+  display: flex;
+}
+.frag-btn-wrap .frag-btn {
+  width: 100%;
+}
+
+/* ── 3D Stereochemistry Chips & Pair Relation ────────────────────── */
+.stereo-kv-row {
+  align-items: flex-start;
+}
+.stereo-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  max-width: 65%;
+}
+.stereo-chip {
+  padding: 0.1rem 0.38rem;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stereo-chip:hover {
+  border-color: var(--accent);
+}
+.text-accent {
+  color: var(--accent);
+}
+
+/* ── Editable Reaction Energy Profile Panel (Log Compare tab) ────── */
+.rxn-profile-panel {
+  display: grid;
+  gap: 0.75rem;
+}
+.rxn-preview-frame {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  padding: 0.45rem;
+  overflow: hidden;
+  background: #ffffff;
+}
+.rxn-preview-frame.is-dark {
+  background: #11141c;
+}
+.rxn-preview-frame svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.rxn-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.7rem;
+}
+.rxn-export-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.rxn-meta-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+@media (max-width: 720px) {
+  .rxn-meta-row {
+    grid-template-columns: 1fr;
+  }
+}
+.rxn-text-input {
+  height: 28px;
+  padding: 0 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.76rem;
+}
+.rxn-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.rxn-pathways-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.rxn-pathway-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.rxn-pathway-chip input[type='color'] {
+  width: 18px;
+  height: 18px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.rxn-pathway-name {
+  width: 6.5rem;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.rxn-pathway-name:focus {
+  outline: none;
+}
+.rxn-states-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+.rxn-cell-input,
+.rxn-cell-num,
+.rxn-cell-select {
+  height: 26px;
+  padding: 0 0.4rem;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.76rem;
+}
+.rxn-cell-input {
+  width: 9.5rem;
+}
+.rxn-cell-num {
+  width: 4.8rem;
+}
+.rxn-cell-select {
+  min-width: 5.8rem;
+}
+
+

@@ -9,9 +9,12 @@ import {
 } from './chemistry/elements';
 import {
   attachFragmentWithValence,
-  FRAGMENT_TEMPLATES,
-  placeFragmentAtPosition,
-  type FragmentId,
+  createCustomFragmentFromAtoms,
+  loadCustomFragments,
+  placeFragmentAtPositionWithBonds,
+  resolveFragmentTemplate,
+  saveCustomFragments,
+  type CustomFragmentTemplate,
 } from './chemistry/fragments';
 import {
   alignPrincipalAxes,
@@ -23,6 +26,7 @@ import {
   setBondDistance,
   setDihedralAngle,
 } from './chemistry/geometryEdit';
+import { classifyMolecularPair } from './chemistry/stereochemistry';
 import { computeKabschOverlay } from './chemistry/symmetryAndRmsd';
 import {
   appendAtomsWithOffset,
@@ -64,6 +68,7 @@ import { t } from './i18n';
 import { parseQuantumFile } from './parsers';
 import {
   DEFAULT_SHORTCUTS,
+  formatShortcutKey,
   matchShortcutAction,
   normalizeKeyEvent,
   rebindShortcut,
@@ -163,6 +168,9 @@ function loadSavedPrefs(): Partial<{
   offlineMode: boolean;
   depthCueing: boolean;
   studioShadows: boolean;
+  renderPixelRatio: RenderSettings['renderPixelRatio'];
+  viewportAspect: RenderSettings['viewportAspect'];
+  defaultPngScale: RenderSettings['defaultPngScale'];
   shortcuts: ShortcutMap;
 }> {
   try {
@@ -258,7 +266,8 @@ export default function App() {
   const [toolMode, setToolMode] = useState<ToolMode>('orbit');
   const [bondToolKind, setBondToolKind] = useState<BondToolKind>('single');
   const [activeElement, setActiveElement] = useState<string>('C');
-  const [activeFragment, setActiveFragment] = useState<FragmentId | null>(null);
+  const [activeFragment, setActiveFragment] = useState<string | null>(null);
+  const [customFragments, setCustomFragments] = useState<CustomFragmentTemplate[]>(() => loadCustomFragments());
   const [pinnedElements, setPinnedElements] = useState<string[]>(
     saved.pinnedElements && saved.pinnedElements.length > 0 ? saved.pinnedElements : DEFAULT_PINNED_ELEMENTS
   );
@@ -291,6 +300,9 @@ export default function App() {
       espDisplayMode: saved.espDisplayMode === 'lobes' ? 'lobes' : 'mapped',
       depthCueing: saved.depthCueing ?? false,
       studioShadows: saved.studioShadows ?? true,
+      renderPixelRatio: saved.renderPixelRatio ?? 'auto',
+      viewportAspect: saved.viewportAspect ?? 'free',
+      defaultPngScale: saved.defaultPngScale,
     };
   });
   const [selectedAtoms, setSelectedAtoms] = useState<number[]>(initialDocs[0].selectedAtoms);
@@ -503,9 +515,21 @@ export default function App() {
       }
 
       const normKey = normalizeKeyEvent(e);
-      if (!normKey || activeView !== 'viewer') return;
+      if (!normKey) return;
       const action = matchShortcutAction(shortcuts, normKey);
       if (!action) return;
+
+      if (action === 'toggleView') {
+        e.preventDefault();
+        setActiveView((v) => (v === 'viewer' ? 'log' : 'viewer'));
+        return;
+      }
+      if (action === 'openCompChem') {
+        e.preventDefault();
+        setCompChemOpen(true);
+        return;
+      }
+      if (activeView !== 'viewer') return;
 
       if (action === 'playPause') {
         e.preventDefault();
@@ -517,12 +541,35 @@ export default function App() {
       } else if (action === 'toggleProjection') {
         e.preventDefault();
         setProjection((p) => (p === 'perspective' ? 'orthographic' : 'perspective'));
+      } else if (action === 'toggleLabels') {
+        e.preventDefault();
+        setSettings((prev) => ({ ...prev, showLabels: !prev.showLabels }));
       } else if (action === 'toggleLeftPanel') {
         e.preventDefault();
         setLeftOpen((o) => !o);
       } else if (action === 'toggleRightPanel') {
         e.preventDefault();
         setRightOpen((o) => !o);
+      } else if (action === 'autoH') {
+        e.preventDefault();
+        if (atoms.length > 0) {
+          const added = addAutoHydrogensWithBonds(atoms, customBonds);
+          const diff = added.atoms.length - atoms.length;
+          if (diff <= 0) {
+            showToast(t(lang, 'autoHNoneNeeded'));
+          } else {
+            updateCurrentAtoms(added.atoms, added.customBonds);
+            showToast(`${t(lang, 'autoHAddedToast')} (+${diff} H)`);
+          }
+        }
+      } else if (action === 'optimizeUff') {
+        e.preventDefault();
+        if (atoms.length >= 2) {
+          void runUffInWorker(atoms, customBonds ?? undefined, 420, frozenAtoms.length > 0 ? frozenAtoms : undefined).then((res) => {
+            updateCurrentAtoms(res.atoms);
+            showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
+          });
+        }
       } else {
         // Tool mode actions: orbit | select | move | add | bond | delete | pan
         e.preventDefault();
@@ -540,6 +587,7 @@ export default function App() {
     activeView,
     atoms,
     customBonds,
+    frozenAtoms,
     updateCurrentAtoms,
     activeMode,
     dataset.frames.length,
@@ -550,6 +598,8 @@ export default function App() {
     chartExportCtx,
     tableExportSpec,
     shortcuts,
+    lang,
+    showToast,
   ]);
 
   useEffect(() => {
@@ -601,6 +651,9 @@ export default function App() {
           espDisplayMode: settings.espDisplayMode,
           depthCueing: settings.depthCueing,
           studioShadows: settings.studioShadows,
+          renderPixelRatio: settings.renderPixelRatio,
+          viewportAspect: settings.viewportAspect,
+          defaultPngScale: settings.defaultPngScale,
           pinnedElements,
           autoAdjustH,
           offlineMode,
@@ -610,7 +663,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.showHBonds, settings.sphereQuality, settings.espDisplayMode, settings.depthCueing, settings.studioShadows, pinnedElements, autoAdjustH, offlineMode, shortcuts]);
+  }, [lang, themeMode, customThemes, uiScale, energyUnit, projection, settings.outputPreset, settings.canvasBgId, settings.canvasBgOverride, settings.showAxes, settings.showGrid, settings.showPartialBonds, settings.showHBonds, settings.sphereQuality, settings.espDisplayMode, settings.depthCueing, settings.studioShadows, settings.renderPixelRatio, settings.viewportAspect, settings.defaultPngScale, pinnedElements, autoAdjustH, offlineMode, shortcuts]);
 
   // ── Project-tab operations ──────────────────────────────────────────────
 
@@ -797,6 +850,20 @@ export default function App() {
     [atoms, customBonds, updateCurrentAtoms, openDocInWorkspace, showToast, lang, applyAtomsRaw]
   );
 
+  // Open files passed from OS file associations in the Electron desktop app
+  useEffect(() => {
+    const bridge = (window as unknown as {
+      eigenblickDesktop?: {
+        onOpenFile?: (cb: (payload: { name: string; content: string }) => void) => () => void;
+      };
+    }).eigenblickDesktop;
+    if (!bridge?.onOpenFile) return;
+    return bridge.onOpenFile((payload) => {
+      if (!payload?.name) return;
+      void handleOpenFile(new File([payload.content ?? ''], payload.name, { type: 'text/plain' }));
+    });
+  }, [handleOpenFile]);
+
   const loadPastedText = useCallback(
     (rawText: string, silentIfInvalid = false): boolean => {
       const parsed = parseClipboardStructure(rawText);
@@ -943,7 +1010,7 @@ export default function App() {
 
       if (toolMode === 'add') {
         if (activeFragment) {
-          const res = attachFragmentWithValence(atoms, customBonds, activeFragment, idx, autoAdjustH);
+          const res = attachFragmentWithValence(atoms, customBonds, activeFragment, idx, autoAdjustH, customFragments);
           updateCurrentAtoms(res.atoms, res.customBonds);
           return;
         }
@@ -1003,7 +1070,7 @@ export default function App() {
         });
       }
     },
-    [toolMode, bondToolKind, atoms, activeElement, activeFragment, autoAdjustH, bondStartAtom, customBonds, updateCurrentAtoms]
+    [toolMode, bondToolKind, atoms, activeElement, activeFragment, customFragments, autoAdjustH, bondStartAtom, customBonds, updateCurrentAtoms]
   );
 
   const handleBoxSelectEnd = useCallback((indices: number[], additive: boolean) => {
@@ -1081,14 +1148,14 @@ export default function App() {
     (atomIdx: number) => {
       if (!atoms[atomIdx]) return;
       if (activeFragment) {
-        const res = attachFragmentWithValence(atoms, customBonds, activeFragment, atomIdx, autoAdjustH);
+        const res = attachFragmentWithValence(atoms, customBonds, activeFragment, atomIdx, autoAdjustH, customFragments);
         updateCurrentAtoms(res.atoms, res.customBonds);
         return;
       }
       const res = attachAtomWithValence(atoms, customBonds, atomIdx, activeElement, autoAdjustH);
       updateCurrentAtoms(res.atoms, res.customBonds);
     },
-    [atoms, customBonds, activeFragment, activeElement, autoAdjustH, updateCurrentAtoms]
+    [atoms, customBonds, activeFragment, customFragments, activeElement, autoAdjustH, updateCurrentAtoms]
   );
 
   const handleContextToggleFreeze = useCallback((atomIdx: number) => {
@@ -1153,13 +1220,49 @@ export default function App() {
   const handleAddAtomEmpty = useCallback(
     (pos: Vec3) => {
       if (activeFragment) {
-        updateCurrentAtoms(placeFragmentAtPosition(atoms, activeFragment, pos), null);
+        const res = placeFragmentAtPositionWithBonds(
+          atoms,
+          customBonds,
+          activeFragment,
+          pos,
+          customFragments
+        );
+        updateCurrentAtoms(res.atoms, res.customBonds);
         return;
       }
       const res = placeAtomWithValence(atoms, customBonds, activeElement, pos, autoAdjustH);
       updateCurrentAtoms(res.atoms, res.customBonds);
     },
-    [atoms, customBonds, activeElement, activeFragment, autoAdjustH, updateCurrentAtoms]
+    [atoms, customBonds, activeElement, activeFragment, customFragments, autoAdjustH, updateCurrentAtoms]
+  );
+
+  const handleSaveCustomFragment = useCallback(
+    (name: string) => {
+      const created = createCustomFragmentFromAtoms(atoms, selectedAtoms, name);
+      if (!created) return;
+      setCustomFragments((prev) => {
+        const next = [created, ...prev].slice(0, 48);
+        saveCustomFragments(next);
+        return next;
+      });
+      setActiveFragment(created.id);
+      setToolMode('add');
+      showToast(`${t(lang, 'customFragSavedToast')}: ${created.label}`);
+    },
+    [atoms, selectedAtoms, lang, showToast]
+  );
+
+  const handleDeleteCustomFragment = useCallback(
+    (id: string) => {
+      setCustomFragments((prev) => {
+        const next = prev.filter((f) => f.id !== id);
+        saveCustomFragments(next);
+        return next;
+      });
+      setActiveFragment((curr) => (curr === id ? null : curr));
+      showToast(t(lang, 'customFragDeletedToast'));
+    },
+    [lang, showToast]
   );
 
   const handleAutoH = useCallback(() => {
@@ -1230,8 +1333,15 @@ export default function App() {
     const frames = doc.dataset.frames;
     const mobileAtoms = frames[Math.min(doc.frameIndex, Math.max(0, frames.length - 1))]?.atoms ?? [];
     if (mobileAtoms.length < 3 || atoms.length < 3) return null;
-    return computeKabschOverlay(atoms, mobileAtoms, overlayHeavyOnly);
-  }, [overlayProjectId, activeProjectId, atoms, overlayHeavyOnly, projects]);
+    const kabsch = computeKabschOverlay(atoms, mobileAtoms, overlayHeavyOnly);
+    if (!kabsch) return null;
+    const pair = classifyMolecularPair(atoms, mobileAtoms, overlayHeavyOnly, customBonds, doc.customBonds);
+    return {
+      ...kabsch,
+      relation: pair.relation,
+      mirrorRmsd: pair.mirrorRmsd,
+    };
+  }, [overlayProjectId, activeProjectId, atoms, customBonds, overlayHeavyOnly, projects]);
 
   // ── Smooth interactive 360° dihedral wheel drag & selected-bond twist ───
   const dihedralDragBaseRef = useRef<Atom[] | null>(null);
@@ -1284,7 +1394,7 @@ export default function App() {
     const originFrameIndex = frameIndex;
     const originAtoms = atoms;
     const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
-    void runUffInWorker(atoms, customBonds ?? undefined, 140, frozenList).then((res) => {
+    void runUffInWorker(atoms, customBonds ?? undefined, 420, frozenList).then((res) => {
       const cur = uffContextRef.current;
       if (
         reqId !== uffReqIdRef.current ||
@@ -1632,6 +1742,9 @@ export default function App() {
         espDisplayMode: settings.espDisplayMode,
         depthCueing: settings.depthCueing,
         studioShadows: settings.studioShadows,
+        renderPixelRatio: settings.renderPixelRatio,
+        viewportAspect: settings.viewportAspect,
+        defaultPngScale: settings.defaultPngScale,
         shortcuts,
       },
     };
@@ -1707,6 +1820,18 @@ export default function App() {
               : prev.espDisplayMode,
           depthCueing: typeof p.depthCueing === 'boolean' ? p.depthCueing : prev.depthCueing,
           studioShadows: typeof p.studioShadows === 'boolean' ? p.studioShadows : prev.studioShadows,
+          renderPixelRatio:
+            p.renderPixelRatio === 'auto' || p.renderPixelRatio === 1 || p.renderPixelRatio === 1.5 || p.renderPixelRatio === 2
+              ? p.renderPixelRatio
+              : prev.renderPixelRatio,
+          viewportAspect:
+            p.viewportAspect === 'free' || p.viewportAspect === '16:9' || p.viewportAspect === '4:3' || p.viewportAspect === '1:1'
+              ? p.viewportAspect
+              : prev.viewportAspect,
+          defaultPngScale:
+            p.defaultPngScale === 2 || p.defaultPngScale === 3 || p.defaultPngScale === 4
+              ? p.defaultPngScale
+              : prev.defaultPngScale,
         }));
         if (p.shortcuts && typeof p.shortcuts === 'object') {
           setShortcuts(sanitizeShortcutMap(p.shortcuts));
@@ -1750,7 +1875,10 @@ export default function App() {
         onCopyPng={(opts) => void handleCopyPng(opts)}
         onExportGif={handleExportGif}
         onExportXyz={handleExportXyz}
-        defaultPngScale={(OUTPUT_PRESETS[settings.outputPreset] ?? OUTPUT_PRESETS.standard).recommendedPngScale}
+        defaultPngScale={
+          settings.defaultPngScale ??
+          (OUTPUT_PRESETS[settings.outputPreset] ?? OUTPUT_PRESETS.standard).recommendedPngScale
+        }
         hasModes={dataset.modes.length > 0 && activeMode !== null}
         hasTrajectory={dataset.frames.length > 1}
         canUndo={undoStack.length > 0}
@@ -1761,6 +1889,8 @@ export default function App() {
         onToggleLeft={() => setLeftOpen((o) => !o)}
         rightOpen={rightOpen}
         onToggleRight={() => setRightOpen((o) => !o)}
+        leftToggleShortcut={formatShortcutKey(shortcuts.toggleLeftPanel)}
+        rightToggleShortcut={formatShortcutKey(shortcuts.toggleRightPanel)}
         offlineMode={offlineMode}
         onToggleOfflineMode={handleToggleOfflineMode}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1794,6 +1924,9 @@ export default function App() {
                 onClearFrozen={() => setFrozenAtoms([])}
                 activeFragment={activeFragment}
                 onSelectFragment={setActiveFragment}
+                customFragments={customFragments}
+                onSaveCustomFragment={handleSaveCustomFragment}
+                onDeleteCustomFragment={handleDeleteCustomFragment}
                 onReplaceSelectedElement={handleReplaceSelectedElement}
                 onDeleteSelected={handleDeleteSelected}
                 onClearSelection={() => setSelectedAtoms([])}
@@ -1810,6 +1943,7 @@ export default function App() {
                 onSelectCanvasBg={handleSelectCanvasBg}
                 onSelectPreset={handleSelectPreset}
                 onCollapse={() => setLeftOpen(false)}
+                collapseShortcut={formatShortcutKey(shortcuts.toggleLeftPanel)}
                 dipoleDebye={dataset.summary.dipoleDebye}
                 hasDipoleVector={Boolean(dataset.summary.dipoleVector)}
                 valenceWarnings={valenceWarnings}
@@ -1821,7 +1955,11 @@ export default function App() {
                 type="button"
                 className="sidebar-expand-rail left"
                 onClick={() => setLeftOpen(true)}
-                title={t(lang, 'expandPanel')}
+                title={
+                  shortcuts.toggleLeftPanel
+                    ? `${t(lang, 'expandPanel')} (${formatShortcutKey(shortcuts.toggleLeftPanel)})`
+                    : t(lang, 'expandPanel')
+                }
               >
                 <ChevronRight size={15} />
               </button>
@@ -1845,7 +1983,7 @@ export default function App() {
                 activeElement={activeElement}
                 activeFragmentLabel={
                   activeFragment
-                    ? FRAGMENT_TEMPLATES.find((f) => f.id === activeFragment)?.label ?? null
+                    ? resolveFragmentTemplate(activeFragment, customFragments)?.label ?? null
                     : null
                 }
                 selectedAtoms={selectedAtoms}
@@ -1878,6 +2016,7 @@ export default function App() {
                 onContextPasteXyz={handleContextPasteXyz}
                 onAutoH={handleAutoH}
                 onOptimizeUff={handleOptimizeUff}
+                onAlignPrincipalAxes={handleAlignPrincipalAxes}
                 showEmptyOverlay={showWelcomeOverlay}
               />
 
@@ -1942,7 +2081,9 @@ export default function App() {
                 lang={lang}
                 dataset={dataset}
                 atoms={atoms}
+                customBonds={customBonds}
                 frameIndex={frameIndex}
+                onFocusAtom={handleFocusAtom}
                 onSelectFrame={(i) => { setTrajPlaying(false); setFrameIndex(i); setCustomBonds(null); }}
                 activeModeIndex={activeModeIndex}
                 modePlaying={modePlaying}
@@ -1973,6 +2114,8 @@ export default function App() {
                         rmsd: overlayResult.rmsd,
                         maxDeviation: overlayResult.maxDeviation,
                         matchedCount: overlayResult.matchedCount,
+                        relation: overlayResult.relation,
+                        mirrorRmsd: overlayResult.mirrorRmsd,
                       }
                     : null
                 }
@@ -1985,13 +2128,18 @@ export default function App() {
                 onDisplaceAlongMode={handleDisplaceAlongMode}
                 onNotify={(msg) => showToast(msg)}
                 onCollapse={() => setRightOpen(false)}
+                collapseShortcut={formatShortcutKey(shortcuts.toggleRightPanel)}
               />
             ) : (
               <button
                 type="button"
                 className="sidebar-expand-rail right"
                 onClick={() => setRightOpen(true)}
-                title={t(lang, 'expandPanel')}
+                title={
+                  shortcuts.toggleRightPanel
+                    ? `${t(lang, 'expandPanel')} (${formatShortcutKey(shortcuts.toggleRightPanel)})`
+                    : t(lang, 'expandPanel')
+                }
               >
                 <ChevronLeft size={15} />
               </button>
@@ -2071,6 +2219,9 @@ export default function App() {
         onChangeEnergyUnit={setEnergyUnit}
         offlineMode={offlineMode}
         onChangeOfflineMode={setOfflineMode}
+        shortcuts={shortcuts}
+        onChangeShortcut={handleChangeShortcut}
+        onResetShortcuts={handleResetShortcuts}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
         onResetDefaults={handleResetDefaults}

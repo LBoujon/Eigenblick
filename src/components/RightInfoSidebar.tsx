@@ -22,9 +22,22 @@ import { formatFormula } from '../chemistry/elements';
 import { computeMolecularAnalytics, formatAnalyticsClipboard } from '../chemistry/molecularAnalytics';
 import { formatMoTag } from '../chemistry/moEvaluator';
 import { detectPointGroup } from '../chemistry/symmetryAndRmsd';
+import {
+  analyzeStereochemistry,
+  type IsomerRelation,
+} from '../chemistry/stereochemistry';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree, HARTREE_TO_EV } from '../chemistry/units';
-import { t } from '../i18n';
-import type { Atom, ChemDataset, EnergyUnit, EspDisplayMode, Lang, Measurement, RenderSettings } from '../types';
+import { t, type TranslationKey } from '../i18n';
+import type { Atom, Bond, ChemDataset, EnergyUnit, EspDisplayMode, Lang, Measurement, RenderSettings } from '../types';
+
+const RELATION_LABEL_KEYS: Record<IsomerRelation, TranslationKey> = {
+  identical: 'relIdentical',
+  conformers: 'relConformers',
+  enantiomers: 'relEnantiomers',
+  diastereomers: 'relDiastereomers',
+  constitutional: 'relConstitutional',
+  different: 'relDifferent',
+};
 
 export interface OverlayTabOption {
   id: string;
@@ -35,13 +48,17 @@ export interface OverlayStats {
   rmsd: number;
   maxDeviation: number;
   matchedCount: number;
+  relation?: IsomerRelation;
+  mirrorRmsd?: number | null;
 }
 
 interface RightInfoSidebarProps {
   lang: Lang;
   dataset: ChemDataset;
   atoms: Atom[];
+  customBonds?: Bond[] | null;
   frameIndex: number;
+  onFocusAtom?: (idx: number) => void;
   onSelectFrame: (idx: number) => void;
   activeModeIndex: number | null;
   modePlaying: boolean;
@@ -72,6 +89,7 @@ interface RightInfoSidebarProps {
   onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
   onNotify?: (msg: string) => void;
   onCollapse: () => void;
+  collapseShortcut?: string;
 }
 
 const OVERLAY_COLORS = ['#06b6d4', '#f97316', '#a855f7'] as const;
@@ -188,7 +206,9 @@ export function RightInfoSidebar({
   lang,
   dataset,
   atoms,
+  customBonds = null,
   frameIndex,
+  onFocusAtom,
   onSelectFrame,
   activeModeIndex,
   modePlaying,
@@ -219,6 +239,7 @@ export function RightInfoSidebar({
   onDisplaceAlongMode,
   onNotify,
   onCollapse,
+  collapseShortcut,
 }: RightInfoSidebarProps) {
   const [editingMeasId, setEditingMeasId] = useState<string | null>(null);
   const [editingMeasText, setEditingMeasText] = useState('');
@@ -240,6 +261,8 @@ export function RightInfoSidebar({
   const { summary, frames, modes, orbitalBasis } = dataset;
   const analytics = useMemo(() => computeMolecularAnalytics(atoms), [atoms]);
   const symmetry = useMemo(() => detectPointGroup(atoms), [atoms]);
+  const stereo = useMemo(() => analyzeStereochemistry(atoms, customBonds), [atoms, customBonds]);
+  const hasStereo = stereo.chiralCenters.length > 0 || stereo.doubleBonds.length > 0;
   const hasCharges = atoms.some((a) => a.charge !== undefined && Number.isFinite(a.charge) && a.charge !== 0);
   const hasOrbitalsOrEsp = Boolean((orbitalBasis && orbitalBasis.mos.length > 0) || hasCharges);
   const espActive = Boolean(
@@ -260,7 +283,12 @@ export function RightInfoSidebar({
   return (
     <aside className="sidebar sidebar-right">
       <div className="sidebar-head">
-        <button type="button" className="icon-xs" onClick={onCollapse} title={t(lang, 'collapsePanel')}>
+        <button
+          type="button"
+          className="icon-xs"
+          onClick={onCollapse}
+          title={collapseShortcut ? `${t(lang, 'collapsePanel')} (${collapseShortcut})` : t(lang, 'collapsePanel')}
+        >
           <ChevronRight size={15} />
         </button>
         <span>{t(lang, 'infoPanel')}</span>
@@ -297,6 +325,33 @@ export function RightInfoSidebar({
                 <div className="kv-row" title={symmetry.elements.join(', ')}>
                   <span>{t(lang, 'pointGroup')}</span>
                   <strong className="mono-sm">{symmetry.pointGroup}</strong>
+                </div>
+              )}
+              {hasStereo && (
+                <div className="kv-row stereo-kv-row">
+                  <span>{t(lang, 'stereoLabel')}</span>
+                  <div className="stereo-chip-list">
+                    {stereo.chiralCenters.map((c) => (
+                      <button
+                        key={`c-${c.atomIndex}`}
+                        type="button"
+                        className="stereo-chip mono-sm"
+                        onClick={() => onFocusAtom?.(c.atomIndex)}
+                      >
+                        {c.element}{c.atomIndex + 1}({c.label})
+                      </button>
+                    ))}
+                    {stereo.doubleBonds.map((db) => (
+                      <button
+                        key={`db-${db.a}-${db.b}`}
+                        type="button"
+                        className="stereo-chip mono-sm"
+                        onClick={() => onFocusAtom?.(db.a)}
+                      >
+                        {db.a + 1}={db.b + 1}({db.label})
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
               {summary.method && (
@@ -488,10 +543,33 @@ export function RightInfoSidebar({
 
                     {overlayStats ? (
                       <div className="summary-grid superpose-metrics">
+                        {overlayStats.relation && (
+                          <div className="kv-row">
+                            <span>{t(lang, 'stereoRelation')}</span>
+                            <strong
+                              className={`mono-sm ${
+                                overlayStats.relation === 'enantiomers' ||
+                                overlayStats.relation === 'diastereomers'
+                                  ? 'text-accent'
+                                  : ''
+                              }`}
+                            >
+                              {t(lang, RELATION_LABEL_KEYS[overlayStats.relation])}
+                            </strong>
+                          </div>
+                        )}
                         <div className="kv-row">
                           <span>RMSD</span>
                           <strong className="mono-sm">{overlayStats.rmsd.toFixed(3)} Å</strong>
                         </div>
+                        {overlayStats.relation === 'enantiomers' &&
+                          overlayStats.mirrorRmsd !== null &&
+                          overlayStats.mirrorRmsd !== undefined && (
+                            <div className="kv-row">
+                              <span>{t(lang, 'stereoMirrorRmsd')}</span>
+                              <strong className="mono-sm">{overlayStats.mirrorRmsd.toFixed(3)} Å</strong>
+                            </div>
+                          )}
                         <div className="kv-row">
                           <span>{t(lang, 'superposeMaxDev')}</span>
                           <strong className="mono-sm">{overlayStats.maxDeviation.toFixed(3)} Å</strong>

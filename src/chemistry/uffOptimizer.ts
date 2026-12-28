@@ -26,17 +26,227 @@ function targetBondLength(a: string, b: string, order = 1): number {
   return base * 0.995;
 }
 
+const AROMATIC_CAPABLE_ELEMENTS = new Set(['C', 'N', 'O', 'S', 'Se', 'B']);
+
 /**
- * Pure-TS UFF-inspired force-field relaxer:
+ * Returns a unit eigenvector corresponding to the smallest eigenvalue of a symmetric 3x3 matrix
+ * using Jacobi rotations (gives the exact least-squares best-fit plane normal).
+ */
+function smallestEigenvec3x3(
+  xx: number, xy: number, xz: number,
+  yy: number, yz: number, zz: number
+): Vec3 {
+  const a = [
+    [xx, xy, xz],
+    [xy, yy, yz],
+    [xz, yz, zz],
+  ];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+
+  for (let iter = 0; iter < 32; iter += 1) {
+    // Pick largest off-diagonal element
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(a[0][1]);
+    if (Math.abs(a[0][2]) > maxOff) {
+      maxOff = Math.abs(a[0][2]);
+      p = 0;
+      q = 2;
+    }
+    if (Math.abs(a[1][2]) > maxOff) {
+      maxOff = Math.abs(a[1][2]);
+      p = 1;
+      q = 2;
+    }
+    if (maxOff < 1e-12) break;
+
+    const diff = a[q][q] - a[p][p];
+    const apq = a[p][q];
+    let t: number;
+    if (Math.abs(apq) < Math.abs(diff) * 1e-18) {
+      t = apq / diff;
+    } else {
+      const phi = diff / (2 * apq);
+      t = 1 / (Math.abs(phi) + Math.sqrt(phi * phi + 1));
+      if (phi < 0) t = -t;
+    }
+    const c = 1 / Math.sqrt(t * t + 1);
+    const s = t * c;
+    const tau = s / (1 + c);
+    a[p][p] -= t * apq;
+    a[q][q] += t * apq;
+    a[p][q] = 0;
+    a[q][p] = 0;
+
+    for (let r = 0; r < 3; r += 1) {
+      if (r !== p && r !== q) {
+        const arp = a[r][p];
+        const arq = a[r][q];
+        a[r][p] = arp - s * (arq + tau * arp);
+        a[p][r] = a[r][p];
+        a[r][q] = arq + s * (arp - tau * arq);
+        a[q][r] = a[r][q];
+      }
+      const vrp = v[r][p];
+      const vrq = v[r][q];
+      v[r][p] = vrp - s * (vrq + tau * vrp);
+      v[r][q] = vrq + s * (vrp - tau * vrq);
+    }
+  }
+
+  let minIdx = 0;
+  if (a[1][1] < a[minIdx][minIdx]) minIdx = 1;
+  if (a[2][2] < a[minIdx][minIdx]) minIdx = 2;
+  const nx = v[0][minIdx];
+  const ny = v[1][minIdx];
+  const nz = v[2][minIdx];
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-8) return [0, 0, 1];
+  return [nx / len, ny / len, nz / len];
+}
+
+interface ConjugatedRingInfo {
+  aromaticAtoms: Set<number>;
+  aromaticBondKeys: Set<string>;
+  inFiveRing: Set<number>;
+  inSixRing: Set<number>;
+  fusedComponents: number[][];
+}
+
+/**
+ * Detects aromatic and fused conjugated 5-/6-membered rings purely from molecular topology
+ * (independent of initial 3D puckering or manual single-bond closures onto an aromatic core).
+ * Saturated rings (cyclohexane, cyclohexene, tetralin's CH2 ring, THF, piperidine, decalin)
+ * are strictly excluded because they contain sp³ (degree >= 4) ring carbons.
+ */
+function findConjugatedPlanarRings(
+  atoms: Atom[],
+  adj: number[][],
+  maxOrderPerAtom: Float64Array
+): ConjugatedRingInfo {
+  const n = atoms.length;
+  const candidateRings: number[][] = [];
+  const maxRings = 64;
+
+  // Bounded DFS for simple 5- and 6-membered rings containing only aromatic-capable, non-sp³ atoms
+  for (let start = 0; start < n && candidateRings.length < maxRings; start += 1) {
+    if (adj[start].length < 2 || adj[start].length >= 4) continue;
+    if (!AROMATIC_CAPABLE_ELEMENTS.has(normalizeSymbol(atoms[start].element))) continue;
+    const stack: number[][] = [[start]];
+    let visitedPops = 0;
+    while (stack.length > 0 && candidateRings.length < maxRings && visitedPops < 400) {
+      visitedPops += 1;
+      const path = stack.pop()!;
+      const last = path[path.length - 1];
+      for (const nxt of adj[last]) {
+        if (nxt === start && (path.length === 5 || path.length === 6)) {
+          // Canonicalize orientation (second atom < last atom) to avoid reversed duplicates
+          if (path[1] < path[path.length - 1]) {
+            candidateRings.push(path);
+          }
+          continue;
+        }
+        if (nxt <= start || path.length >= 6) continue;
+        if (adj[nxt].length < 2 || adj[nxt].length >= 4) continue;
+        if (!AROMATIC_CAPABLE_ELEMENTS.has(normalizeSymbol(atoms[nxt].element))) continue;
+        if (path.includes(nxt)) continue;
+        stack.push([...path, nxt]);
+      }
+    }
+  }
+
+  const aromaticAtoms = new Set<number>();
+  const aromaticBondKeys = new Set<string>();
+  const inFiveRing = new Set<number>();
+  const inSixRing = new Set<number>();
+
+  // Iteratively accept rings that have explicit unsaturation (>= 2 atoms with bond order >= 1.4)
+  // OR are fused (sharing >= 2 atoms) with an already-accepted aromatic/conjugated ring.
+  const acceptedFlags = new Array<boolean>(candidateRings.length).fill(false);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let r = 0; r < candidateRings.length; r += 1) {
+      if (acceptedFlags[r]) continue;
+      const ring = candidateRings[r];
+      let unsatCount = 0;
+      let sharedWithAromatic = 0;
+      for (const idx of ring) {
+        if (maxOrderPerAtom[idx] >= 1.4 && maxOrderPerAtom[idx] < 2.8) unsatCount += 1;
+        if (aromaticAtoms.has(idx)) sharedWithAromatic += 1;
+      }
+      if (unsatCount >= 2 || sharedWithAromatic >= 2) {
+        acceptedFlags[r] = true;
+        changed = true;
+        for (let k = 0; k < ring.length; k += 1) {
+          const u = ring[k];
+          const v = ring[(k + 1) % ring.length];
+          aromaticAtoms.add(u);
+          aromaticBondKeys.add(u < v ? `${u}:${v}` : `${v}:${u}`);
+          if (ring.length === 5) inFiveRing.add(u);
+          else inSixRing.add(u);
+        }
+      }
+    }
+  }
+
+  // Group accepted rings into fused components (two rings are fused if they share >= 2 atoms;
+  // biphenyl shares 0 atoms so each ring stays an independent planar component!).
+  const acceptedRings = candidateRings.filter((_, idx) => acceptedFlags[idx]);
+  const fusedComponents: number[][] = [];
+  if (acceptedRings.length > 0) {
+    const parent = acceptedRings.map((_, i) => i);
+    const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+    const unite = (x: number, y: number) => {
+      const rx = find(x);
+      const ry = find(y);
+      if (rx !== ry) parent[rx] = ry;
+    };
+    const ringSets = acceptedRings.map((r) => new Set(r));
+    for (let i = 0; i < acceptedRings.length; i += 1) {
+      for (let j = i + 1; j < acceptedRings.length; j += 1) {
+        let shared = 0;
+        for (const aIdx of acceptedRings[i]) {
+          if (ringSets[j].has(aIdx)) {
+            shared += 1;
+            if (shared >= 2) break;
+          }
+        }
+        if (shared >= 2) unite(i, j);
+      }
+    }
+    const compMap = new Map<number, Set<number>>();
+    for (let i = 0; i < acceptedRings.length; i += 1) {
+      const root = find(i);
+      if (!compMap.has(root)) compMap.set(root, new Set());
+      const s = compMap.get(root)!;
+      for (const aIdx of acceptedRings[i]) s.add(aIdx);
+    }
+    for (const set of compMap.values()) {
+      fusedComponents.push(Array.from(set));
+    }
+  }
+
+  return { aromaticAtoms, aromaticBondKeys, inFiveRing, inSixRing, fusedComponents };
+}
+
+/**
+ * Pure-TS UFF-inspired force-field relaxer with FIRE inertial minimization:
  * - Harmonic bond stretching (respects single, aromatic 1.5, double, triple orders)
- * - Hybridization-aware harmonic cosine angle bending (sp 180°, sp² 120°, sp³ 109.5°/107°/104.5°/96°)
+ * - Hybridization- & ring-aware cosine angle bending (sp 180°, sp² 120°/108°, sp³ 109.5°/107°/104.5°/96°)
  * - Out-of-plane planarity restoration for sp² trigonal centers (alkenes, carbonyls, aromatics)
+ * - Analytical 2-fold torsional planarity for double & aromatic bonds (keeps alkenes & fused rings flat)
+ * - Least-squares best-fit plane flattening for fused aromatic/conjugated components (e.g. naphthalene)
  * - Soft non-bonded steric repulsion to resolve clashes
  */
 export function optimizeGeometryUff(
   inputAtoms: Atom[],
   inputBonds?: Bond[],
-  maxSteps = 140,
+  maxSteps = 420,
   frozenIndices?: ReadonlySet<number>
 ): OptimizeResult {
   const n = inputAtoms.length;
@@ -47,20 +257,24 @@ export function optimizeGeometryUff(
   const atoms: Atom[] = inputAtoms.map((a) => ({ ...a }));
   const hasFrozen = Boolean(frozenIndices && frozenIndices.size > 0);
   const initCentroid = hasFrozen ? null : computeCentroid(atoms);
-  const bonds = (inputBonds ?? inferBonds(atoms)).filter((b) => !b.partial);
+  const rawBonds = (inputBonds ?? inferBonds(atoms)).filter((b) => !b.partial);
 
   // Build adjacency and bond-order metadata per atom
   const isBonded = new Set<string>();
   const adj: number[][] = Array.from({ length: n }, () => []);
+  const bondOrderMap = new Map<string, number>();
+  const bonds: Bond[] = [];
   const maxOrderPerAtom = new Float64Array(n);
   const sumOrderPerAtom = new Float64Array(n);
 
-  for (const b of bonds) {
+  for (const b of rawBonds) {
     if (b.a < 0 || b.b < 0 || b.a >= n || b.b >= n || b.a === b.b) continue;
     const k = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
     if (isBonded.has(k)) continue;
     isBonded.add(k);
     const ord = Math.max(1, b.order ?? 1);
+    bondOrderMap.set(k, ord);
+    bonds.push({ a: b.a, b: b.b, order: ord, partial: false });
     adj[b.a].push(b.b);
     adj[b.b].push(b.a);
     if (ord > maxOrderPerAtom[b.a]) maxOrderPerAtom[b.a] = ord;
@@ -68,6 +282,19 @@ export function optimizeGeometryUff(
     sumOrderPerAtom[b.a] += ord;
     sumOrderPerAtom[b.b] += ord;
   }
+
+  // Detect aromatic & fused conjugated rings topologically (even when manually built non-planar)
+  const conjInfo = findConjugatedPlanarRings(atoms, adj, maxOrderPerAtom);
+  const { aromaticAtoms, aromaticBondKeys, inFiveRing, inSixRing, fusedComponents } = conjInfo;
+
+  // Promote effective target bond order inside detected aromatic/fused rings to 1.5
+  const effectiveBonds = bonds.map((b) => {
+    const k = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
+    if (aromaticBondKeys.has(k)) {
+      return { ...b, order: 1.5 };
+    }
+    return b;
+  });
 
   const is13 = new Set<string>();
   const angleTriplets: Array<{ u: number; c: number; v: number; cos0: number; linear: boolean }> = [];
@@ -79,6 +306,7 @@ export function optimizeGeometryUff(
     const el = normalizeSymbol(atoms[c].element);
     const maxOrd = maxOrderPerAtom[c];
     const sumOrd = sumOrderPerAtom[c];
+    const isAromatic = aromaticAtoms.has(c);
 
     let linear = false;
     let cos0 = -1 / 3; // sp3 tetrahedral 109.47°
@@ -88,6 +316,7 @@ export function optimizeGeometryUff(
       linear = true;
       cos0 = -1.0; // sp 180°
     } else if (
+      isAromatic ||
       (maxOrd >= 1.4 && maxOrd < 2.8) ||
       (el === 'B' && nbrs.length === 3)
     ) {
@@ -110,7 +339,39 @@ export function optimizeGeometryUff(
         const u = nbrs[i];
         const v = nbrs[j];
         is13.add(u < v ? `${u}:${v}` : `${v}:${u}`);
-        angleTriplets.push({ u, c, v, cos0, linear });
+        // Use exact 108° interior angle for 5-membered aromatic rings (e.g. furan/pyrrole/indole)
+        let pairCos0 = cos0;
+        if (
+          isAromatic &&
+          inFiveRing.has(c) &&
+          !inSixRing.has(c) &&
+          inFiveRing.has(u) &&
+          inFiveRing.has(v)
+        ) {
+          pairCos0 = Math.cos((108.0 * Math.PI) / 180);
+        }
+        angleTriplets.push({ u, c, v, cos0: pairCos0, linear });
+      }
+    }
+  }
+
+  // Build 2-fold planar torsion quartets for double & aromatic bonds (minimum at 0° and 180°)
+  const planarTorsions: Array<{ a: number; b: number; c: number; d: number; k: number }> = [];
+  for (const b of effectiveBonds) {
+    const kKey = b.a < b.b ? `${b.a}:${b.b}` : `${b.b}:${b.a}`;
+    const ord = b.order ?? 1;
+    const isPlanarBond = aromaticBondKeys.has(kKey) || (ord >= 1.4 && ord < 2.8);
+    if (!isPlanarBond) continue;
+    const leftNbrs = adj[b.a].filter((x) => x !== b.b);
+    const rightNbrs = adj[b.b].filter((x) => x !== b.a);
+    if (leftNbrs.length === 0 || rightNbrs.length === 0) continue;
+    const totalPairs = leftNbrs.length * rightNbrs.length;
+    const baseK = aromaticBondKeys.has(kKey) ? 28.0 : 32.0;
+    const perPairK = baseK / totalPairs;
+    for (const u of leftNbrs) {
+      for (const v of rightNbrs) {
+        if (u === v) continue;
+        planarTorsions.push({ a: u, b: b.a, c: b.b, d: v, k: perPairK });
       }
     }
   }
@@ -125,7 +386,7 @@ export function optimizeGeometryUff(
 
     // 1. Harmonic bond stretching
     const kBond = 185.0;
-    for (const b of bonds) {
+    for (const b of effectiveBonds) {
       const a = atoms[b.a];
       const c = atoms[b.b];
       if (!a || !c) continue;
@@ -156,8 +417,8 @@ export function optimizeGeometryUff(
     }
 
     // 2. Hybridization-aware harmonic cosine angle bending
-    const kAngle = 52.0;
-    const kLinear = 40.0;
+    const kAngle = 56.0;
+    const kLinear = 42.0;
     for (const tri of angleTriplets) {
       const pu = atoms[tri.u];
       const pc = atoms[tri.c];
@@ -206,7 +467,7 @@ export function optimizeGeometryUff(
     }
 
     // 3. Out-of-plane planarity restoration for sp² trigonal centers
-    const kOop = 45.0;
+    const kOop = 55.0;
     for (const sp2 of sp2Centers) {
       const pc = atoms[sp2.c];
       const pa = atoms[sp2.a];
@@ -239,7 +500,120 @@ export function optimizeGeometryUff(
       forces[sp2.d][2] -= shareZ;
     }
 
-    // 4. Non-bonded steric clash prevention (1-4+ pairs)
+    // 4. Analytical 2-fold planar torsion E = k * (1 - cos²φ) = k * sin²φ for double & aromatic bonds
+    for (const tor of planarTorsions) {
+      const pa = atoms[tor.a];
+      const pb = atoms[tor.b];
+      const pc = atoms[tor.c];
+      const pd = atoms[tor.d];
+      const b1x = pb.x - pa.x, b1y = pb.y - pa.y, b1z = pb.z - pa.z;
+      const b2x = pc.x - pb.x, b2y = pc.y - pb.y, b2z = pc.z - pb.z;
+      const b3x = pd.x - pc.x, b3y = pd.y - pc.y, b3z = pd.z - pc.z;
+      const r2Sq = b2x * b2x + b2y * b2y + b2z * b2z;
+      if (r2Sq < 1e-6) continue;
+      const r2 = Math.sqrt(r2Sq);
+      const u2x = b2x / r2, u2y = b2y / r2, u2z = b2z / r2;
+
+      const n1x = b1y * b2z - b1z * b2y;
+      const n1y = b1z * b2x - b1x * b2z;
+      const n1z = b1x * b2y - b1y * b2x;
+      const n2x = b2y * b3z - b2z * b3y;
+      const n2y = b2z * b3x - b2x * b3z;
+      const n2z = b2x * b3y - b2y * b3x;
+
+      const n1Sq = n1x * n1x + n1y * n1y + n1z * n1z;
+      const n2Sq = n2x * n2x + n2y * n2y + n2z * n2z;
+      if (n1Sq < 1e-6 || n2Sq < 1e-6) continue;
+
+      const invN = 1 / Math.sqrt(n1Sq * n2Sq);
+      const cosP = Math.max(-1, Math.min(1, (n1x * n2x + n1y * n2y + n1z * n2z) * invN));
+      const c12x = n1y * n2z - n1z * n2y;
+      const c12y = n1z * n2x - n1x * n2z;
+      const c12z = n1x * n2y - n1y * n2x;
+      const sinP = (c12x * u2x + c12y * u2y + c12z * u2z) * invN;
+
+      e += tor.k * (1 - cosP * cosP);
+      // Tiny symmetry-breaker prevents sticking at an exact 90° unstable saddle
+      const effCos = Math.abs(cosP) < 0.025 ? (cosP >= 0 ? 0.025 : -0.025) : cosP;
+      const dEdPhi = 2 * tor.k * sinP * effCos;
+
+      const gScaleA = -r2 / n1Sq;
+      const gScaleD = r2 / n2Sq;
+      const gAx = gScaleA * n1x, gAy = gScaleA * n1y, gAz = gScaleA * n1z;
+      const gDx = gScaleD * n2x, gDy = gScaleD * n2y, gDz = gScaleD * n2z;
+
+      const b1b2 = (b1x * b2x + b1y * b2y + b1z * b2z) / r2Sq;
+      const b3b2 = (b3x * b2x + b3y * b2y + b3z * b2z) / r2Sq;
+      const m1 = -b1b2 - 1;
+      const m3 = -b3b2 - 1;
+
+      const gBx = m1 * gAx + b3b2 * gDx;
+      const gBy = m1 * gAy + b3b2 * gDy;
+      const gBz = m1 * gAz + b3b2 * gDz;
+      const gCx = b1b2 * gAx + m3 * gDx;
+      const gCy = b1b2 * gAy + m3 * gDy;
+      const gCz = b1b2 * gAz + m3 * gDz;
+
+      forces[tor.a][0] -= dEdPhi * gAx;
+      forces[tor.a][1] -= dEdPhi * gAy;
+      forces[tor.a][2] -= dEdPhi * gAz;
+      forces[tor.b][0] -= dEdPhi * gBx;
+      forces[tor.b][1] -= dEdPhi * gBy;
+      forces[tor.b][2] -= dEdPhi * gBz;
+      forces[tor.c][0] -= dEdPhi * gCx;
+      forces[tor.c][1] -= dEdPhi * gCy;
+      forces[tor.c][2] -= dEdPhi * gCz;
+      forces[tor.d][0] -= dEdPhi * gDx;
+      forces[tor.d][1] -= dEdPhi * gDy;
+      forces[tor.d][2] -= dEdPhi * gDz;
+    }
+
+    // 5. Global best-fit plane flattening for each fused aromatic/conjugated component
+    //    (flattens even 90°-twisted manually built naphthalene/anthracene/indole to exact planarity)
+    const kPlane = 60.0;
+    for (const comp of fusedComponents) {
+      const m = comp.length;
+      if (m < 4) continue;
+      const fitSet =
+        hasFrozen && comp.filter((idx) => frozenIndices!.has(idx)).length >= 3
+          ? comp.filter((idx) => frozenIndices!.has(idx))
+          : comp;
+      const fm = fitSet.length;
+      let cx = 0, cy = 0, cz = 0;
+      for (const idx of fitSet) {
+        cx += atoms[idx].x;
+        cy += atoms[idx].y;
+        cz += atoms[idx].z;
+      }
+      cx /= fm;
+      cy /= fm;
+      cz /= fm;
+
+      let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+      for (const idx of fitSet) {
+        const rx = atoms[idx].x - cx;
+        const ry = atoms[idx].y - cy;
+        const rz = atoms[idx].z - cz;
+        xx += rx * rx;
+        xy += rx * ry;
+        xz += rx * rz;
+        yy += ry * ry;
+        yz += ry * rz;
+        zz += rz * rz;
+      }
+      const [nx, ny, nz] = smallestEigenvec3x3(xx, xy, xz, yy, yz, zz);
+      // Exact Rayleigh-Ritz / envelope-theorem gradient: F_i = -kPlane * ((p_i - c) · n) * n
+      for (const idx of comp) {
+        const d = (atoms[idx].x - cx) * nx + (atoms[idx].y - cy) * ny + (atoms[idx].z - cz) * nz;
+        e += 0.5 * kPlane * d * d;
+        const fMag = -kPlane * d;
+        forces[idx][0] += fMag * nx;
+        forces[idx][1] += fMag * ny;
+        forces[idx][2] += fMag * nz;
+      }
+    }
+
+    // 6. Non-bonded steric clash prevention (1-4+ pairs)
     for (let i = 0; i < n; i += 1) {
       const ai = atoms[i];
       const vi = getElement(ai.element).vdwRadius;
@@ -277,35 +651,110 @@ export function optimizeGeometryUff(
     return e;
   };
 
+  // FIRE (Fast Inertial Relaxation Engine) — Bitzek et al., PRL 97, 170201 (2006)
+  // Rapidly converges both stiff bond stretches and soft ring-puckering / torsion modes.
   const forces: Vec3[] = Array.from({ length: n }, () => [0, 0, 0]);
-  const nextForces: Vec3[] = Array.from({ length: n }, () => [0, 0, 0]);
-  const prevX = new Float64Array(n);
-  const prevY = new Float64Array(n);
-  const prevZ = new Float64Array(n);
+  const vel: Vec3[] = Array.from({ length: n }, () => [0, 0, 0]);
+  const bestX = new Float64Array(n);
+  const bestY = new Float64Array(n);
+  const bestZ = new Float64Array(n);
 
   const energyInitial = computeEnergyAndForces(forces);
-  let energyFinal = energyInitial;
-  let stepSize = 0.004;
+  let bestEnergy = energyInitial;
+  for (let i = 0; i < n; i += 1) {
+    bestX[i] = atoms[i].x;
+    bestY[i] = atoms[i].y;
+    bestZ[i] = atoms[i].z;
+  }
+
+  let dt = 0.022;
+  const dtMax = 0.065;
+  const dtMin = 1e-4;
+  const alphaStart = 0.1;
+  let alpha = alphaStart;
+  const fInc = 1.1;
+  const fDec = 0.5;
+  const fAlpha = 0.99;
+  const nMin = 5;
+  let stepsSincePos = 0;
   let iterations = 0;
+  let currentE = energyInitial;
+  const maxDispCap = 0.15;
 
   for (let s = 0; s < maxSteps; s += 1) {
     iterations += 1;
+
+    // Velocity-Verlet half-kick + FIRE velocity mixing
+    let pDot = 0;
+    let fNormSq = 0;
+    let vNormSq = 0;
+    let maxForce = 0;
+
+    for (let i = 0; i < n; i += 1) {
+      if (frozenIndices?.has(i)) {
+        vel[i][0] = 0;
+        vel[i][1] = 0;
+        vel[i][2] = 0;
+        continue;
+      }
+      const fx = forces[i][0];
+      const fy = forces[i][1];
+      const fz = forces[i][2];
+      const fMag = Math.hypot(fx, fy, fz);
+      if (fMag > maxForce) maxForce = fMag;
+      vel[i][0] += 0.5 * dt * fx;
+      vel[i][1] += 0.5 * dt * fy;
+      vel[i][2] += 0.5 * dt * fz;
+      pDot += vel[i][0] * fx + vel[i][1] * fy + vel[i][2] * fz;
+      fNormSq += fx * fx + fy * fy + fz * fz;
+      vNormSq += vel[i][0] * vel[i][0] + vel[i][1] * vel[i][1] + vel[i][2] * vel[i][2];
+    }
+
+    if (pDot > 0) {
+      const fNorm = Math.sqrt(fNormSq);
+      const vNorm = Math.sqrt(vNormSq);
+      if (fNorm > 1e-12) {
+        const mix = alpha * (vNorm / fNorm);
+        const keep = 1 - alpha;
+        for (let i = 0; i < n; i += 1) {
+          if (frozenIndices?.has(i)) continue;
+          vel[i][0] = keep * vel[i][0] + mix * forces[i][0];
+          vel[i][1] = keep * vel[i][1] + mix * forces[i][1];
+          vel[i][2] = keep * vel[i][2] + mix * forces[i][2];
+        }
+      }
+      stepsSincePos += 1;
+      if (stepsSincePos > nMin) {
+        dt = Math.min(dtMax, dt * fInc);
+        alpha *= fAlpha;
+      }
+    } else {
+      stepsSincePos = 0;
+      dt = Math.max(dtMin, dt * fDec);
+      alpha = alphaStart;
+      for (let i = 0; i < n; i += 1) {
+        vel[i][0] = 0;
+        vel[i][1] = 0;
+        vel[i][2] = 0;
+      }
+    }
+
+    // Drift step with per-atom displacement cap
     let maxDisp = 0;
     for (let i = 0; i < n; i += 1) {
-      prevX[i] = atoms[i].x;
-      prevY[i] = atoms[i].y;
-      prevZ[i] = atoms[i].z;
       if (frozenIndices?.has(i)) continue;
-      const f = forces[i];
-      let dx = f[0] * stepSize;
-      let dy = f[1] * stepSize;
-      let dz = f[2] * stepSize;
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d > 0.12) {
-        const scale = 0.12 / d;
+      let dx = vel[i][0] * dt;
+      let dy = vel[i][1] * dt;
+      let dz = vel[i][2] * dt;
+      const d = Math.hypot(dx, dy, dz);
+      if (d > maxDispCap) {
+        const scale = maxDispCap / d;
         dx *= scale;
         dy *= scale;
         dz *= scale;
+        vel[i][0] *= scale;
+        vel[i][1] *= scale;
+        vel[i][2] *= scale;
       }
       if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
         if (d > maxDisp) maxDisp = d;
@@ -315,26 +764,56 @@ export function optimizeGeometryUff(
       }
     }
 
-    const nextE = computeEnergyAndForces(nextForces);
-    if (Number.isFinite(nextE) && nextE <= energyFinal) {
-      energyFinal = nextE;
+    const nextE = computeEnergyAndForces(forces);
+
+    // Guard against numerical blow-up on extreme clashes
+    if (!Number.isFinite(nextE) || nextE > Math.max(bestEnergy * 3.0, bestEnergy + 200)) {
       for (let i = 0; i < n; i += 1) {
-        forces[i][0] = nextForces[i][0];
-        forces[i][1] = nextForces[i][1];
-        forces[i][2] = nextForces[i][2];
+        atoms[i].x = bestX[i];
+        atoms[i].y = bestY[i];
+        atoms[i].z = bestZ[i];
+        vel[i][0] = 0;
+        vel[i][1] = 0;
+        vel[i][2] = 0;
       }
-      stepSize = Math.min(0.014, stepSize * 1.07);
-      if (maxDisp < 0.0012 && s > 12) break;
-    } else {
+      currentE = computeEnergyAndForces(forces);
+      dt *= 0.5;
+      alpha = alphaStart;
+      stepsSincePos = 0;
+      if (dt < dtMin) break;
+      continue;
+    }
+
+    // Complete Velocity-Verlet second half-kick
+    for (let i = 0; i < n; i += 1) {
+      if (frozenIndices?.has(i)) continue;
+      vel[i][0] += 0.5 * dt * forces[i][0];
+      vel[i][1] += 0.5 * dt * forces[i][1];
+      vel[i][2] += 0.5 * dt * forces[i][2];
+    }
+
+    currentE = nextE;
+    if (nextE <= bestEnergy) {
+      bestEnergy = nextE;
       for (let i = 0; i < n; i += 1) {
-        atoms[i].x = prevX[i];
-        atoms[i].y = prevY[i];
-        atoms[i].z = prevZ[i];
+        bestX[i] = atoms[i].x;
+        bestY[i] = atoms[i].y;
+        bestZ[i] = atoms[i].z;
       }
-      stepSize *= 0.5;
-      if (stepSize < 1e-6) break;
+    }
+
+    if (s > 18 && maxForce < 0.25 && maxDisp < 0.001) {
+      break;
     }
   }
+
+  // Restore strictly best lowest-energy geometry encountered
+  for (let i = 0; i < n; i += 1) {
+    atoms[i].x = bestX[i];
+    atoms[i].y = bestY[i];
+    atoms[i].z = bestZ[i];
+  }
+  const energyFinal = Number.isFinite(bestEnergy) ? bestEnergy : currentE;
 
   if (initCentroid) {
     const finalCentroid = computeCentroid(atoms);

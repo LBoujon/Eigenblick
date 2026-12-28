@@ -40,6 +40,7 @@ import { downloadCsv, sanitizeFilename } from '../export/dataExport';
 import type { TableExportSpec } from '../export/tableExport';
 import { t } from '../i18n';
 import type { Atom, ChemDataset, EnergyUnit, Lang, OptimizationStep } from '../types';
+import { ReactionProfilePanel } from './ReactionProfilePanel';
 
 type AnalysisSection = 'overview' | 'profile' | 'coords' | 'convergence' | 'freqs' | 'tddft' | 'nmr' | 'compare' | 'raw';
 type RawJumpCategory = 'all' | 'errors' | 'scf' | 'freqs' | 'convergence' | 'geometry';
@@ -457,6 +458,7 @@ export function LogAnalysisView({
   const [editingXyz, setEditingXyz] = useState(false);
   const [xyzDraft, setXyzDraft] = useState<XyzDraftRow[]>([]);
   const [compareTempK, setCompareTempK] = useState(298.15);
+  const [compareViewMode, setCompareViewMode] = useState<'table' | 'diagram'>('table');
   const [nmrNucleus, setNmrNucleus] = useState<'H' | 'C' | 'all'>('H');
   const [tmsRefH, setTmsRefH] = useState(31.882);
   const [tmsRefC, setTmsRefC] = useState(182.466);
@@ -1831,78 +1833,107 @@ export function LogAnalysisView({
             <div className="log-card-head">
               <h3>{t(lang, 'logCompareTitle')}</h3>
               <div className="log-head-actions">
-                <label className="log-inline-input">
-                  <span>T (K)</span>
-                  <input
-                    type="number"
-                    min={10}
-                    max={5000}
-                    step={1}
-                    value={compareTempK}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v > 0) setCompareTempK(v);
-                    }}
-                  />
-                </label>
-                <button type="button" className="mini-btn" onClick={copyCompareLatex}>
-                  <FileCode2 size={12} />
-                  <span>LaTeX</span>
-                </button>
-                <button type="button" className="mini-btn" onClick={exportCompareCsv}>
-                  <FileSpreadsheet size={12} />
-                  <span>{t(lang, 'exportTableBtn')}</span>
-                </button>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className={`seg-btn ${compareViewMode === 'table' ? 'active' : ''}`}
+                    onClick={() => setCompareViewMode('table')}
+                  >
+                    {t(lang, 'compareViewTable')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${compareViewMode === 'diagram' ? 'active' : ''}`}
+                    onClick={() => setCompareViewMode('diagram')}
+                  >
+                    {t(lang, 'compareViewDiagram')}
+                  </button>
+                </div>
+                {compareViewMode === 'table' && (
+                  <>
+                    <label className="log-inline-input">
+                      <span>T (K)</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={5000}
+                        step={1}
+                        value={compareTempK}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v > 0) setCompareTempK(v);
+                        }}
+                      />
+                    </label>
+                    <button type="button" className="mini-btn" onClick={copyCompareLatex}>
+                      <FileCode2 size={12} />
+                      <span>LaTeX</span>
+                    </button>
+                    <button type="button" className="mini-btn" onClick={exportCompareCsv}>
+                      <FileSpreadsheet size={12} />
+                      <span>{t(lang, 'exportTableBtn')}</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
-            <div className="log-table-scroll">
-              <table className="log-table">
-                <thead>
-                  <tr>
-                    <th>{t(lang, 'compareStructure')}</th>
-                    <th>{t(lang, 'formula')}</th>
-                    <th>E<sub>SCF</sub> (Ha)</th>
-                    <th>ΔE ({energyUnitSuffix(energyUnit)})</th>
-                    <th>ΔH ({energyUnitSuffix(energyUnit)})</th>
-                    <th>ΔG ({energyUnitSuffix(energyUnit)})</th>
-                    <th>Boltzmann (%)</th>
-                    <th>N<sub>imag</sub></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparisonRows.map((row) => (
-                    <tr
-                      key={row.id}
-                      className={row.id === activeProjectId ? 'row-selected' : ''}
-                      style={onSwitchProject ? { cursor: 'pointer' } : undefined}
-                      onClick={() => onSwitchProject?.(row.id)}
-                    >
-                      <td>
-                        <strong>{row.name}</strong>
-                        {row.method !== '—' && <div className="mono-sm muted-meta">{row.method}</div>}
-                      </td>
-                      <td>{row.formula !== '—' ? formatFormula(row.formula) : '—'}</td>
-                      <td className="mono-sm">{row.scfEnergy !== undefined ? row.scfEnergy.toFixed(6) : '—'}</td>
-                      <td className="mono-sm">
-                        {row.deltaEHa !== undefined ? convertHartreeDelta(row.deltaEHa, energyUnit).toFixed(2) : '—'}
-                      </td>
-                      <td className="mono-sm">
-                        {row.deltaHHa !== undefined ? convertHartreeDelta(row.deltaHHa, energyUnit).toFixed(2) : '—'}
-                      </td>
-                      <td className="mono-sm">
-                        {row.deltaGHa !== undefined ? convertHartreeDelta(row.deltaGHa, energyUnit).toFixed(2) : '—'}
-                      </td>
-                      <td className="mono-sm">
-                        {row.boltzmannPct !== undefined ? `${row.boltzmannPct.toFixed(1)}%` : '—'}
-                      </td>
-                      <td className={`mono-sm ${row.imaginaryCount > 0 ? 'text-danger' : 'text-ok'}`}>
-                        {row.imaginaryCount}
-                      </td>
+            {compareViewMode === 'diagram' ? (
+              <ReactionProfilePanel
+                lang={lang}
+                comparisonRows={comparisonRows}
+                energyUnit={energyUnit}
+                onNotify={onNotify}
+              />
+            ) : (
+              <div className="log-table-scroll">
+                <table className="log-table">
+                  <thead>
+                    <tr>
+                      <th>{t(lang, 'compareStructure')}</th>
+                      <th>{t(lang, 'formula')}</th>
+                      <th>E<sub>SCF</sub> (Ha)</th>
+                      <th>ΔE ({energyUnitSuffix(energyUnit)})</th>
+                      <th>ΔH ({energyUnitSuffix(energyUnit)})</th>
+                      <th>ΔG ({energyUnitSuffix(energyUnit)})</th>
+                      <th>Boltzmann (%)</th>
+                      <th>N<sub>imag</sub></th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {comparisonRows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className={row.id === activeProjectId ? 'row-selected' : ''}
+                        style={onSwitchProject ? { cursor: 'pointer' } : undefined}
+                        onClick={() => onSwitchProject?.(row.id)}
+                      >
+                        <td>
+                          <strong>{row.name}</strong>
+                          {row.method !== '—' && <div className="mono-sm muted-meta">{row.method}</div>}
+                        </td>
+                        <td>{row.formula !== '—' ? formatFormula(row.formula) : '—'}</td>
+                        <td className="mono-sm">{row.scfEnergy !== undefined ? row.scfEnergy.toFixed(6) : '—'}</td>
+                        <td className="mono-sm">
+                          {row.deltaEHa !== undefined ? convertHartreeDelta(row.deltaEHa, energyUnit).toFixed(2) : '—'}
+                        </td>
+                        <td className="mono-sm">
+                          {row.deltaHHa !== undefined ? convertHartreeDelta(row.deltaHHa, energyUnit).toFixed(2) : '—'}
+                        </td>
+                        <td className="mono-sm">
+                          {row.deltaGHa !== undefined ? convertHartreeDelta(row.deltaGHa, energyUnit).toFixed(2) : '—'}
+                        </td>
+                        <td className="mono-sm">
+                          {row.boltzmannPct !== undefined ? `${row.boltzmannPct.toFixed(1)}%` : '—'}
+                        </td>
+                        <td className={`mono-sm ${row.imaginaryCount > 0 ? 'text-danger' : 'text-ok'}`}>
+                          {row.imaginaryCount}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 

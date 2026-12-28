@@ -22,7 +22,11 @@ import {
   Pin,
 } from 'lucide-react';
 import { getElement, searchElements } from '../chemistry/elements';
-import { FRAGMENT_TEMPLATES, type FragmentCategory, type FragmentId } from '../chemistry/fragments';
+import {
+  FRAGMENT_TEMPLATES,
+  type CustomFragmentTemplate,
+  type FragmentCategory,
+} from '../chemistry/fragments';
 import type { ValenceWarning } from '../chemistry/uffOptimizer';
 import { t } from '../i18n';
 import {
@@ -64,8 +68,11 @@ interface LeftToolsSidebarProps {
   frozenCount: number;
   onToggleFreezeSelected: () => void;
   onClearFrozen: () => void;
-  activeFragment: FragmentId | null;
-  onSelectFragment: (id: FragmentId | null) => void;
+  activeFragment: string | null;
+  onSelectFragment: (id: string | null) => void;
+  customFragments?: CustomFragmentTemplate[];
+  onSaveCustomFragment?: (name: string) => void;
+  onDeleteCustomFragment?: (id: string) => void;
   onReplaceSelectedElement: (el: string) => void;
   onDeleteSelected: () => void;
   onClearSelection: () => void;
@@ -82,6 +89,7 @@ interface LeftToolsSidebarProps {
   onSelectCanvasBg: (bg: CanvasBgId, customHex?: string) => void;
   onSelectPreset: (p: RenderPresetId) => void;
   onCollapse: () => void;
+  collapseShortcut?: string;
   dipoleDebye?: number;
   hasDipoleVector: boolean;
   valenceWarnings?: ValenceWarning[];
@@ -107,6 +115,9 @@ export function LeftToolsSidebar({
   onClearFrozen,
   activeFragment,
   onSelectFragment,
+  customFragments = [],
+  onSaveCustomFragment,
+  onDeleteCustomFragment,
   onReplaceSelectedElement,
   onDeleteSelected,
   onClearSelection,
@@ -123,6 +134,7 @@ export function LeftToolsSidebar({
   onSelectCanvasBg,
   onSelectPreset,
   onCollapse,
+  collapseShortcut,
   dipoleDebye,
   hasDipoleVector,
   valenceWarnings = [],
@@ -137,13 +149,17 @@ export function LeftToolsSidebar({
   });
   const [elQuery, setElQuery] = useState('');
   const [fragCategory, setFragCategory] = useState<FragmentCategory>('organic');
+  const [customFragName, setCustomFragName] = useState('');
   const [geomMenuOpen, setGeomMenuOpen] = useState(false);
   const [dismissedWarnKey, setDismissedWarnKey] = useState('');
   const geomMenuRef = useRef<HTMLDivElement | null>(null);
 
   const visibleFragments = useMemo(
-    () => FRAGMENT_TEMPLATES.filter((fr) => fr.category === fragCategory),
-    [fragCategory]
+    () =>
+      fragCategory === 'custom'
+        ? customFragments
+        : FRAGMENT_TEMPLATES.filter((fr) => fr.category === fragCategory),
+    [fragCategory, customFragments]
   );
 
   const warnSignature = useMemo(
@@ -195,7 +211,12 @@ export function LeftToolsSidebar({
     <aside className="sidebar sidebar-left">
       <div className="sidebar-head">
         <span>{t(lang, 'toolsPanel')}</span>
-        <button type="button" className="icon-xs" onClick={onCollapse} title={t(lang, 'collapsePanel')}>
+        <button
+          type="button"
+          className="icon-xs"
+          onClick={onCollapse}
+          title={collapseShortcut ? `${t(lang, 'collapsePanel')} (${collapseShortcut})` : t(lang, 'collapsePanel')}
+        >
           <ChevronLeft size={15} />
         </button>
       </div>
@@ -418,7 +439,7 @@ export function LeftToolsSidebar({
                   <div className="frag-head-row">
                     <div className="sub-label">{t(lang, 'quickFragments')}</div>
                     <div className="frag-cat-tabs" role="tablist">
-                      {(['organic', 'rings', 'ligands'] as const).map((cat) => (
+                      {(['organic', 'rings', 'ligands', 'custom'] as const).map((cat) => (
                         <button
                           key={cat}
                           type="button"
@@ -427,31 +448,95 @@ export function LeftToolsSidebar({
                           className={`frag-cat-btn ${fragCategory === cat ? 'active' : ''}`}
                           onClick={() => setFragCategory(cat)}
                         >
-                          {t(lang, cat === 'organic' ? 'fragCatOrganic' : cat === 'rings' ? 'fragCatRings' : 'fragCatLigands')}
+                          {t(
+                            lang,
+                            cat === 'organic'
+                              ? 'fragCatOrganic'
+                              : cat === 'rings'
+                                ? 'fragCatRings'
+                                : cat === 'ligands'
+                                  ? 'fragCatLigands'
+                                  : 'fragCatCustom'
+                          )}
                         </button>
                       ))}
                     </div>
                   </div>
-                  <div className="frag-grid">
-                    {visibleFragments.map((fr) => (
+                  {fragCategory === 'custom' && onSaveCustomFragment && (
+                    <form
+                      className="custom-frag-save-row"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (atoms.length === 0) return;
+                        const label = customFragName.trim() || `Ligand ${customFragments.length + 1}`;
+                        onSaveCustomFragment(label);
+                        setCustomFragName('');
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="custom-frag-input"
+                        value={customFragName}
+                        maxLength={24}
+                        onChange={(e) => setCustomFragName(e.target.value)}
+                        placeholder={t(lang, 'customFragNamePlaceholder')}
+                      />
                       <button
-                        key={fr.id}
-                        type="button"
-                        className={`frag-btn ${activeFragment === fr.id ? 'active' : ''}`}
-                        onClick={() => {
-                          if (activeFragment === fr.id) {
-                            onSelectFragment(null);
-                          } else {
-                            onSelectFragment(fr.id);
-                            onChangeToolMode('add');
-                          }
-                        }}
-                        title={`${fr.label} — ${t(lang, 'fragmentHint')}`}
+                        type="submit"
+                        className="mini-btn"
+                        disabled={atoms.length === 0}
+                        title={t(lang, 'customFragSaveHint')}
                       >
-                        {fr.label}
+                        {t(lang, 'customFragSave')}
                       </button>
-                    ))}
-                  </div>
+                    </form>
+                  )}
+                  {fragCategory === 'custom' && visibleFragments.length === 0 ? (
+                    <p className="hint-text">{t(lang, 'customFragEmpty')}</p>
+                  ) : (
+                    <div className="frag-grid">
+                      {visibleFragments.map((fr) => {
+                        const fullName = lang === 'es' ? fr.nameEs ?? fr.nameEn : fr.nameEn ?? fr.nameEs;
+                        const meta = [fullName, fr.formula].filter(Boolean).join(' · ');
+                        return (
+                        <div key={fr.id} className="frag-btn-wrap">
+                          <button
+                            type="button"
+                            className={`frag-btn ${activeFragment === fr.id ? 'active' : ''}`}
+                            onClick={() => {
+                              if (activeFragment === fr.id) {
+                                onSelectFragment(null);
+                              } else {
+                                onSelectFragment(fr.id);
+                                onChangeToolMode('add');
+                              }
+                            }}
+                            title={
+                              meta
+                                ? `${meta} — ${t(lang, 'fragmentHint')}`
+                                : `${fr.label} (${fr.atoms.length}) — ${t(lang, 'fragmentHint')}`
+                            }
+                          >
+                            {fr.label}
+                          </button>
+                          {fr.category === 'custom' && onDeleteCustomFragment && (
+                            <button
+                              type="button"
+                              className="el-unpin"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteCustomFragment(fr.id);
+                              }}
+                              title={t(lang, 'deleteSelected')}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -471,9 +556,14 @@ export function LeftToolsSidebar({
                   <PlusCircle size={12} />
                   <span>{t(lang, 'autoH')}</span>
                 </button>
-                <button type="button" className="mini-btn" onClick={onOptimizeUff} title={t(lang, 'optimizeUff')}>
+                <button
+                  type="button"
+                  className="mini-btn mini-btn-accent"
+                  onClick={onOptimizeUff}
+                  title={`${t(lang, 'optimizeUff')} (Shift+U)`}
+                >
                   <Sparkles size={12} />
-                  <span>{t(lang, 'optimizeUff')}</span>
+                  <span>{t(lang, 'optimizeShort')}</span>
                 </button>
                 <div className="geom-menu-wrap" ref={geomMenuRef}>
                   <button

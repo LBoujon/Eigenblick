@@ -4,6 +4,7 @@ import {
   Camera,
   ChevronDown,
   Copy,
+  Download,
   FilePlus2,
   FileText,
   Film,
@@ -20,6 +21,7 @@ import {
   Terminal,
   Undo2,
 } from 'lucide-react';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { t } from '../i18n';
 import type { ExportOptions, GifExportMode, Lang } from '../types';
 
@@ -53,6 +55,8 @@ interface TopBarProps {
   onToggleLeft: () => void;
   rightOpen: boolean;
   onToggleRight: () => void;
+  leftToggleShortcut?: string;
+  rightToggleShortcut?: string;
   offlineMode: boolean;
   onToggleOfflineMode: () => void;
   onOpenShortcuts: () => void;
@@ -87,6 +91,8 @@ export function TopBar({
   onToggleLeft,
   rightOpen,
   onToggleRight,
+  leftToggleShortcut,
+  rightToggleShortcut,
   offlineMode,
   onToggleOfflineMode,
   onOpenShortcuts,
@@ -100,6 +106,7 @@ export function TopBar({
   const exportWrapRef = useRef<HTMLDivElement | null>(null);
   const scaleWrapRef = useRef<HTMLDivElement | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const { isInstallable, isInstalled, install: installPwa } = usePWAInstall();
   const [scaleOpen, setScaleOpen] = useState(false);
   const [density, setDensity] = useState<'full' | 'compact' | 'tight'>('full');
   const [exportOpts, setExportOpts] = useState<ExportOptions>({
@@ -174,7 +181,7 @@ export function TopBar({
             type="button"
             className={`icon-btn ${leftOpen ? 'active' : ''}`}
             onClick={onToggleLeft}
-            title={t(lang, 'toolsPanel')}
+            title={leftToggleShortcut ? `${t(lang, 'toolsPanel')} (${leftToggleShortcut})` : t(lang, 'toolsPanel')}
           >
             <PanelLeft size={17} />
           </button>
@@ -488,6 +495,17 @@ export function TopBar({
           <HelpCircle size={17} />
         </button>
 
+        {!isInstalled && isInstallable && (
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => void installPwa()}
+            title={t(lang, 'pwaInstallBtn')}
+          >
+            <Download size={16} />
+          </button>
+        )}
+
         <button type="button" className="icon-btn" onClick={onOpenSettings} title={t(lang, 'settings')}>
           <Settings size={17} />
         </button>
@@ -497,7 +515,7 @@ export function TopBar({
             type="button"
             className={`icon-btn ${rightOpen ? 'active' : ''}`}
             onClick={onToggleRight}
-            title={t(lang, 'infoPanel')}
+            title={rightToggleShortcut ? `${t(lang, 'infoPanel')} (${rightToggleShortcut})` : t(lang, 'infoPanel')}
           >
             <PanelRight size={17} />
           </button>

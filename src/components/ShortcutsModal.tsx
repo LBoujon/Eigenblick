@@ -4,7 +4,9 @@ import { t, type TranslationKey } from '../i18n';
 import {
   formatShortcutKey,
   normalizeKeyEvent,
+  SHORTCUT_CATALOG,
   type ShortcutAction,
+  type ShortcutCatalogEntry,
   type ShortcutMap,
 } from '../shortcuts';
 import type { Lang } from '../types';
@@ -18,33 +20,10 @@ interface ShortcutsModalProps {
   onResetShortcuts: () => void;
 }
 
-interface CustomShortcutItem {
-  action: ShortcutAction;
-  labelKey: TranslationKey;
-}
-
 interface FixedShortcutItem {
   keys: string[];
   labelKey: TranslationKey;
 }
-
-const NAV_SHORTCUTS: CustomShortcutItem[] = [
-  { action: 'fitView', labelKey: 'scFitView' },
-  { action: 'toggleProjection', labelKey: 'scToggleProjection' },
-  { action: 'playPause', labelKey: 'scPlayPause' },
-  { action: 'toggleLeftPanel', labelKey: 'scToggleLeftPanel' },
-  { action: 'toggleRightPanel', labelKey: 'scToggleRightPanel' },
-];
-
-const BUILD_CUSTOM_SHORTCUTS: CustomShortcutItem[] = [
-  { action: 'orbit', labelKey: 'toolOrbit' },
-  { action: 'select', labelKey: 'toolSelect' },
-  { action: 'move', labelKey: 'toolMove' },
-  { action: 'add', labelKey: 'toolAdd' },
-  { action: 'bond', labelKey: 'toolBond' },
-  { action: 'delete', labelKey: 'toolDelete' },
-  { action: 'pan', labelKey: 'toolPan' },
-];
 
 const BUILD_FIXED_SHORTCUTS: FixedShortcutItem[] = [
   { keys: ['Del'], labelKey: 'scDeleteSel' },
@@ -81,6 +60,11 @@ export function ShortcutsModal({
           setRecordingAction(null);
           return;
         }
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          onChangeShortcut(recordingAction, '');
+          setRecordingAction(null);
+          return;
+        }
         const normalized = normalizeKeyEvent(e);
         if (normalized) {
           onChangeShortcut(recordingAction, normalized);
@@ -96,20 +80,40 @@ export function ShortcutsModal({
 
   if (!open) return null;
 
-  const renderCustomRow = (item: CustomShortcutItem) => {
+  const navItems = SHORTCUT_CATALOG.filter((c) => c.category === 'nav');
+  const buildItems = SHORTCUT_CATALOG.filter((c) => c.category === 'build');
+  const actionItems = SHORTCUT_CATALOG.filter((c) => c.category === 'actions');
+
+  const renderCustomRow = (item: ShortcutCatalogEntry) => {
     const isRecording = recordingAction === item.action;
-    const keyText = shortcuts[item.action] ? formatShortcutKey(shortcuts[item.action]) : '—';
+    const bound = shortcuts[item.action] ?? '';
     return (
       <div key={item.action} className="shortcut-row">
         <span className="shortcut-desc">{t(lang, item.labelKey)}</span>
-        <button
-          type="button"
-          className={`kbd-key kbd-editable ${isRecording ? 'is-recording' : ''}`}
-          onClick={() => setRecordingAction(isRecording ? null : item.action)}
-          title={t(lang, 'scClickToRebind')}
-        >
-          {isRecording ? t(lang, 'scPressKey') : keyText}
-        </button>
+        <div className="shortcut-key-controls">
+          <button
+            type="button"
+            className={`kbd-key kbd-editable ${isRecording ? 'is-recording' : ''} ${!bound && !isRecording ? 'is-empty' : ''}`}
+            onClick={() => setRecordingAction(isRecording ? null : item.action)}
+            title={t(lang, 'scClickToRebind')}
+          >
+            {isRecording
+              ? t(lang, 'scPressKey')
+              : bound
+                ? formatShortcutKey(bound)
+                : t(lang, 'scUnassigned')}
+          </button>
+          {bound && !isRecording && (
+            <button
+              type="button"
+              className="shortcut-clear-btn"
+              title={t(lang, 'scClearShortcut')}
+              onClick={() => onChangeShortcut(item.action, '')}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
       </div>
     );
   };
@@ -161,20 +165,21 @@ export function ShortcutsModal({
           </div>
         </div>
 
-        <p className="shortcuts-subhint">{t(lang, 'scCustomizeHint')}</p>
+        <p className="shortcuts-subhint">{t(lang, 'scSettingsHint')}</p>
 
         <div className="shortcuts-grid">
           <div className="shortcuts-group">
             <h4>{t(lang, 'scGroupWorkspace')}</h4>
             <div className="shortcuts-list">
               {WORKSPACE_FIXED_SHORTCUTS.map(renderFixedRow)}
+              {actionItems.map(renderCustomRow)}
             </div>
           </div>
 
           <div className="shortcuts-group">
             <h4>{t(lang, 'scGroupBuild')}</h4>
             <div className="shortcuts-list">
-              {BUILD_CUSTOM_SHORTCUTS.map(renderCustomRow)}
+              {buildItems.map(renderCustomRow)}
               {BUILD_FIXED_SHORTCUTS.map(renderFixedRow)}
             </div>
           </div>
@@ -182,7 +187,7 @@ export function ShortcutsModal({
           <div className="shortcuts-group">
             <h4>{t(lang, 'scGroupNav')}</h4>
             <div className="shortcuts-list">
-              {NAV_SHORTCUTS.map(renderCustomRow)}
+              {navItems.map(renderCustomRow)}
             </div>
           </div>
         </div>
