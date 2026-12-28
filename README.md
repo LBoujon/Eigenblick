@@ -9,7 +9,8 @@
 <h1 align="center">Eigenblick</h1>
 
 <p align="center">
-  <strong>Molecular visualization at a glance.</strong>
+  <strong>Molecular visualization at a glance.</strong><br />
+  <a href="https://lboujon.github.io/eigenblick/">Open Web App</a> · <a href="https://github.com/LBoujon/eigenblick/releases">Releases</a>
 </p>
 
 **Eigenblick** is an open source 3D molecular visualizer, builder, and computational chemistry analyzer that runs 100% locally in your browser or as a native desktop app on Linux and Windows.
@@ -93,30 +94,39 @@ Single-key shortcuts can be customized in the **Keyboard Shortcuts** modal (`?`)
 
 ## Installation
 
-### Run from source (requires Node.js >= 18)
+### Web (no installation)
+Open **[https://lboujon.github.io/eigenblick/](https://lboujon.github.io/eigenblick/)** in any modern browser. Everything runs locally in your browser.
+
+### Linux (native desktop app)
+Download the `.AppImage` or `.deb` package from [**Releases**](https://github.com/LBoujon/eigenblick/releases), or install from source (requires **Node.js >= 18** and `npm`):
+
 ```bash
 git clone https://github.com/LBoujon/eigenblick.git
 cd eigenblick
+./install-linux.sh
+```
+
+This builds Eigenblick, installs the `eigenblick` terminal command, and adds a desktop launcher with icon to your applications menu.
+
+### Windows (`.exe` installer or portable)
+**Option A — Prebuilt `.exe` (recommended):**
+1. Go to [**Releases**](https://github.com/LBoujon/eigenblick/releases).
+2. Download **`Eigenblick Setup x.x.x.exe`** (standard installer with Start Menu and Desktop shortcuts) or the **portable `.exe`**.
+3. Run the installer and open **Eigenblick**.
+
+**Option B — Build locally from source (PowerShell):**
+```powershell
+git clone https://github.com/LBoujon/eigenblick.git
+cd eigenblick
 npm install
-npm run dev
-```
-
-### Desktop app (Electron)
-```bash
-npm run desktop
-```
-
-### Build installers
-```bash
-# Linux (AppImage + .deb)
-npm run desktop:build:linux
-
-# Windows (NSIS installer + portable)
 npm run desktop:build:win
 ```
+The generated `.exe` files will appear inside the `release/` folder.
 
-### Run tests & production build
+### Development & Tests
 ```bash
+npm install
+npm run dev
 npm test
 npm run build
 ```
