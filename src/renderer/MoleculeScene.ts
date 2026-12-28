@@ -39,8 +39,8 @@ function detectSoftwareGl(): boolean {
     const gl = c.getContext('webgl2') || c.getContext('webgl');
     if (!gl) return false;
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    if (!ext) return false;
-    const rendererStr = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+    const rendererStr = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
     return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
   } catch {
     return false;

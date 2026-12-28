@@ -63,8 +63,25 @@ function saveWindowState(win) {
   }
 }
 
+let mainWindow = null;
 let closeGuardEnabled = false;
 let forceClosing = false;
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows()[0];
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      win.focus();
+    } else if (app.isReady()) {
+      createWindow();
+    }
+  });
+}
 
 function getExamplesDir() {
   const candidates = [
@@ -214,9 +231,13 @@ function createWindow() {
     },
   });
 
+  mainWindow = win;
   if (saved.maximized) win.maximize();
 
   win.once('ready-to-show', () => win.show());
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
   win.on('resize', () => {
     if (!win.isMaximized()) win.__normalBounds = win.getBounds();
   });
@@ -245,12 +266,14 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
-  createWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+if (gotSingleInstanceLock) {
+  app.whenReady().then(() => {
+    createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
-});
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
