@@ -18,6 +18,7 @@ import {
   Snowflake,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Pin,
 } from 'lucide-react';
@@ -95,6 +96,7 @@ interface LeftToolsSidebarProps {
   valenceWarnings?: ValenceWarning[];
   onFocusAtom?: (idx: number) => void;
   onRotateSelectedBond?: (deltaDeg: number) => void;
+  onLoadElfBasinCube?: (file: File) => void;
 }
 
 export function LeftToolsSidebar({
@@ -140,7 +142,9 @@ export function LeftToolsSidebar({
   valenceWarnings = [],
   onFocusAtom,
   onRotateSelectedBond,
+  onLoadElfBasinCube,
 }: LeftToolsSidebarProps) {
+  const basinInputRef = useRef<HTMLInputElement | null>(null);
   const [openSec, setOpenSec] = useState({
     tools: true,
     style: false,
@@ -939,12 +943,12 @@ export function LeftToolsSidebar({
           )}
         </section>
 
-        {/* Molecular Orbital */}
+        {/* Molecular Orbital / ELF Surface */}
         {cube && (
           <section className="panel-section">
             <button type="button" className="section-toggle" onClick={() => toggleSec('orbital')}>
               <span className="section-title">
-                {t(lang, 'orbital')}
+                {cube.kind === 'elf' ? t(lang, 'elfSurfaceTitle') : t(lang, 'orbital')}
               </span>
               {openSec.orbital ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             </button>
@@ -961,14 +965,16 @@ export function LeftToolsSidebar({
                 </label>
                 <div className="slider-field">
                   <div className="slider-head">
-                    <span>{t(lang, 'isoValue')}</span>
-                    <span className="mono-sm">{settings.isoValue.toFixed(3)}</span>
+                    <span>{cube.kind === 'elf' ? `${t(lang, 'isoValue')} (η)` : t(lang, 'isoValue')}</span>
+                    <span className="mono-sm">
+                      {cube.kind === 'elf' ? settings.isoValue.toFixed(2) : settings.isoValue.toFixed(3)}
+                    </span>
                   </div>
                   <input
                     type="range"
-                    min={Math.max(0.004, cube.maxAbs * 0.04)}
-                    max={Math.max(0.08, cube.maxAbs * 0.65)}
-                    step={0.002}
+                    min={cube.kind === 'elf' ? 0.05 : Math.max(0.004, cube.maxAbs * 0.04)}
+                    max={cube.kind === 'elf' ? 0.99 : Math.max(0.08, cube.maxAbs * 0.65)}
+                    step={cube.kind === 'elf' ? 0.01 : 0.002}
                     value={settings.isoValue}
                     onChange={(e) => onChangeSettings({ isoValue: Number(e.target.value) })}
                   />
@@ -987,24 +993,140 @@ export function LeftToolsSidebar({
                     onChange={(e) => onChangeSettings({ isoOpacity: Number(e.target.value) })}
                   />
                 </div>
-                <div className="color-pair">
-                  <label>
-                    <span>{t(lang, 'posLobe')}</span>
-                    <input
-                      type="color"
-                      value={settings.isoPosColor}
-                      onChange={(e) => onChangeSettings({ isoPosColor: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>{t(lang, 'negLobe')}</span>
-                    <input
-                      type="color"
-                      value={settings.isoNegColor}
-                      onChange={(e) => onChangeSettings({ isoNegColor: e.target.value })}
-                    />
-                  </label>
-                </div>
+
+                {cube.kind === 'elf' ? (
+                  <>
+                    <div className="kv-row esp-mode-row">
+                      <span>{t(lang, 'elfColorMode')}</span>
+                      <div className="seg-group">
+                        <button
+                          type="button"
+                          className={`seg-btn ${settings.elfColorMode === 'basins' ? 'active' : ''}`}
+                          onClick={() => onChangeSettings({ elfColorMode: 'basins' })}
+                        >
+                          {t(lang, 'elfModeBasins')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`seg-btn ${settings.elfColorMode === 'solid' ? 'active' : ''}`}
+                          onClick={() => onChangeSettings({ elfColorMode: 'solid' })}
+                        >
+                          {t(lang, 'elfModeSolid')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {settings.elfColorMode === 'basins' ? (
+                      <>
+                        <div className="elf-basin-legend">
+                          <span><i className="elf-dot elf-dot-core" />{t(lang, 'elfBasinCore')}</span>
+                          <span><i className="elf-dot elf-dot-lone" />{t(lang, 'elfBasinLone')}</span>
+                          <span><i className="elf-dot elf-dot-bond" />{t(lang, 'elfBasinBond')}</span>
+                        </div>
+                        {onLoadElfBasinCube && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-soft sm full"
+                              onClick={() => basinInputRef.current?.click()}
+                            >
+                              <Upload size={12} />
+                              <span>
+                                {cube.elfBasinSource === 'cube'
+                                  ? `${t(lang, 'elfLoadBasins')} ✓`
+                                  : t(lang, 'elfLoadBasins')}
+                              </span>
+                            </button>
+                            <input
+                              ref={basinInputRef}
+                              type="file"
+                              accept=".cube,.cub,.txt"
+                              style={{ display: 'none' }}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) onLoadElfBasinCube(file);
+                                e.target.value = '';
+                              }}
+                            />
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <div className="color-pair">
+                        <label>
+                          <span>{t(lang, 'posLobe')}</span>
+                          <input
+                            type="color"
+                            value={settings.isoPosColor}
+                            onChange={(e) => onChangeSettings({ isoPosColor: e.target.value })}
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <label className="switch-row">
+                      <span>{t(lang, 'elfSliceToggle')}</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.showElfSlice}
+                        onChange={(e) => onChangeSettings({ showElfSlice: e.target.checked })}
+                      />
+                    </label>
+
+                    {settings.showElfSlice && (
+                      <>
+                        <div className="kv-row esp-mode-row">
+                          <span>{t(lang, 'elfSlicePlane')}</span>
+                          <div className="seg-group">
+                            {(['xy', 'xz', 'yz'] as const).map((ax) => (
+                              <button
+                                key={ax}
+                                type="button"
+                                className={`seg-btn ${settings.elfSliceAxis === ax ? 'active' : ''}`}
+                                onClick={() => onChangeSettings({ elfSliceAxis: ax })}
+                              >
+                                {ax.toUpperCase()}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="slider-field">
+                          <div className="slider-head">
+                            <span>{t(lang, 'elfSlicePos')}</span>
+                            <span className="mono-sm">{Math.round(settings.elfSliceOffset * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            value={settings.elfSliceOffset}
+                            onChange={(e) => onChangeSettings({ elfSliceOffset: Number(e.target.value) })}
+                          />
+                        </div>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <div className="color-pair">
+                    <label>
+                      <span>{t(lang, 'posLobe')}</span>
+                      <input
+                        type="color"
+                        value={settings.isoPosColor}
+                        onChange={(e) => onChangeSettings({ isoPosColor: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>{t(lang, 'negLobe')}</span>
+                      <input
+                        type="color"
+                        value={settings.isoNegColor}
+                        onChange={(e) => onChangeSettings({ isoNegColor: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
             )}
           </section>

@@ -37,6 +37,8 @@ export type CameraProjection = 'perspective' | 'orthographic';
 export type EnergyUnit = 'kcal' | 'kj' | 'hartree' | 'ev';
 export type DrawerTab = 'pes' | 'ir' | 'uv' | 'nmr' | 'mo';
 export type EspDisplayMode = 'mapped' | 'lobes';
+export type ElfColorMode = 'basins' | 'solid';
+export type ElfSliceAxis = 'xy' | 'xz' | 'yz';
 export type GifExportMode = 'rotate' | 'mode' | 'trajectory';
 
 export type Vec3 = [number, number, number];
@@ -103,8 +105,12 @@ export interface CubeVolume {
   espColorData?: Float32Array;
   /** Symmetric [min, max] range in a.u. for color-mapped ESP rendering. */
   espColorRange?: [number, number];
-  /** Semantic surface kind to distinguish MO, mapped ESP, bipolar ESP, and raw cubes. */
-  kind?: 'mo' | 'esp-mapped' | 'esp-lobes' | 'cube';
+  /** Optional ELF synaptic basin classification per voxel (0=none, 1=core, 2=lone pair, 3=bond). */
+  elfBasinData?: Uint8Array;
+  /** Whether ELF basin labels came from automatic heuristic classification or an external basin .cube file. */
+  elfBasinSource?: 'auto' | 'cube';
+  /** Semantic surface kind to distinguish MO, mapped ESP, bipolar ESP, ELF, and raw cubes. */
+  kind?: 'mo' | 'esp-mapped' | 'esp-lobes' | 'elf' | 'cube';
 }
 
 export type GtoShellType = 'S' | 'P' | 'D' | 'SP';
@@ -247,6 +253,10 @@ export interface RenderSettings {
   isoPosColor: string;
   isoNegColor: string;
   espDisplayMode: EspDisplayMode;
+  elfColorMode: ElfColorMode;
+  showElfSlice: boolean;
+  elfSliceAxis: ElfSliceAxis;
+  elfSliceOffset: number;
   showModeVectors: boolean;
   modeAmplitude: number;
   modeSpeed: number;

@@ -1,6 +1,7 @@
+import { evaluateElfGrid } from '../chemistry/moEvaluator';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
-import type { Atom, Bond, CubeVolume } from '../types';
+import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
 
 export type ComputeWorkerRequest =
   | {
@@ -17,12 +18,21 @@ export type ComputeWorkerRequest =
       cube: CubeVolume;
       isoValue: number;
       sign: 1 | -1;
+      elfColorMode?: ElfColorMode;
+    }
+  | {
+      id: number;
+      type: 'elf';
+      basis: OrbitalBasis;
+      atoms: Atom[];
+      gridSize: number;
     };
 
 export type ComputeWorkerResponse =
   | { id: number; type: 'uff'; ok: true; result: OptimizeResult }
   | { id: number; type: 'iso'; ok: true; result: IsosurfaceMeshData }
-  | { id: number; type: 'uff' | 'iso'; ok: false; error: string };
+  | { id: number; type: 'elf'; ok: true; result: CubeVolume }
+  | { id: number; type: 'uff' | 'iso' | 'elf'; ok: false; error: string };
 
 interface WorkerLikeScope {
   onmessage: ((ev: MessageEvent<ComputeWorkerRequest>) => void) | null;
@@ -43,7 +53,7 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
     }
 
     if (msg.type === 'iso') {
-      const result = extractIsosurfaceMesh(msg.cube, msg.isoValue, msg.sign);
+      const result = extractIsosurfaceMesh(msg.cube, msg.isoValue, msg.sign, msg.elfColorMode);
       const reply: ComputeWorkerResponse = { id: msg.id, type: 'iso', ok: true, result };
       const transfers: Transferable[] = [];
       if (result.positions.buffer instanceof ArrayBuffer) transfers.push(result.positions.buffer);
@@ -57,6 +67,22 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
         result.colors.buffer !== result.normals.buffer
       ) {
         transfers.push(result.colors.buffer);
+      }
+      ctx.postMessage(reply, transfers);
+      return;
+    }
+
+    if (msg.type === 'elf') {
+      const result = evaluateElfGrid(msg.basis, msg.atoms, msg.gridSize);
+      const reply: ComputeWorkerResponse = { id: msg.id, type: 'elf', ok: true, result };
+      const transfers: Transferable[] = [];
+      if (result.data.buffer instanceof ArrayBuffer) transfers.push(result.data.buffer);
+      if (
+        result.elfBasinData &&
+        result.elfBasinData.buffer instanceof ArrayBuffer &&
+        result.elfBasinData.buffer !== result.data.buffer
+      ) {
+        transfers.push(result.elfBasinData.buffer);
       }
       ctx.postMessage(reply, transfers);
     }

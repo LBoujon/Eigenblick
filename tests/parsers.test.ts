@@ -15,6 +15,7 @@ import {
 import { createButaneScanDemo } from '../src/demos/butaneScan.ts';
 import { createEthenePiCubeDemo } from '../src/demos/ethenePiCube.ts';
 import { createSn2Demo } from '../src/demos/sn2TransitionState.ts';
+import { createWaterElfDemo } from '../src/demos/waterElf.ts';
 import { parseCif } from '../src/parsers/cifParser.ts';
 import { parseCubeVolume } from '../src/parsers/cubeParser.ts';
 import { parseFchk } from '../src/parsers/fchkParser.ts';
@@ -23,7 +24,17 @@ import { parseQuantumFile } from '../src/parsers/index.ts';
 import { parseMolOrSdf } from '../src/parsers/molParser.ts';
 import { parseMolden } from '../src/parsers/moldenParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
-import { evaluateEspGrid, evaluateEspMappedGrid, evaluateMoGrid } from '../src/chemistry/moEvaluator.ts';
+import {
+  classifyElfBasinCube,
+  ELF_BASIN_BOND,
+  ELF_BASIN_CORE,
+  ELF_BASIN_LONE,
+  elfValueToRgb,
+  evaluateElfGrid,
+  evaluateEspGrid,
+  evaluateEspMappedGrid,
+  evaluateMoGrid,
+} from '../src/chemistry/moEvaluator.ts';
 import { computeMolecularAnalytics } from '../src/chemistry/molecularAnalytics.ts';
 import {
   appendAtomsWithOffset,
@@ -2170,6 +2181,153 @@ test('parseQuantumFile auto-detects formats by extension and content sniffing', 
   assert.equal(pdbSniff.frames[0].atoms[0].element, 'O');
 });
 
+test('evaluateElfGrid computes Becke-Edgecombe ELF in [0,1], basin vertex colors, and survives serialization', () => {
+  const fchk = `H2 minimal
+SP        RHF                                     STO-3G
+Number of atoms                            I                2
+Charge                                     I                0
+Multiplicity                               I                1
+Number of alpha electrons                  I                1
+Total Energy                               R      -1.116714325000000E+00
+Atomic numbers                             I   N=           2
+           1           1
+Current cartesian coordinates              R   N=           6
+  0.00000000E+00  0.00000000E+00 -7.00000000E-01  0.00000000E+00  0.00000000E+00
+  7.00000000E-01
+Shell types                                I   N=           2
+           0           0
+Number of primitives per shell             I   N=           2
+           3           3
+Shell to atom map                          I   N=           2
+           1           2
+Primitive exponents                        R   N=           6
+  3.42525091E+00  6.23913730E-01  1.68855404E-01  3.42525091E+00  6.23913730E-01
+  1.68855404E-01
+Contraction coefficients                   R   N=           6
+  1.54328967E-01  5.35328142E-01  4.44634542E-01  1.54328967E-01  5.35328142E-01
+  4.44634542E-01
+Alpha Orbital Energies                     R   N=           2
+ -5.78200000E-01  6.70270000E-01
+Alpha MO coefficients                      R   N=           4
+  5.48930000E-01  5.48930000E-01  1.21146000E+00 -1.21146000E+00
+`;
+  const ds = parseFchk(fchk, 'h2_elf.fchk');
+  assert.ok(ds.orbitalBasis);
+  const elf = evaluateElfGrid(ds.orbitalBasis, ds.frames[0].atoms, 18);
+  assert.equal(elf.kind, 'elf');
+  assert.equal(elf.hasNegative, false);
+  assert.ok(elf.elfBasinData && elf.elfBasinData.length === elf.data.length);
 
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (let i = 0; i < elf.data.length; i += 1) {
+    const v = elf.data[i];
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+  assert.ok(minV >= 0 && maxV <= 1.0001, `ELF must stay in [0,1], got [${minV}, ${maxV}]`);
+  assert.ok(maxV > 0.85, `Expected strong H-H bond ELF localization > 0.85, got ${maxV}`);
+  assert.ok(elf.data[0] < 0.05, `Expected vacuum corner ELF to decay < 0.05, got ${elf.data[0]}`);
 
+  // Midpoint voxel should be classified as a covalent bond basin
+  const midIdx = (Math.floor(elf.nx / 2) * elf.ny + Math.floor(elf.ny / 2)) * elf.nz + Math.floor(elf.nz / 2);
+  assert.equal(elf.elfBasinData[midIdx], ELF_BASIN_BOND);
 
+  // Basin mode produces vertex colors; solid mode omits vertex colors
+  const basinMesh = extractIsosurfaceMesh(elf, 0.8, 1, 'basins');
+  assert.ok(basinMesh.vertexCount > 60);
+  assert.ok(basinMesh.colors && basinMesh.colors.length === basinMesh.vertexCount * 3);
+
+  const solidMesh = extractIsosurfaceMesh(elf, 0.8, 1, 'solid');
+  assert.ok(solidMesh.vertexCount > 60);
+  assert.equal(solidMesh.colors, undefined);
+
+  // Serialization round-trip preserves elfBasinData
+  const doc = docFromDataset({ ...ds, cube: elf }, 0);
+  const ser = JSON.parse(JSON.stringify(serializeProjectDoc(doc))) as Record<string, unknown>;
+  const revived = reviveProjectDoc(ser);
+  assert.equal(revived?.dataset.cube?.kind, 'elf');
+  assert.ok(revived?.dataset.cube?.elfBasinData);
+  assert.equal(revived?.dataset.cube?.elfBasinData?.length, elf.elfBasinData.length);
+  assert.equal(revived?.dataset.cube?.elfBasinData?.[midIdx], ELF_BASIN_BOND);
+
+  // Colormap helper stays within [0, 255]
+  const lowRgb = elfValueToRgb(0);
+  const highRgb = elfValueToRgb(1);
+  assert.ok(lowRgb[2] > lowRgb[0], 'ELF=0 should be blue-dominant');
+  assert.ok(highRgb[0] > highRgb[2], 'ELF=1 should be red-dominant');
+});
+
+test('parseCubeVolume auto-detects ELF cubes and classifyElfBasinCube maps TopMod/Multiwfn basin IDs', () => {
+  const makeCubeText = (title: string, fn: (x: number, y: number, z: number) => number) => {
+    const lines = [
+      title,
+      'Generated test grid',
+      '  2   -1.000000   -1.000000   -1.000000',
+      ' -5    0.500000    0.000000    0.000000',
+      ' -5    0.000000    0.500000    0.000000',
+      ' -5    0.000000    0.000000    0.500000',
+      '  8    8.000000    0.000000    0.000000    0.000000',
+      '  1    1.000000    1.000000    0.000000    0.000000',
+    ];
+    const vals: string[] = [];
+    for (let ix = 0; ix < 5; ix += 1) {
+      const x = -1 + ix * 0.5;
+      for (let iy = 0; iy < 5; iy += 1) {
+        const y = -1 + iy * 0.5;
+        for (let iz = 0; iz < 5; iz += 1) {
+          const z = -1 + iz * 0.5;
+          vals.push(fn(x, y, z).toFixed(4));
+        }
+      }
+    }
+    lines.push(vals.join(' '));
+    return lines.join('\n');
+  };
+
+  const elfText = makeCubeText('Electron Localization Function (ELF)', (x, y, z) => {
+    const rO = Math.hypot(x, y, z);
+    const rH = Math.hypot(x - 1, y, z);
+    const rLone = Math.hypot(x + 0.8, y, z);
+    if (rO < 0.35 || rH < 0.35 || rLone < 0.35) return 0.92;
+    return 0.1;
+  });
+  const elfCube = parseCubeVolume(elfText, 'water_elf.cub');
+  assert.equal(elfCube.kind, 'elf');
+  assert.equal(elfCube.hasNegative, false);
+  assert.ok(elfCube.elfBasinData);
+
+  const basinText = makeCubeText('TopMod basins', (x, y, z) => {
+    if (Math.hypot(x, y, z) < 0.35) return 1;
+    if (Math.hypot(x + 1, y, z) < 0.35) return 2;
+    if (Math.hypot(x - 1, y, z) < 0.35) return 3;
+    return 0;
+  });
+  const basinCube = parseCubeVolume(basinText, 'basin.cub');
+  const mapped = classifyElfBasinCube(elfCube.atoms, elfCube, basinCube);
+  const idx = (ix: number, iy: number, iz: number) => (ix * 5 + iy) * 5 + iz;
+  assert.equal(mapped[idx(2, 2, 2)], ELF_BASIN_CORE, 'Basin 1 at O nucleus must classify as Core');
+  assert.equal(mapped[idx(0, 2, 2)], ELF_BASIN_LONE, 'Basin 2 behind O must classify as Lone pair');
+  assert.equal(mapped[idx(4, 2, 2)], ELF_BASIN_BOND, 'Basin 3 at H must classify as Bond');
+});
+
+test('createWaterElfDemo computes real RHF/STO-3G H2O ELF with Core, Lone Pair, and Bond basins', () => {
+  const ds = createWaterElfDemo();
+  assert.equal(ds.cube?.kind, 'elf');
+  assert.ok(ds.orbitalBasis && ds.orbitalBasis.mos.length === 7);
+  const cube = ds.cube!;
+  const basins = cube.elfBasinData!;
+  let nCore = 0;
+  let nLone = 0;
+  let nBond = 0;
+  for (let i = 0; i < cube.data.length; i += 1) {
+    if (cube.data[i] >= 0.78) {
+      if (basins[i] === ELF_BASIN_CORE) nCore += 1;
+      else if (basins[i] === ELF_BASIN_LONE) nLone += 1;
+      else if (basins[i] === ELF_BASIN_BOND) nBond += 1;
+    }
+  }
+  assert.ok(nCore > 0, `Expected Core voxels at eta>=0.78, got ${nCore}`);
+  assert.ok(nLone > 0, `Expected Lone Pair voxels at eta>=0.78, got ${nLone}`);
+  assert.ok(nBond > 0, `Expected Bond voxels at eta>=0.78, got ${nBond}`);
+});

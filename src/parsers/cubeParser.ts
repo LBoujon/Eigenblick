@@ -1,9 +1,29 @@
 import { computeFormula, getElement } from '../chemistry/elements';
+import { classifyElfBasinsAuto } from '../chemistry/moEvaluator';
 import type { Atom, ChemDataset, CubeVolume, Vec3 } from '../types';
 
 const BOHR_TO_ANGSTROM = 0.529177210903;
 
-export function parseCubeVolume(text: string): CubeVolume {
+function isLikelyElfCube(
+  title: string,
+  fileName: string | undefined,
+  hasNegative: boolean,
+  maxAbs: number,
+  hasMoHeader: boolean,
+): boolean {
+  if (hasMoHeader) return false;
+  const label = `${title} ${fileName ?? ''}`;
+  if (/\belf\b|electron[\s_-]+localization/i.test(label) && !hasNegative && maxAbs <= 1.15) {
+    return true;
+  }
+  // Unlabelled ELF cubes strictly lie in [0, 1] with peak close to 0.75-1.0
+  if (!hasNegative && maxAbs >= 0.65 && maxAbs <= 1.03 && !/density|rho|esp|potential|basin/i.test(label)) {
+    return true;
+  }
+  return false;
+}
+
+export function parseCubeVolume(text: string, fileName?: string): CubeVolume {
   const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   if (lines.length < 7) throw new Error('Cube file is too short.');
 
@@ -95,7 +115,8 @@ export function parseCubeVolume(text: string): CubeVolume {
     throw new Error('No valid volumetric data found in .cube file.');
   }
 
-  return {
+  const isElf = isLikelyElfCube(title, fileName, hasNegative, maxAbs, hasMoHeader);
+  const volume: CubeVolume = {
     title,
     atoms,
     nx: xAxis.count,
@@ -107,12 +128,19 @@ export function parseCubeVolume(text: string): CubeVolume {
     az: zAxis.vec,
     data,
     maxAbs: maxAbs || 0.05,
-    hasNegative,
+    hasNegative: isElf ? false : hasNegative,
+    kind: isElf ? 'elf' : 'cube',
   };
+
+  if (isElf && atoms.length > 0) {
+    volume.elfBasinData = classifyElfBasinsAuto(atoms, volume);
+    volume.elfBasinSource = 'auto';
+  }
+  return volume;
 }
 
 export function parseCube(text: string, fileName = 'orbital.cube'): ChemDataset {
-  const cube = parseCubeVolume(text);
+  const cube = parseCubeVolume(text, fileName);
   return {
     id: `cube-${Date.now()}`,
     name: fileName,
@@ -124,7 +152,9 @@ export function parseCube(text: string, fileName = 'orbital.cube'): ChemDataset 
     cube,
     summary: {
       formula: computeFormula(cube.atoms),
-      method: `Volumetric ${cube.nx}×${cube.ny}×${cube.nz}`,
+      method: cube.kind === 'elf'
+        ? `ELF ${cube.nx}×${cube.ny}×${cube.nz}`
+        : `Volumetric ${cube.nx}×${cube.ny}×${cube.nz}`,
     },
   };
 }

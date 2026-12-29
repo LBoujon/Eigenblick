@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { computeCentroid, detectHydrogenBonds, getElement, inferBonds, resolveAtomicCharges } from '../chemistry/elements';
+import { elfValueToRgb } from '../chemistry/moEvaluator';
 import { encodeAnimatedGif } from '../export/gifEncoder';
 import type {
   Atom,
@@ -94,6 +95,7 @@ export class MoleculeScene {
   private contactShadowGroup = new THREE.Group();
   private overlayGroup = new THREE.Group();
   private isoGroup = new THREE.Group();
+  private elfSliceGroup = new THREE.Group();
   private modeVecGroup = new THREE.Group();
   private selectionGroup = new THREE.Group();
   private previewGroup = new THREE.Group();
@@ -107,6 +109,7 @@ export class MoleculeScene {
   private resolvedCharges: number[] = [];
   private maxAbsCharge = 0.5;
   private toonGradient: THREE.DataTexture;
+  private elfSliceTexture: THREE.DataTexture | null = null;
   private shadowDiscTexture: THREE.CanvasTexture | null = null;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl = false;
@@ -263,6 +266,7 @@ export class MoleculeScene {
       this.moleculeGroup,
       this.superposeGroup,
       this.isoGroup,
+      this.elfSliceGroup,
       this.modeVecGroup,
       this.overlayGroup,
       this.selectionGroup,
@@ -375,6 +379,7 @@ export class MoleculeScene {
     this.rebuildModeVectors();
     this.rebuildOverlays();
     this.rebuildIsosurface(true);
+    this.rebuildElfSlice();
     this.requestRender();
   };
 
@@ -1135,7 +1140,8 @@ export class MoleculeScene {
   }
 
   public updateSettings(settings: RenderSettings) {
-    const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}`;
+    const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}|${this.settings.elfColorMode}`;
+    const prevSliceKey = `${this.settings.showElfSlice}|${this.settings.elfSliceAxis}|${this.settings.elfSliceOffset}`;
     const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${Boolean(this.settings.studioShadows)}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
     const prevPr = this.settings.renderPixelRatio;
@@ -1162,11 +1168,16 @@ export class MoleculeScene {
       this.rebuildSelection();
     }
 
-    const newIsoKey = `${settings.isoValue}|${settings.showIso}`;
+    const newIsoKey = `${settings.isoValue}|${settings.showIso}|${settings.elfColorMode}`;
     if (prevIsoKey !== newIsoKey) {
       this.rebuildIsosurface(false);
     } else {
       this.updateIsosurfaceAppearance();
+    }
+
+    const newSliceKey = `${settings.showElfSlice}|${settings.elfSliceAxis}|${settings.elfSliceOffset}`;
+    if (prevSliceKey !== newSliceKey) {
+      this.rebuildElfSlice();
     }
 
     this.rebuildModeVectors();
@@ -1264,6 +1275,7 @@ export class MoleculeScene {
     this.lastIsoKey = '';
     this.lastIsoCube = null;
     this.rebuildIsosurface(true);
+    this.rebuildElfSlice();
     this.requestRender();
   }
 
@@ -1929,7 +1941,9 @@ export class MoleculeScene {
     }
     const cube = this.cube;
     const isMappedEsp = Boolean(cube.espColorData && cube.espColorRange);
-    const key = `${cube.title}|${cube.kind ?? ''}|${isMappedEsp ? 'm' : 'l'}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
+    const isElf = cube.kind === 'elf';
+    const elfColorMode = this.settings.elfColorMode ?? 'basins';
+    const key = `${cube.title}|${cube.kind ?? ''}|${cube.elfBasinSource ?? ''}|${isMappedEsp ? 'm' : isElf ? `elf:${elfColorMode}` : 'l'}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
     if (!force && cube === this.lastIsoCube && key === this.lastIsoKey) {
       this.updateIsosurfaceAppearance();
       return;
@@ -1940,9 +1954,11 @@ export class MoleculeScene {
     const isoValue = this.settings.isoValue;
 
     const jobs: Array<{ sign: 1 | -1; colorHex: string }> = [{ sign: 1, colorHex: this.settings.isoPosColor }];
-    if (!isMappedEsp && cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
+    if (!isMappedEsp && !isElf && cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
 
-    void Promise.all(jobs.map((j) => runIsosurfaceInWorker(cube, isoValue, j.sign))).then((results) => {
+    void Promise.all(
+      jobs.map((j) => runIsosurfaceInWorker(cube, isoValue, j.sign, isElf ? elfColorMode : undefined)),
+    ).then((results) => {
       if (reqId !== this.isoRequestId) return;
       this.clearGroup(this.isoGroup);
       results.forEach((data, idx) => {
@@ -1974,6 +1990,153 @@ export class MoleculeScene {
     });
   }
 
+  private sampleCubeTrilinear(cube: CubeVolume, fx: number, fy: number, fz: number): number {
+    const { nx, ny, nz, data } = cube;
+    const x0 = Math.max(0, Math.min(nx - 2, Math.floor(fx)));
+    const y0 = Math.max(0, Math.min(ny - 2, Math.floor(fy)));
+    const z0 = Math.max(0, Math.min(nz - 2, Math.floor(fz)));
+    const tx = Math.max(0, Math.min(1, fx - x0));
+    const ty = Math.max(0, Math.min(1, fy - y0));
+    const tz = Math.max(0, Math.min(1, fz - z0));
+    const at = (ix: number, iy: number, iz: number) => data[(ix * ny + iy) * nz + iz];
+    const c00 = at(x0, y0, z0) * (1 - tx) + at(x0 + 1, y0, z0) * tx;
+    const c10 = at(x0, y0 + 1, z0) * (1 - tx) + at(x0 + 1, y0 + 1, z0) * tx;
+    const c01 = at(x0, y0, z0 + 1) * (1 - tx) + at(x0 + 1, y0, z0 + 1) * tx;
+    const c11 = at(x0, y0 + 1, z0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1, z0 + 1) * tx;
+    return (c00 * (1 - ty) + c10 * ty) * (1 - tz) + (c01 * (1 - ty) + c11 * ty) * tz;
+  }
+
+  private rebuildElfSlice() {
+    this.clearGroup(this.elfSliceGroup);
+    if (this.elfSliceTexture) {
+      this.elfSliceTexture.dispose();
+      this.elfSliceTexture = null;
+    }
+    const cube = this.cube;
+    if (!cube || cube.kind !== 'elf' || !this.settings.showElfSlice) return;
+
+    const axis = this.settings.elfSliceAxis ?? 'xy';
+    const offset = Math.max(0, Math.min(1, this.settings.elfSliceOffset ?? 0.5));
+    const { nx, ny, nz, origin, ax, ay, az } = cube;
+    if (nx < 2 || ny < 2 || nz < 2) return;
+
+    const toWorld = (fx: number, fy: number, fz: number): Vec3 => [
+      origin[0] + fx * ax[0] + fy * ay[0] + fz * az[0],
+      origin[1] + fx * ax[1] + fy * ay[1] + fz * az[1],
+      origin[2] + fx * ax[2] + fy * ay[2] + fz * az[2],
+    ];
+
+    let p00: Vec3;
+    let p10: Vec3;
+    let p11: Vec3;
+    let p01: Vec3;
+    let nu: number;
+    let nv: number;
+    const sampleUV = (u: number, v: number): number => {
+      if (axis === 'xy') return this.sampleCubeTrilinear(cube, u * (nx - 1), v * (ny - 1), offset * (nz - 1));
+      if (axis === 'xz') return this.sampleCubeTrilinear(cube, u * (nx - 1), offset * (ny - 1), v * (nz - 1));
+      return this.sampleCubeTrilinear(cube, offset * (nx - 1), u * (ny - 1), v * (nz - 1));
+    };
+
+    if (axis === 'xy') {
+      const fz = offset * (nz - 1);
+      p00 = toWorld(0, 0, fz);
+      p10 = toWorld(nx - 1, 0, fz);
+      p11 = toWorld(nx - 1, ny - 1, fz);
+      p01 = toWorld(0, ny - 1, fz);
+      nu = Math.max(64, Math.min(160, nx * 3));
+      nv = Math.max(64, Math.min(160, ny * 3));
+    } else if (axis === 'xz') {
+      const fy = offset * (ny - 1);
+      p00 = toWorld(0, fy, 0);
+      p10 = toWorld(nx - 1, fy, 0);
+      p11 = toWorld(nx - 1, fy, nz - 1);
+      p01 = toWorld(0, fy, nz - 1);
+      nu = Math.max(64, Math.min(160, nx * 3));
+      nv = Math.max(64, Math.min(160, nz * 3));
+    } else {
+      const fx = offset * (nx - 1);
+      p00 = toWorld(fx, 0, 0);
+      p10 = toWorld(fx, ny - 1, 0);
+      p11 = toWorld(fx, ny - 1, nz - 1);
+      p01 = toWorld(fx, 0, nz - 1);
+      nu = Math.max(64, Math.min(160, ny * 3));
+      nv = Math.max(64, Math.min(160, nz * 3));
+    }
+
+    const rgba = new Uint8Array(nu * nv * 4);
+    let ptr = 0;
+    for (let iv = 0; iv < nv; iv += 1) {
+      const v = iv / (nv - 1);
+      for (let iu = 0; iu < nu; iu += 1) {
+        const u = iu / (nu - 1);
+        const val = sampleUV(u, v);
+        let [r, g, b] = elfValueToRgb(val);
+        // Subtle contour lines at classic ELF milestones (0.50 electron gas & 0.80 localization)
+        if (Math.abs(val - 0.8) < 0.012) {
+          r = Math.round(r * 0.45 + 255 * 0.55);
+          g = Math.round(g * 0.45 + 255 * 0.55);
+          b = Math.round(b * 0.45 + 255 * 0.55);
+        } else if (Math.abs(val - 0.5) < 0.01) {
+          r = Math.round(r * 0.72);
+          g = Math.round(g * 0.72);
+          b = Math.round(b * 0.72);
+        }
+        rgba[ptr++] = r;
+        rgba[ptr++] = g;
+        rgba[ptr++] = b;
+        rgba[ptr++] = val < 0.025 ? 115 : 230;
+      }
+    }
+
+    const tex = new THREE.DataTexture(rgba, nu, nv, THREE.RGBAFormat);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    tex.needsUpdate = true;
+    this.elfSliceTexture = tex;
+
+    const geo = new THREE.BufferGeometry();
+    const verts = new Float32Array([
+      ...p00, ...p10, ...p11,
+      ...p00, ...p11, ...p01,
+    ]);
+    const uvs = new Float32Array([
+      0, 0, 1, 0, 1, 1,
+      0, 0, 1, 1, 0, 1,
+    ]);
+    geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity: Math.max(0.42, Math.min(0.92, this.settings.isoOpacity + 0.14)),
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const planeMesh = new THREE.Mesh(geo, mat);
+    planeMesh.userData = { elfSlice: true };
+    this.elfSliceGroup.add(planeMesh);
+
+    // Subtle crisp frame outline around the 2D ELF slice plane
+    const frameGeo = new THREE.BufferGeometry();
+    frameGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array([...p00, ...p10, ...p11, ...p01, ...p00]), 3),
+    );
+    const frameMat = new THREE.LineBasicMaterial({
+      color: this.isViewportLight() ? 0x475569 : 0x94a3b8,
+      transparent: true,
+      opacity: 0.45,
+    });
+    this.elfSliceGroup.add(new THREE.Line(frameGeo, frameMat));
+  }
+
   private updateIsosurfaceAppearance() {
     for (const child of this.isoGroup.children) {
       if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshPhysicalMaterial) {
@@ -1981,6 +2144,11 @@ export class MoleculeScene {
         if (child.userData.mappedEsp) continue;
         if (child.userData.lobeSign === 1) child.material.color.set(this.settings.isoPosColor);
         else if (child.userData.lobeSign === -1) child.material.color.set(this.settings.isoNegColor);
+      }
+    }
+    for (const child of this.elfSliceGroup.children) {
+      if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial && child.userData.elfSlice) {
+        child.material.opacity = Math.max(0.42, Math.min(0.92, this.settings.isoOpacity + 0.14));
       }
     }
     this.requestRender();
@@ -2409,11 +2577,16 @@ export class MoleculeScene {
     this.clearGroup(this.superposeGroup);
     this.clearGroup(this.overlayGroup);
     this.clearGroup(this.isoGroup);
+    this.clearGroup(this.elfSliceGroup);
     this.clearGroup(this.modeVecGroup);
     this.clearGroup(this.selectionGroup);
     this.clearGroup(this.hoverGroup);
     this.clearGroup(this.previewGroup);
     this.toonGradient.dispose();
+    if (this.elfSliceTexture) {
+      this.elfSliceTexture.dispose();
+      this.elfSliceTexture = null;
+    }
     if (this.shadowDiscTexture) {
       this.shadowDiscTexture.dispose();
       this.shadowDiscTexture = null;

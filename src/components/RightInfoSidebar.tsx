@@ -85,6 +85,7 @@ interface RightInfoSidebarProps {
   onChangeOverlayColor?: (color: string) => void;
   onSelectMo?: (moIndex: number, gridSize: number) => void;
   onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode) => void;
+  onEvaluateElf?: (gridSize: number) => void;
   onChangeEspMode?: (mode: EspDisplayMode, gridSize: number) => void;
   onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
   onNotify?: (msg: string) => void;
@@ -235,6 +236,7 @@ export function RightInfoSidebar({
   onChangeOverlayColor,
   onSelectMo,
   onEvaluateEsp,
+  onEvaluateElf,
   onChangeEspMode,
   onDisplaceAlongMode,
   onNotify,
@@ -271,6 +273,7 @@ export function RightInfoSidebar({
         dataset.cube?.kind === 'esp-lobes' ||
         dataset.cube?.title.startsWith('ESP ('))
   );
+  const elfActive = Boolean(settings.showIso && dataset.cube?.kind === 'elf');
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
 
@@ -841,6 +844,16 @@ export function RightInfoSidebar({
                       onClick={() => onEvaluateEsp(moGridSize, settings.espDisplayMode)}
                     >
                       {t(lang, 'evaluateEsp')}
+                    </button>
+                  )}
+                  {orbitalBasis && orbitalBasis.mos.length > 0 && onEvaluateElf && (
+                    <button
+                      type="button"
+                      className={`btn-soft sm${elfActive ? ' active' : ''}`}
+                      aria-pressed={elfActive}
+                      onClick={() => onEvaluateElf(moGridSize)}
+                    >
+                      {t(lang, 'evaluateElf')}
                     </button>
                   )}
                   <label className="mini-check" style={{ marginLeft: 'auto', gap: 6 }}>

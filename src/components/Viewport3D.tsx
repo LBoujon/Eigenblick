@@ -668,8 +668,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
                         ? 'demoSn2Desc'
                         : demo.id === 'scan'
                           ? 'demoScanDesc'
-                          : 'demoCubeDesc';
-                    const Icon = demo.id === 'sn2' ? Activity : demo.id === 'scan' ? TrendingUp : Waves;
+                          : demo.id === 'elf'
+                            ? 'demoElfDesc'
+                            : 'demoCubeDesc';
+                    const Icon = demo.id === 'sn2' ? Activity : demo.id === 'scan' ? TrendingUp : demo.id === 'elf' ? Sparkles : Waves;
                     return (
                       <button
                         key={demo.id}
@@ -707,7 +709,35 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </div>
       )}
 
-      {chargeLegend && !(settings.showIso && cube?.espColorRange) && (
+      {cube?.kind === 'elf' && (settings.showIso || settings.showElfSlice) && (
+        <div className="esp-colorbar" aria-label={t(lang, 'elfLegendLabel')}>
+          <div className="esp-colorbar-head">
+            <span>{t(lang, 'elfLegendLabel')}</span>
+            <span className="mono-sm">
+              {settings.showIso ? `η = ${settings.isoValue.toFixed(2)}` : '0 – 1'}
+            </span>
+          </div>
+          {settings.showElfSlice && (
+            <>
+              <div className="esp-colorbar-bar elf-bar" />
+              <div className="esp-colorbar-ticks mono-sm">
+                <span>0.00</span>
+                <span>0.50</span>
+                <span>1.00</span>
+              </div>
+            </>
+          )}
+          {settings.showIso && settings.elfColorMode === 'basins' && (
+            <div className="elf-basin-legend compact">
+              <span><i className="elf-dot elf-dot-core" />{t(lang, 'elfBasinCore')}</span>
+              <span><i className="elf-dot elf-dot-lone" />{t(lang, 'elfBasinLone')}</span>
+              <span><i className="elf-dot elf-dot-bond" />{t(lang, 'elfBasinBond')}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {chargeLegend && !(settings.showIso && cube?.espColorRange) && !(cube?.kind === 'elf' && (settings.showIso || settings.showElfSlice)) && (
         <div className="esp-colorbar" aria-label={t(lang, 'chargeLegendLabel')}>
           <div className="esp-colorbar-head">
             <span>{t(lang, 'chargeLegendLabel')}</span>

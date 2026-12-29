@@ -41,13 +41,15 @@ import {
   placeAtomWithValence,
   removeAtomsKeepingBonds,
 } from './chemistry/uffOptimizer';
-import { runUffInWorker } from './workers/computeClient';
+import { runElfInWorker, runUffInWorker } from './workers/computeClient';
 import {
+  classifyElfBasinCube,
   evaluateEspGrid,
   evaluateEspMappedGrid,
   evaluateMoGrid,
   formatMoTag,
 } from './chemistry/moEvaluator';
+import { parseCubeVolume } from './parsers/cubeParser';
 import { BottomDrawer } from './components/BottomDrawer';
 import { ChartExportModal } from './components/ChartExportModal';
 import { CompChemModal } from './components/CompChemModal';
@@ -134,6 +136,10 @@ const INITIAL_SETTINGS: RenderSettings = {
   isoPosColor: '#4f7cff',
   isoNegColor: '#e85a5a',
   espDisplayMode: 'mapped',
+  elfColorMode: 'basins',
+  showElfSlice: false,
+  elfSliceAxis: 'xy',
+  elfSliceOffset: 0.5,
   showModeVectors: false,
   modeAmplitude: 1.0,
   modeSpeed: 1.0,
@@ -688,12 +694,15 @@ export default function App() {
     setTrajPlaying(false);
     if (doc.dataset.cube) {
       const isMappedEsp = Boolean(doc.dataset.cube.espColorData && doc.dataset.cube.espColorRange);
+      const isElf = doc.dataset.cube.kind === 'elf';
       setSettings((prev) => ({
         ...prev,
         showIso: true,
         isoValue: isMappedEsp
           ? 0.26
-          : Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
+          : isElf
+            ? 0.8
+            : Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
       }));
     }
     if (doc.dataset.frames.length > 1) setDrawerTab('pes');
@@ -1719,6 +1728,61 @@ export default function App() {
     [handleChangeSettings, settings.showIso, dataset.cube, atoms.length, computeAndApplyEsp]
   );
 
+  const handleEvaluateElf = useCallback(
+    async (gridSize = 28) => {
+      if (!dataset.orbitalBasis) return;
+      if (settings.showIso && dataset.cube?.kind === 'elf') {
+        handleChangeSettings({ showIso: false, showElfSlice: false });
+        return;
+      }
+      showToast(t(lang, 'elfComputingToast'));
+      try {
+        const cube = await runElfInWorker(dataset.orbitalBasis, atoms, gridSize);
+        setDataset((prev) => ({ ...prev, cube }));
+        handleChangeSettings({
+          showIso: true,
+          isoValue: 0.8,
+          elfColorMode: 'basins',
+        });
+        showToast(t(lang, 'elfReadyToast'));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [dataset.orbitalBasis, dataset.cube?.kind, settings.showIso, atoms, handleChangeSettings, showToast, lang]
+  );
+
+  const handleLoadElfBasinCube = useCallback(
+    async (file: File) => {
+      const currentCube = dataset.cube;
+      if (!currentCube || currentCube.kind !== 'elf') return;
+      try {
+        const text = await file.text();
+        const basinCube = parseCubeVolume(text, file.name);
+        const elfBasinData = classifyElfBasinCube(atoms, currentCube, basinCube);
+        setDataset((prev) => {
+          if (!prev.cube || prev.cube.kind !== 'elf') return prev;
+          return {
+            ...prev,
+            cube: {
+              ...prev.cube,
+              elfBasinData,
+              elfBasinSource: 'cube',
+            },
+          };
+        });
+        handleChangeSettings({ elfColorMode: 'basins', showIso: true });
+        showToast(`${t(lang, 'elfBasinsLoaded')}: ${file.name}`);
+      } catch (err) {
+        showToast(
+          `${t(lang, 'elfBasinError')}: ${err instanceof Error ? err.message : String(err)}`,
+          true
+        );
+      }
+    },
+    [dataset.cube, atoms, handleChangeSettings, showToast, lang]
+  );
+
   const handleExportBackup = useCallback(() => {
     const payload = {
       app: 'eigenblick',
@@ -1952,6 +2016,7 @@ export default function App() {
                 valenceWarnings={valenceWarnings}
                 onFocusAtom={handleFocusAtom}
                 onRotateSelectedBond={handleRotateSelectedBond}
+                onLoadElfBasinCube={handleLoadElfBasinCube}
               />
             ) : (
               <button
@@ -2127,6 +2192,7 @@ export default function App() {
                 onChangeOverlayColor={setOverlayColor}
                 onSelectMo={handleSelectMo}
                 onEvaluateEsp={handleEvaluateEsp}
+                onEvaluateElf={handleEvaluateElf}
                 onChangeEspMode={handleChangeEspMode}
                 onDisplaceAlongMode={handleDisplaceAlongMode}
                 onNotify={(msg) => showToast(msg)}

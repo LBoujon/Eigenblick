@@ -1,6 +1,7 @@
+import { evaluateElfGrid } from '../chemistry/moEvaluator';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
-import type { Atom, Bond, CubeVolume } from '../types';
+import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
 import type { ComputeWorkerRequest, ComputeWorkerResponse } from './computeWorker';
 
 type PendingEntry = {
@@ -75,18 +76,39 @@ export async function runIsosurfaceInWorker(
   cube: CubeVolume,
   isoValue: number,
   sign: 1 | -1,
+  elfColorMode?: ElfColorMode,
 ): Promise<IsosurfaceMeshData> {
   const w = getWorker();
   if (!w) {
-    return extractIsosurfaceMesh(cube, isoValue, sign);
+    return extractIsosurfaceMesh(cube, isoValue, sign, elfColorMode);
   }
   const id = nextRequestId++;
-  const req: ComputeWorkerRequest = { id, type: 'iso', cube, isoValue, sign };
+  const req: ComputeWorkerRequest = { id, type: 'iso', cube, isoValue, sign, elfColorMode };
   return new Promise<IsosurfaceMeshData>((resolve, reject) => {
     pending.set(id, {
       resolve: resolve as (v: unknown) => void,
       reject,
     });
     w.postMessage(req);
-  }).catch(() => extractIsosurfaceMesh(cube, isoValue, sign));
+  }).catch(() => extractIsosurfaceMesh(cube, isoValue, sign, elfColorMode));
+}
+
+export async function runElfInWorker(
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  gridSize = 28,
+): Promise<CubeVolume> {
+  const w = getWorker();
+  if (!w) {
+    return evaluateElfGrid(basis, atoms, gridSize);
+  }
+  const id = nextRequestId++;
+  const req: ComputeWorkerRequest = { id, type: 'elf', basis, atoms, gridSize };
+  return new Promise<CubeVolume>((resolve, reject) => {
+    pending.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
+    w.postMessage(req);
+  }).catch(() => evaluateElfGrid(basis, atoms, gridSize));
 }

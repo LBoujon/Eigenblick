@@ -66,16 +66,33 @@ function b64ToFloat32(b64: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
+function uint8ToB64(u8: Uint8Array): string {
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < u8.length; i += chunk) {
+    bin += String.fromCharCode(...u8.subarray(i, i + chunk));
+  }
+  return btoa(bin);
+}
+
+function b64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
 export function serializeProjectDoc(doc: ProjectDoc, stripCube = false): Record<string, unknown> {
   const ds = doc.dataset;
   const { rawText: _raw, cube, ...restDs } = ds;
   const serDs: Record<string, unknown> = { ...restDs };
   if (cube && !stripCube) {
-    const { data, espColorData, ...restCube } = cube;
+    const { data, espColorData, elfBasinData, ...restCube } = cube;
     serDs.cube = {
       ...restCube,
       dataB64: float32ToB64(data),
       ...(espColorData ? { espColorDataB64: float32ToB64(espColorData) } : {}),
+      ...(elfBasinData ? { elfBasinDataB64: uint8ToB64(elfBasinData) } : {}),
     };
   }
   return {
@@ -100,11 +117,12 @@ export function reviveProjectDoc(raw: unknown): ProjectDoc | null {
 
     let cube = ds.cube;
     if (cube && typeof cube.dataB64 === 'string') {
-      const { dataB64, espColorDataB64, ...rest } = cube;
+      const { dataB64, espColorDataB64, elfBasinDataB64, ...rest } = cube;
       cube = {
         ...rest,
         data: b64ToFloat32(dataB64),
         ...(typeof espColorDataB64 === 'string' ? { espColorData: b64ToFloat32(espColorDataB64) } : {}),
+        ...(typeof elfBasinDataB64 === 'string' ? { elfBasinData: b64ToUint8(elfBasinDataB64) } : {}),
       } as typeof cube;
     } else if (cube) {
       cube = undefined;

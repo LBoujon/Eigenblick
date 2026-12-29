@@ -1,4 +1,4 @@
-import type { CubeVolume, Vec3 } from '../types';
+import type { CubeVolume, ElfColorMode, Vec3 } from '../types';
 
 export interface IsosurfaceMeshData {
   positions: Float32Array;
@@ -91,6 +91,37 @@ function espValueToLinearRgb(v: number, span: number): [number, number, number] 
   return [srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)];
 }
 
+// Chimera-style synaptic ELF basin palette (precomputed linear RGB):
+// Core C(X): violet (#a855f7), Monosynaptic / Lone pair V(X): amber (#f59e0b), Disynaptic / Bond V(X,Y): cyan (#0ea5e9)
+const ELF_CORE_LIN: [number, number, number] = [srgbToLinear(168 / 255), srgbToLinear(85 / 255), srgbToLinear(247 / 255)];
+const ELF_LONE_LIN: [number, number, number] = [srgbToLinear(245 / 255), srgbToLinear(158 / 255), srgbToLinear(11 / 255)];
+const ELF_BOND_LIN: [number, number, number] = [srgbToLinear(14 / 255), srgbToLinear(165 / 255), srgbToLinear(233 / 255)];
+
+function sampleElfBasinLinearRgb(
+  basinData: Uint8Array,
+  nx: number,
+  ny: number,
+  nz: number,
+  fx: number,
+  fy: number,
+  fz: number,
+): [number, number, number] {
+  const ix = Math.max(0, Math.min(nx - 1, Math.round(fx)));
+  const iy = Math.max(0, Math.min(ny - 1, Math.round(fy)));
+  const iz = Math.max(0, Math.min(nz - 1, Math.round(fz)));
+  let code = basinData[(ix * ny + iy) * nz + iz];
+  if (code === 0) {
+    // Fallback to cell corners if exact rounded voxel is 0
+    const x0 = Math.max(0, Math.min(nx - 1, Math.floor(fx)));
+    const y0 = Math.max(0, Math.min(ny - 1, Math.floor(fy)));
+    const z0 = Math.max(0, Math.min(nz - 1, Math.floor(fz)));
+    code = basinData[(x0 * ny + y0) * nz + z0] || 3;
+  }
+  if (code === 1) return ELF_CORE_LIN;
+  if (code === 2) return ELF_LONE_LIN;
+  return ELF_BOND_LIN;
+}
+
 function gridToWorld(cube: CubeVolume, fx: number, fy: number, fz: number): Vec3 {
   return [
     cube.origin[0] + fx * cube.ax[0] + fy * cube.ay[0] + fz * cube.az[0],
@@ -109,16 +140,25 @@ function computeGradient(cube: CubeVolume, ix: number, iy: number, iz: number): 
 /**
  * Generates smooth watertight triangle meshes for a given scalar isovalue lobe
  * (sign = +1 for positive lobe, -1 for negative lobe) using Kuhn Marching Tetrahedra
- * with central-difference gradient normals and optional ESP vertex colors.
+ * with central-difference gradient normals and optional ESP or ELF-basin vertex colors.
  */
 export function extractIsosurfaceMesh(
   cube: CubeVolume,
   isovalue: number,
-  sign: 1 | -1
+  sign: 1 | -1,
+  elfColorMode?: ElfColorMode,
 ): IsosurfaceMeshData {
   const iso = Math.max(1e-5, Math.abs(isovalue));
-  const { nx, ny, nz, data, espColorData, espColorRange } = cube;
+  const { nx, ny, nz, data, espColorData, espColorRange, elfBasinData } = cube;
   const hasEspColors = Boolean(espColorData && espColorData.length === data.length && espColorRange);
+  const hasElfBasinColors = Boolean(
+    !hasEspColors &&
+    cube.kind === 'elf' &&
+    (elfColorMode ?? 'basins') === 'basins' &&
+    elfBasinData &&
+    elfBasinData.length === data.length,
+  );
+  const hasVertexColors = hasEspColors || hasElfBasinColors;
   const espSpan = espColorRange ? Math.max(Math.abs(espColorRange[0]), Math.abs(espColorRange[1]), 1e-4) : 0.05;
 
   const posOut: number[] = [];
@@ -183,6 +223,9 @@ export function extractIsosurfaceMesh(
       if (hasEspColors && espColorData) {
         const espVal = sampleFieldTrilinear(espColorData, nx, ny, nz, v.grid[0], v.grid[1], v.grid[2]);
         const [r, g, bl] = espValueToLinearRgb(espVal, espSpan);
+        colorOut.push(r, g, bl);
+      } else if (hasElfBasinColors && elfBasinData) {
+        const [r, g, bl] = sampleElfBasinLinearRgb(elfBasinData, nx, ny, nz, v.grid[0], v.grid[1], v.grid[2]);
         colorOut.push(r, g, bl);
       }
     }
@@ -267,7 +310,7 @@ export function extractIsosurfaceMesh(
   return {
     positions: new Float32Array(posOut),
     normals: new Float32Array(normOut),
-    colors: hasEspColors ? new Float32Array(colorOut) : undefined,
+    colors: hasVertexColors ? new Float32Array(colorOut) : undefined,
     vertexCount: posOut.length / 3,
   };
 }
