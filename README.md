@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>Molecular visualization at a glance.</strong><br />
-  <a href="https://lboujon.github.io/eigenblick/">Open Web App</a> · <a href="https://github.com/LBoujon/eigenblick/releases">Releases</a>
+  <a href="https://lboujon.github.io/Eigenblick/">Open Web App</a> · <a href="https://github.com/LBoujon/Eigenblick/releases">Releases</a>
 </p>
 
 **Eigenblick** is an open source 3D molecular visualizer, builder, and computational chemistry analyzer that runs 100% locally in your browser or as a native desktop app on Linux and Windows.
@@ -78,7 +78,7 @@ Eigenblick collects no telemetry and makes no automatic network requests. The on
 ## Installation
 
 ### Web (no installation)
-Open **[https://lboujon.github.io/eigenblick/](https://lboujon.github.io/eigenblick/)** in any modern browser. Everything runs locally in your browser.
+Open **[https://lboujon.github.io/Eigenblick/](https://lboujon.github.io/Eigenblick/)** in any modern browser. Everything runs locally in your browser.
 
 ### Linux (native desktop app)
 Download the `.AppImage` or `.deb` package from [**Releases**](https://github.com/LBoujon/eigenblick/releases), or install from source (requires **Node.js >= 18** and `npm`):
