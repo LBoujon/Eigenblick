@@ -19,9 +19,9 @@
   <img src="docs/screenshots/sn2-dark.gif" alt="Eigenblick dark theme and dark canvas animating an SN2 transition state IRC reaction pathway with energy profile and vibrational modes" width="100%" />
 </p>
 
-| Interactive 3D Builder & Fragment Library | 3D Molecular Orbitals & TD-DFT UV-Vis |
+| Interactive 3D Builder & Render Styles | 3D Molecular Orbitals & TD-DFT UV-Vis |
 | :---: | :---: |
-| <img src="docs/screenshots/builder.png" alt="Building benzoic acid in 3D with the periodic table, quick fragments, Auto-H, and UFF relaxation on a spacious canvas" width="100%" /> | <img src="docs/screenshots/orbital-cube.png" alt="Volumetric pi molecular orbital isosurface from a cube file with TD-DFT UV-Vis spectrum" width="100%" /> |
+| <img src="docs/screenshots/builder.png" alt="Caffeine rendered in Eigenblick's Matte Studio style on a Lavender Blue canvas with a spacious 3D workspace" width="100%" /> | <img src="docs/screenshots/orbital-cube.png" alt="Volumetric pi molecular orbital isosurface from a cube file with TD-DFT UV-Vis spectrum" width="100%" /> |
 
 | Dihedral PES Scan & Interactive Trajectory | Log Analysis, Thermochemistry & SI Export |
 | :---: | :---: |
@@ -33,11 +33,11 @@
 
 Eigenblick is an open-source 3D molecular builder and viewer. It also reads computational chemistry log files, so your structures and results can live in the same place.
 
-You can start a molecule from scratch, building it directly in the workspace. If you already have one, you can open it from common chemical file formats such as XYZ or PDB, among others. From any geometry you create or import, you can also generate Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) input files directly.
+You can start a molecule from scratch, building it directly in the workspace. If you already have one, you can open it from common chemical file formats such as XYZ, MOL/SDF, PDB, or CIF, or import it by name, CAS, SMILES, or InChI. From any geometry you create or import, you can also generate Gaussian 16 (`.com`) and ORCA 5/6 (`.inp`) input files directly.
 
 When you load the output of a computational chemistry calculation, you can look through the results with the 3D geometry right there beside them. This makes it easier to connect the numbers with the molecule they describe.
 
-Once you're ready to show your work, you can export vector graphics for a paper or an animated GIF for a talk. Data from your logs can also be turned into charts and tables, in several formats.
+Once you're ready to show your work, you can export high-resolution images for a paper or an animated GIF for a talk. Data from your logs can also be turned into charts and tables, in several formats.
 
 Shortcuts and presets are highly customizable, so you can shape Eigenblick around your own style. You can also adjust themes and export layouts.
 
@@ -49,21 +49,21 @@ Shortcuts and presets are highly customizable, so you can shape Eigenblick aroun
 
 Eigenblick offers ten rendering styles, from classic ball-and-stick and space-filling to presets designed for figures. You can adjust the perspective, depth and shadows until the molecule looks the way you want.
 
-It can also display orbitals and electrostatic potential maps from cube, Molden and fchk files. Finished images can be saved as high-resolution PNGs, with a transparent background if needed, and molecular motion can be exported as an animated GIF.
+It can display molecular orbitals, electrostatic potential (ESP) maps, and **Electron Localization Function (ELF)** basins (core, lone pair and bond) from cube, Molden and fchk files. Finished images can be saved as high-resolution PNGs (up to 4× scale, with an optional transparent background), and molecular motion can be exported as an animated GIF.
 
 ### Building and editing
 
-You can build a molecule using the full periodic table and a library of common fragments and ligands, with hydrogens added automatically. If you already have XYZ coordinates copied, just paste them onto the canvas and the molecule appears.
+You can build a molecule using the full 118-element periodic table and a library of common fragments, rings and ligands, with hydrogens added automatically. If you already have XYZ coordinates copied, just paste them onto the canvas and the molecule appears.
 
-A quick geometry cleanup helps turn a rough sketch into a sensible structure. From there, you can measure and change distances and angles, check the symmetry, or overlay two structures to see how they differ. You can also work on several molecules in separate tabs.
+A background **UFF geometry optimizer** helps turn a rough sketch into a sensible structure, with support for frozen atoms. From there, you can measure and edit distances, angles and dihedrals, invert enantiomers, check 3D stereochemistry (CIP *R*/*S*, *E*/*Z*) and point-group symmetry, or overlay two structures to compare RMSD and isomer relationships. You can also work on several molecules in separate tabs.
 
 ### Computational chemistry
 
-Open a Gaussian or ORCA output to check whether the calculation converged and explore its energies, orbitals, vibrations and predicted spectra. You can also compare conformers.
+Open a Gaussian (`.log`, `.fchk`) or ORCA 5/6 (`.out`) output to check whether the calculation converged and explore its energies, orbitals, vibrations, IR, GIAO NMR and TD-DFT UV-Vis spectra. You can compare conformers by Boltzmann weight, build multi-pathway reaction energy profiles, and run **TheoDORE-style** fragment charge-transfer (Ω matrix) analysis on excited states.
 
-The charts and tables generated from your logs can be customized and exported in the format you need. Charts can be saved as SVG or CSV, and tables as Excel, LaTeX or CSV. Supporting Information can be exported in Markdown or LaTeX.
+The charts and tables generated from your logs can be customized and exported in the format you need. Charts can be saved as SVG, PNG or CSV, and tables as Excel, LaTeX or CSV. Supporting Information can be exported in Markdown or LaTeX.
 
-When it's time to run the next calculation, Eigenblick can prepare Gaussian 16 or ORCA 5/6 input files for you.
+When it's time to run the next calculation, Eigenblick can prepare Gaussian 16 or ORCA 5/6 input files for you. Built-in demos are included for an SN2 transition state IRC, *n*-butane dihedral scan, ethene π orbital (`.cube`), H₂O ELF basins, and *p*-nitroaniline TheoDORE-style analysis.
 
 ### Customization
 
@@ -71,7 +71,7 @@ You can set up your own keyboard shortcuts and choose from a range of light and 
 
 ### Privacy
 
-Eigenblick collects no telemetry and makes no automatic network requests. The only online feature is optional molecule lookup in PubChem, for example by name or SMILES. If you want to be sure nothing leaves your computer, turn on offline mode and work 100% offline.
+Eigenblick collects no telemetry and makes no automatic network requests. The only online feature is optional molecule lookup in PubChem, for example by name, CAS, or SMILES. If you want to be sure nothing leaves your computer, turn on offline mode and work 100% offline.
 
 ---
 
