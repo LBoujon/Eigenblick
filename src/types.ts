@@ -39,6 +39,30 @@ export type DrawerTab = 'pes' | 'ir' | 'uv' | 'nmr' | 'mo';
 export type EspDisplayMode = 'mapped' | 'lobes';
 export type ElfColorMode = 'basins' | 'solid';
 export type ElfSliceAxis = 'xy' | 'xz' | 'yz';
+export type ElfSlicePalette = 'rainbow' | 'viridis' | 'grayscale';
+
+export interface ElfBasinStats {
+  count: number;
+  electrons: number;
+}
+
+export interface ElfIndividualBasin {
+  id: number;
+  kind: 'core' | 'lone' | 'bond';
+  label: string;
+  electrons: number;
+  volumeAng3: number;
+  peakElf: number;
+  peakPos: Vec3;
+}
+
+export interface ElfBasinSummary {
+  totalElectrons: number;
+  core: ElfBasinStats;
+  lone: ElfBasinStats;
+  bond: ElfBasinStats;
+  basins?: ElfIndividualBasin[];
+}
 export type GifExportMode = 'rotate' | 'mode' | 'trajectory';
 
 export type Vec3 = [number, number, number];
@@ -61,6 +85,7 @@ export interface Bond {
 export interface Frame {
   label?: string;
   atoms: Atom[];
+  bonds?: Bond[];
   energy?: number; // Hartree
   scanCoordinate?: number;
   scanLabel?: string;
@@ -109,11 +134,15 @@ export interface CubeVolume {
   elfBasinData?: Uint8Array;
   /** Whether ELF basin labels came from automatic heuristic classification or an external basin .cube file. */
   elfBasinSource?: 'auto' | 'cube';
+  /** Integrated electron populations per ELF basin class (computed when electron density is available). */
+  elfBasinSummary?: ElfBasinSummary;
+  /** Optional total electron density rho(r) in e/Bohr^3 on the same grid (for re-integrating external basin cubes). */
+  elfDensityData?: Float32Array;
   /** Semantic surface kind to distinguish MO, mapped ESP, bipolar ESP, ELF, and raw cubes. */
   kind?: 'mo' | 'esp-mapped' | 'esp-lobes' | 'elf' | 'cube';
 }
 
-export type GtoShellType = 'S' | 'P' | 'D' | 'SP';
+export type GtoShellType = 'S' | 'P' | 'D' | 'F' | 'G' | 'SP';
 
 export interface GtoPrimitive {
   alpha: number;
@@ -211,6 +240,17 @@ export interface ChemDataset {
   name: string;
   source: 'demo' | 'xyz' | 'gaussian' | 'orca' | 'cube' | 'mol' | 'sdf' | 'pdb' | 'cif' | 'molden' | 'fchk';
   description?: string;
+  /** Optional TheoDORE-style TD-DFT fragment analysis data (MO weights & transition pairs). */
+  theodoreData?: {
+    defaultFragmentAAtoms: number[];
+    moLabels: string[];
+    transitions: Array<{
+      state: number;
+      energyEv: number;
+      oscillatorStrength: number;
+      pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>;
+    }>;
+  };
   rawText?: string;
   frames: Frame[];
   modes: VibrationalMode[];
@@ -257,6 +297,7 @@ export interface RenderSettings {
   showElfSlice: boolean;
   elfSliceAxis: ElfSliceAxis;
   elfSliceOffset: number;
+  elfSlicePalette?: ElfSlicePalette;
   showModeVectors: boolean;
   modeAmplitude: number;
   modeSpeed: number;

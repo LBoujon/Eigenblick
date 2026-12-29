@@ -111,11 +111,31 @@ function sampleElfBasinLinearRgb(
   const iz = Math.max(0, Math.min(nz - 1, Math.round(fz)));
   let code = basinData[(ix * ny + iy) * nz + iz];
   if (code === 0) {
-    // Fallback to cell corners if exact rounded voxel is 0
+    // Search all 8 corners of the enclosing cell and pick the nearest non-zero basin code
     const x0 = Math.max(0, Math.min(nx - 1, Math.floor(fx)));
     const y0 = Math.max(0, Math.min(ny - 1, Math.floor(fy)));
     const z0 = Math.max(0, Math.min(nz - 1, Math.floor(fz)));
-    code = basinData[(x0 * ny + y0) * nz + z0] || 3;
+    const x1 = Math.min(nx - 1, x0 + 1);
+    const y1 = Math.min(ny - 1, y0 + 1);
+    const z1 = Math.min(nz - 1, z0 + 1);
+    let bestD2 = Infinity;
+    for (let cx = x0; cx <= x1; cx += 1) {
+      const ddx = fx - cx;
+      for (let cy = y0; cy <= y1; cy += 1) {
+        const ddy = fy - cy;
+        for (let cz = z0; cz <= z1; cz += 1) {
+          const c = basinData[(cx * ny + cy) * nz + cz];
+          if (c === 0) continue;
+          const ddz = fz - cz;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            code = c;
+          }
+        }
+      }
+    }
+    if (code === 0) code = 3;
   }
   if (code === 1) return ELF_CORE_LIN;
   if (code === 2) return ELF_LONE_LIN;

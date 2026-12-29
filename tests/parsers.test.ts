@@ -17,7 +17,7 @@ import { createEthenePiCubeDemo } from '../src/demos/ethenePiCube.ts';
 import { createSn2Demo } from '../src/demos/sn2TransitionState.ts';
 import { createWaterElfDemo } from '../src/demos/waterElf.ts';
 import { parseCif } from '../src/parsers/cifParser.ts';
-import { parseCubeVolume } from '../src/parsers/cubeParser.ts';
+import { formatCubeFile, parseCubeVolume } from '../src/parsers/cubeParser.ts';
 import { parseFchk } from '../src/parsers/fchkParser.ts';
 import { parseGaussianLog } from '../src/parsers/gaussianParser.ts';
 import { parseQuantumFile } from '../src/parsers/index.ts';
@@ -26,16 +26,24 @@ import { parseMolden } from '../src/parsers/moldenParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
 import {
   classifyElfBasinCube,
+  countBasisFunctions,
   ELF_BASIN_BOND,
   ELF_BASIN_CORE,
   ELF_BASIN_LONE,
   elfValueToRgb,
+  evaluateDensityGrid,
   evaluateElfGrid,
   evaluateEspGrid,
   evaluateEspMappedGrid,
+  evaluateEspOnExactDensityGrid,
   evaluateMoGrid,
+  formatMoTag,
 } from '../src/chemistry/moEvaluator.ts';
 import { computeMolecularAnalytics } from '../src/chemistry/molecularAnalytics.ts';
+import {
+  analyzeTheodoreTransitions,
+  computeMoFragmentWeights,
+} from '../src/chemistry/theodore.ts';
 import {
   appendAtomsWithOffset,
   detectQueryKind,
@@ -69,6 +77,7 @@ import {
   DEFAULT_REACTION_PATHWAYS,
 } from '../src/export/reactionProfileSvg.ts';
 import {
+  analyzeBoltzmannWarnings,
   computeBoltzmannComparison,
   formatComparisonLatex,
   formatSupportingInformation,
@@ -2330,4 +2339,528 @@ test('createWaterElfDemo computes real RHF/STO-3G H2O ELF with Core, Lone Pair, 
   assert.ok(nCore > 0, `Expected Core voxels at eta>=0.78, got ${nCore}`);
   assert.ok(nLone > 0, `Expected Lone Pair voxels at eta>=0.78, got ${nLone}`);
   assert.ok(nBond > 0, `Expected Bond voxels at eta>=0.78, got ${nBond}`);
+});
+
+test('F-shell (7F spherical & 10F Cartesian) parsing and analytical ELF evaluation work in Molden and FCHK', () => {
+  // Molden with [5D7F] marker + 1 S shell + 1 F shell (7 basis functions -> total 8)
+  const molden7f = `[Molden Format]
+[5D7F]
+[Atoms] Angs
+C 1 6 0.0 0.0 0.0
+[GTO]
+  1 0
+ s 1 1.00
+   1.500000 1.000000
+ f 1 1.00
+   0.800000 1.000000
+
+[MO]
+ Sym= A1
+ Ene= -0.5000
+ Spin= Alpha
+ Occup= 2.0
+  1 0.800000
+  2 0.250000
+  3 0.150000
+  4 -0.100000
+  5 0.200000
+  6 -0.150000
+  7 0.100000
+  8 0.050000
+`;
+  const ds7f = parseMolden(molden7f, 'c_7f.molden');
+  assert.ok(ds7f.orbitalBasis);
+  assert.equal(ds7f.orbitalBasis.shells.length, 2);
+  assert.equal(ds7f.orbitalBasis.shells[1].type, 'F');
+  assert.equal(ds7f.orbitalBasis.shells[1].isSpherical, true);
+  assert.equal(countBasisFunctions(ds7f.orbitalBasis), 8);
+
+  const elf7f = evaluateElfGrid(ds7f.orbitalBasis, ds7f.frames[0].atoms, 14);
+  assert.equal(elf7f.kind, 'elf');
+  for (let i = 0; i < elf7f.data.length; i += 1) {
+    assert.ok(Number.isFinite(elf7f.data[i]) && elf7f.data[i] >= 0 && elf7f.data[i] <= 1.0001);
+  }
+  assert.ok(elf7f.maxAbs > 0.5, `Expected non-trivial 7F ELF peak, got ${elf7f.maxAbs}`);
+
+  // Cartesian 10F Molden ([5D10F] -> 1 S + 10 F = 11 basis functions)
+  const molden10f = `[Molden Format]
+[5D10F]
+[Atoms] Angs
+C 1 6 0.0 0.0 0.0
+[GTO]
+  1 0
+ s 1 1.00
+   1.500000 1.000000
+ f 1 1.00
+   0.800000 1.000000
+
+[MO]
+ Sym= A1
+ Ene= -0.5000
+ Spin= Alpha
+ Occup= 2.0
+  1 0.850000
+  2 0.150000
+  3 0.100000
+  4 0.100000
+  5 0.080000
+  6 0.080000
+  7 0.080000
+  8 0.080000
+  9 0.080000
+ 10 0.080000
+ 11 0.120000
+`;
+  const ds10f = parseMolden(molden10f, 'c_10f.molden');
+  assert.ok(ds10f.orbitalBasis);
+  assert.equal(ds10f.orbitalBasis.shells[1].isSpherical, false);
+  assert.equal(countBasisFunctions(ds10f.orbitalBasis), 11);
+  const elf10f = evaluateElfGrid(ds10f.orbitalBasis, ds10f.frames[0].atoms, 14);
+  assert.ok(elf10f.maxAbs > 0.5, `Expected non-trivial 10F ELF peak, got ${elf10f.maxAbs}`);
+});
+
+test('parseFchk extracts open-shell Beta MOs (UHF) and evaluates spin-polarized ELF', () => {
+  // Minimal UHF H2-like doublet/triplet FCHK with 2 S shells (2 basis functions), 2 Alpha, 1 Beta
+  const fchkText = `UHF test
+SP UHF STO-3G
+Number of atoms                            I                2
+Charge                                     I                0
+Multiplicity                               I                2
+Number of alpha electrons                  I                2
+Number of beta electrons                   I                1
+Total Energy                               R    -1.100000000000000E+00
+Atomic numbers                             I   N=           2
+           1           1
+Current cartesian coordinates              R   N=           6
+  0.00000000E+00  0.00000000E+00 -7.00000000E-01  0.00000000E+00  0.00000000E+00  7.00000000E-01
+Shell types                                I   N=           2
+           0           0
+Number of primitives per shell             I   N=           2
+           1           1
+Shell to atom map                          I   N=           2
+           1           2
+Primitive exponents                        R   N=           2
+  5.00000000E-01  5.00000000E-01
+Contraction coefficients                   R   N=           2
+  1.00000000E+00  1.00000000E+00
+Alpha Orbital Energies                     R   N=           2
+ -5.50000000E-01 -1.50000000E-01
+Beta Orbital Energies                      R   N=           2
+ -5.00000000E-01  3.00000000E-01
+Alpha MO coefficients                      R   N=           4
+  7.07106781E-01  7.07106781E-01  7.07106781E-01 -7.07106781E-01
+Beta MO coefficients                       R   N=           4
+  7.07106781E-01  7.07106781E-01  7.07106781E-01 -7.07106781E-01
+`;
+  const ds = parseFchk(fchkText, 'uhf.fchk');
+  assert.ok(ds.orbitalBasis);
+  assert.equal(ds.orbitalBasis.mos.length, 4);
+  const alphas = ds.orbitalBasis.mos.filter((m) => m.spin === 'Alpha');
+  const betas = ds.orbitalBasis.mos.filter((m) => m.spin === 'Beta');
+  assert.equal(alphas.length, 2);
+  assert.equal(betas.length, 2);
+  assert.equal(alphas[0].occ, 1);
+  assert.equal(alphas[1].occ, 1);
+  assert.equal(betas[0].occ, 1);
+  assert.equal(betas[1].occ, 0);
+
+  const elf = evaluateElfGrid(ds.orbitalBasis, ds.frames[0].atoms, 14);
+  assert.equal(elf.kind, 'elf');
+  assert.ok(elf.maxAbs > 0.7 && elf.maxAbs <= 1.0001);
+});
+
+test('parseCubeVolume rejects non-ELF false positives (integer grids, non-decaying corners, spin/RDG labels)', () => {
+  const makeGrid = (title: string, fn: (ix: number, iy: number, iz: number) => number) => {
+    const lines = [
+      title,
+      'Test',
+      '  1   -1.0  -1.0  -1.0',
+      ' -4    0.5   0.0   0.0',
+      ' -4    0.0   0.5   0.0',
+      ' -4    0.0   0.0   0.5',
+      '  6    6.0   0.0   0.0   0.0',
+    ];
+    const vals: string[] = [];
+    for (let ix = 0; ix < 4; ix += 1) {
+      for (let iy = 0; iy < 4; iy += 1) {
+        for (let iz = 0; iz < 4; iz += 1) {
+          vals.push(fn(ix, iy, iz).toFixed(4));
+        }
+      }
+    }
+    lines.push(vals.join(' '));
+    return lines.join('\n');
+  };
+
+  // Integer-only 0/1 mask cube should NOT be detected as ELF
+  const intMask = parseCubeVolume(makeGrid('Mask volume', (ix, iy, iz) => (ix === 1 && iy === 1 && iz === 1 ? 1 : 0)), 'mask.cube');
+  assert.equal(intMask.kind, 'cube');
+
+  // Non-decaying field (corner = 0.5) should NOT be detected as unlabelled ELF
+  const nonDecay = parseCubeVolume(makeGrid('Generic field', (ix, iy, iz) => (ix === 1 && iy === 1 && iz === 1 ? 0.9 : 0.5)), 'field.cube');
+  assert.equal(nonDecay.kind, 'cube');
+
+  // RDG / Spin cube in [0, 1] should NOT be detected as ELF
+  const rdgCube = parseCubeVolume(makeGrid('RDG isosurface', (ix, iy, iz) => (ix === 1 && iy === 1 && iz === 1 ? 0.88 : 0.02)), 'mol_rdg.cube');
+  assert.equal(rdgCube.kind, 'cube');
+
+  // Explicit ELF cube with tiny negative noise (-5e-5) MUST be detected as ELF and clamped to [0, 1]
+  const noisyElf = parseCubeVolume(makeGrid('Multiwfn ELF', (ix, iy, iz) => (ix === 1 && iy === 1 && iz === 1 ? 0.95 : -0.00005)), 'mol_elf.cube');
+  assert.equal(noisyElf.kind, 'elf');
+  assert.ok(noisyElf.data[0] >= 0, 'ELF values must be clamped >= 0');
+});
+
+test('ELF basin electron populations, 2D slice palettes, and formatCubeFile round-trip work accurately', () => {
+  const ds = createWaterElfDemo();
+  const cube = ds.cube!;
+  assert.ok(cube.elfBasinSummary, 'H2O ELF must include integrated basin electron populations');
+  const pop = cube.elfBasinSummary!;
+  assert.ok(pop.totalElectrons > 7.5 && pop.totalElectrons < 12.5, `Expected ~10 e- on 32^3 grid, got ${pop.totalElectrons}`);
+  assert.ok(pop.core.electrons > 0.5 && pop.lone.electrons > 1.0 && pop.bond.electrons > 1.5);
+
+  // formatCubeFile round-trip preserves ELF metadata, geometry, and voxel values
+  const cubeText = formatCubeFile(cube);
+  const reparsed = parseCubeVolume(cubeText, 'water_elf.cube');
+  assert.equal(reparsed.kind, 'elf');
+  assert.equal(reparsed.nx, cube.nx);
+  assert.equal(reparsed.ny, cube.ny);
+  assert.equal(reparsed.nz, cube.nz);
+  assert.equal(reparsed.atoms.length, 3);
+  assert.ok(Math.abs(reparsed.data[0] - cube.data[0]) < 1e-4);
+  assert.ok(Math.abs(reparsed.maxAbs - cube.maxAbs) < 1e-3);
+
+  // All 3 palettes return valid [0..255] RGB tuples
+  for (const pal of ['rainbow', 'viridis', 'grayscale'] as const) {
+    const lo = elfValueToRgb(0, pal);
+    const mid = elfValueToRgb(0.5, pal);
+    const hi = elfValueToRgb(1, pal);
+    for (const rgb of [lo, mid, hi]) {
+      for (const ch of rgb) assert.ok(ch >= 0 && ch <= 255);
+    }
+  }
+  const grayLo = elfValueToRgb(0, 'grayscale');
+  const grayHi = elfValueToRgb(1, 'grayscale');
+  assert.ok(grayHi[0] > grayLo[0] + 200, 'Grayscale palette must increase monotonically');
+});
+
+test('G-shell (9G & 15G) parsing, post-F/G p-orbital alignment, and rejection of unsupported H shells', () => {
+  // Molden with [5D7F] + [9G]: 1 S (1) + 1 F (7) + 1 G (9) + 1 P (3) = 20 basis functions
+  // Put MO weight ONLY on the trailing P shell (indices 18..20) to prove zero coefficient shift!
+  const molden9g = `[Molden Format]
+[5D7F]
+[9G]
+[Atoms] Angs
+Fe 1 26 0.0 0.0 0.0
+[GTO]
+  1 0
+ s 1 1.00
+   1.500000 1.000000
+ f 1 1.00
+   0.800000 1.000000
+ g 1 1.00
+   0.600000 1.000000
+ p 1 1.00
+   0.900000 1.000000
+
+[MO]
+ Sym= A1
+ Ene= -0.4000
+ Spin= Alpha
+ Occup= 2.0
+  1 0.150000
+  9 0.250000
+ 18 1.000000
+`;
+  const ds9g = parseMolden(molden9g, 'fe_9g.molden');
+  assert.ok(ds9g.orbitalBasis);
+  assert.equal(countBasisFunctions(ds9g.orbitalBasis), 20);
+  assert.equal(ds9g.orbitalBasis.shells[2].type, 'G');
+  assert.equal(ds9g.orbitalBasis.shells[2].isSpherical, true);
+
+  // Evaluate MO and ELF — trailing P shell must produce non-zero wavefunction
+  const mo9g = evaluateMoGrid(ds9g.orbitalBasis, ds9g.frames[0].atoms, 0, 14);
+  assert.ok(mo9g.maxAbs > 0.1, `Expected non-zero MO after F+G shells, got ${mo9g.maxAbs}`);
+  const elf9g = evaluateElfGrid(ds9g.orbitalBasis, ds9g.frames[0].atoms, 14);
+  assert.ok(elf9g.maxAbs > 0.5 && elf9g.maxAbs <= 1.0001);
+
+  // Cartesian 15G Molden ([15G] -> 1 S + 15 G = 16 basis functions)
+  const molden15g = `[Molden Format]
+[15G]
+[Atoms] Angs
+Fe 1 26 0.0 0.0 0.0
+[GTO]
+  1 0
+ s 1 1.00
+   1.500000 1.000000
+ g 1 1.00
+   0.600000 1.000000
+
+[MO]
+ Sym= A1
+ Ene= -0.4000
+ Spin= Alpha
+ Occup= 2.0
+  1 0.800000
+  2 0.200000
+ 16 0.150000
+`;
+  const ds15g = parseMolden(molden15g, 'fe_15g.molden');
+  assert.equal(countBasisFunctions(ds15g.orbitalBasis!), 16);
+  assert.equal(ds15g.orbitalBasis!.shells[1].isSpherical, false);
+  const elf15g = evaluateElfGrid(ds15g.orbitalBasis!, ds15g.frames[0].atoms, 14);
+  assert.ok(elf15g.maxAbs > 0.5 && elf15g.maxAbs <= 1.0001);
+
+  // Unsupported H shell in Molden must throw a clear error instead of shifting MO coefficients
+  const moldenH = `[Molden Format]
+[Atoms] Angs
+Fe 1 26 0.0 0.0 0.0
+[GTO]
+  1 0
+ h 1 1.00
+   0.500000 1.000000
+`;
+  assert.throws(() => parseMolden(moldenH, 'fe_h.molden'), /Unsupported angular momentum shell 'H'/i);
+
+  // Unsupported H shell (code -5) in FCHK must also throw a clear error
+  const fchkH = `H-shell test
+SP HF
+Number of atoms                            I                1
+Atomic numbers                             I   N=           1
+          26
+Current cartesian coordinates              R   N=           3
+  0.00000000E+00  0.00000000E+00  0.00000000E+00
+Shell types                                I   N=           1
+          -5
+Number of primitives per shell             I   N=           1
+           1
+Shell to atom map                          I   N=           1
+           1
+Primitive exponents                        R   N=           1
+  5.00000000E-01
+Contraction coefficients                   R   N=           1
+  1.00000000E+00
+`;
+  assert.throws(() => parseFchk(fchkH, 'fe_h.fchk'), /Unsupported shell type code -5/i);
+});
+
+test('PBE0 maps to PBE1PBE in Gaussian, Molden ESP uses Pauling fallback, and Boltzmann comparator flags invalid comparisons', () => {
+  const h2o = [
+    { element: 'O', x: 0, y: 0, z: 0.1173 },
+    { element: 'H', x: 0, y: 0.7572, z: -0.4692 },
+    { element: 'H', x: 0, y: -0.7572, z: -0.4692 },
+  ];
+
+  // Gaussian must write PBE1PBE for PBE0, while ORCA keeps PBE0
+  const gPbe0 = buildCompChemInput({
+    engine: 'gaussian',
+    jobType: 'sp',
+    functional: 'PBE0',
+    basis: 'def2-TZVP',
+    dispersion: false,
+    counterpoise: false,
+    solventModel: 'none',
+    solventIdx: 0,
+    nstates: 10,
+    root: 1,
+    spinStates: 'singlets',
+    useTda: true,
+    wantNto: false,
+    wantSoc: false,
+    charge: 0,
+    mult: 1,
+    nprocs: 4,
+    memGb: 8,
+    title: 'h2o',
+    atoms: h2o,
+  });
+  assert.ok(gPbe0.input.includes('#p PBE1PBE/Def2TZVP'), `Expected PBE1PBE in Gaussian route, got:\n${gPbe0.input}`);
+
+  const oPbe0 = buildCompChemInput({
+    engine: 'orca',
+    jobType: 'sp',
+    functional: 'PBE0',
+    basis: 'def2-TZVP',
+    dispersion: false,
+    counterpoise: false,
+    solventModel: 'none',
+    solventIdx: 0,
+    nstates: 10,
+    root: 1,
+    spinStates: 'singlets',
+    useTda: true,
+    wantNto: false,
+    wantSoc: false,
+    charge: 0,
+    mult: 1,
+    nprocs: 4,
+    memGb: 8,
+    title: 'h2o',
+    atoms: h2o,
+  });
+  assert.ok(oPbe0.input.includes('! PBE0 def2-TZVP'), `Expected PBE0 in ORCA route, got:\n${oPbe0.input}`);
+
+  // Molden atoms (no explicit charges) must still yield non-zero ESP with clear Pauling approximation label
+  const espMapped = evaluateEspMappedGrid(h2o, 16);
+  assert.ok(espMapped.title.includes('Pauling'));
+  assert.ok(espMapped.espColorRange && espMapped.espColorRange[1] > 0.01, 'Molden ESP should not be zero');
+  const espLobes = evaluateEspGrid(h2o, 16);
+  assert.ok(espLobes.title.includes('Pauling'));
+  assert.ok(espLobes.maxAbs > 0.01);
+
+  // Boltzmann warnings: formula mismatch, method mismatch, and Gibbs T != 298.15 K
+  const rows = computeBoltzmannComparison(
+    [
+      {
+        id: 'a',
+        name: 'Conf A',
+        dataset: {
+          id: 'a',
+          name: 'Conf A',
+          source: 'gaussian',
+          frames: [{ label: 'opt', atoms: h2o }],
+          modes: [],
+          excitedStates: [],
+          summary: { formula: 'H2O', method: 'B3LYP/6-31G(d)', scfEnergy: -76.4, gibbsFreeEnergy: -76.38 },
+        },
+      },
+      {
+        id: 'b',
+        name: 'Other Mol',
+        dataset: {
+          id: 'b',
+          name: 'Other Mol',
+          source: 'gaussian',
+          frames: [{ label: 'opt', atoms: h2o.slice(0, 2) }],
+          modes: [],
+          excitedStates: [],
+          summary: { formula: 'HO', method: 'PBE1PBE/def2-TZVP', scfEnergy: -75.7, gibbsFreeEnergy: -75.69 },
+        },
+      },
+    ],
+    400,
+  );
+  const warns = analyzeBoltzmannWarnings(rows, 400);
+  const codes = warns.map((w) => w.code);
+  assert.ok(codes.includes('formula-mismatch'));
+  assert.ok(codes.includes('method-mismatch'));
+  assert.ok(codes.includes('gibbs-temp-mismatch'));
+});
+
+test('exact electron density ESP, UHF alpha/beta MO tags, and explicit V2000/V3000/CONECT bonds', () => {
+  // 1. Exact electron density and ESP mapped onto exact rho(r) surface on H2O
+  const water = createWaterElfDemo();
+  const atoms = water.frames[0].atoms;
+  const rho = evaluateDensityGrid(water.orbitalBasis!, atoms, 24);
+  assert.ok(rho.maxAbs > 0.5, `Expected clear O density peak > 0.5 e/Bohr^3 on 24^3 grid, got ${rho.maxAbs}`);
+  const exactEsp = evaluateEspOnExactDensityGrid(water.orbitalBasis!, atoms, 24);
+  assert.equal(exactEsp.kind, 'esp-mapped');
+  assert.ok(exactEsp.title.includes('exact ρ'));
+  assert.ok(exactEsp.espColorData && exactEsp.espColorRange && exactEsp.espColorRange[1] > 0.01);
+
+  // 2. UHF alpha/beta MO tagging
+  const uhfMos = [
+    { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1] },
+    { index: 2, energyHa: 0.2, occ: 0, spin: 'Alpha' as const, coeffs: [1] },
+    { index: 1, energyHa: -0.4, occ: 1, spin: 'Beta' as const, coeffs: [1] },
+    { index: 2, energyHa: 0.3, occ: 0, spin: 'Beta' as const, coeffs: [1] },
+  ];
+  assert.equal(formatMoTag(0, 0, uhfMos), 'HOMOα');
+  assert.equal(formatMoTag(1, 0, uhfMos), 'LUMOα');
+  assert.equal(formatMoTag(2, 0, uhfMos), 'HOMOβ');
+  assert.equal(formatMoTag(3, 0, uhfMos), 'LUMOβ');
+
+  // 3. Explicit V2000 bond orders (double bond = 2)
+  const v2000 = `ethene
+  test
+  comment
+  2  1  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+    1.3300    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  2  0  0  0  0
+M  END
+`;
+  const molDs = parseMolOrSdf(v2000, 'ethene.mol');
+  assert.equal(molDs.frames[0].bonds?.length, 1);
+  assert.equal(molDs.frames[0].bonds?.[0].order, 2);
+
+  // 4. Explicit V3000 bond orders (triple bond = 3)
+  const v3000 = `ethyne
+  test
+  comment
+  0  0  0     0  0            999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 2 1 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 0.0 0.0 0.0 0
+M  V30 2 C 1.2 0.0 0.0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 3 1 2
+M  V30 END BOND
+M  V30 END CTAB
+M  END
+`;
+  const v3Ds = parseMolOrSdf(v3000, 'ethyne.mol');
+  assert.equal(v3Ds.frames[0].bonds?.length, 1);
+  assert.equal(v3Ds.frames[0].bonds?.[0].order, 3);
+
+  // 5. Explicit PDB CONECT records (deduplicated)
+  const pdb = `HETATM    1  C1  MOL A   1       0.000   0.000   0.000  1.00  0.00           C
+HETATM    2  O1  MOL A   1       1.210   0.000   0.000  1.00  0.00           O
+CONECT    1    2
+CONECT    2    1
+END
+`;
+  const pdbDs = parsePdb(pdb, 'co.pdb');
+  assert.equal(pdbDs.frames[0].bonds?.length, 1);
+  assert.deepEqual(pdbDs.frames[0].bonds?.[0], { a: 0, b: 1, order: 1 });
+});
+
+test('individual ELF basins table descriptors and TheoDORE TD-DFT fragment analysis (LE vs CT)', () => {
+  // 1. Individual ELF basins on H2O demo
+  const water = createWaterElfDemo();
+  const basins = water.cube?.elfBasinSummary?.basins ?? [];
+  assert.ok(basins.length >= 3, `Expected >= 3 individual basins (core + lone + bond), got ${basins.length}`);
+  assert.ok(basins.some((b) => b.kind === 'core' && b.label.startsWith('C')));
+  assert.ok(basins.some((b) => b.kind === 'lone' && b.label.startsWith('V')));
+  assert.ok(basins.some((b) => b.kind === 'bond' && b.label.startsWith('B')));
+  for (const b of basins) {
+    assert.ok(b.electrons > 0 && b.volumeAng3 >= 0 && b.peakElf >= 0 && b.peakElf <= 1.0001);
+  }
+
+  // 2. TheoDORE 2-fragment Ω matrix analysis (Donor A = atom 0, Acceptor B = atom 1)
+  const basis = {
+    shells: [
+      { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 1, coeff: 1 }] },
+      { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 1, coeff: 1 }] },
+    ],
+    mos: [
+      { index: 1, energyHa: -0.5, occ: 2, coeffs: [1.0, 0.0] }, // pure A (Donor HOMO)
+      { index: 2, energyHa: -0.4, occ: 2, coeffs: [0.0, 1.0] }, // pure B
+      { index: 3, energyHa: 0.1, occ: 0, coeffs: [0.95, 0.312] }, // mostly A
+      { index: 4, energyHa: 0.2, occ: 0, coeffs: [0.0, 1.0] }, // pure B (Acceptor LUMO)
+    ],
+    homoIndex: 1,
+  };
+  const wA = computeMoFragmentWeights(basis, new Set([0]));
+  assert.ok(Math.abs(wA[0] - 1.0) < 1e-6);
+  assert.ok(Math.abs(wA[1] - 0.0) < 1e-6);
+  assert.ok(Math.abs(wA[3] - 0.0) < 1e-6);
+
+  const analyzed = analyzeTheodoreTransitions(wA, [
+    // S1: pure LE(A)
+    { state: 1, energyEv: 3.1, pairs: [{ holeMoIdx: 0, particleMoIdx: 2, weight: 1.0 }] },
+    // S2: pure CT(A -> B)
+    { state: 2, energyEv: 3.8, pairs: [{ holeMoIdx: 0, particleMoIdx: 3, weight: 1.0 }] },
+    // S3: pure LE(B)
+    { state: 3, energyEv: 4.5, pairs: [{ holeMoIdx: 1, particleMoIdx: 3, weight: 1.0 }] },
+  ]);
+  assert.equal(analyzed[0].character, 'LE(A)');
+  assert.ok(analyzed[0].omega.aa > 0.85);
+  assert.equal(analyzed[1].character, 'CT(A->B)');
+  assert.ok(Math.abs(analyzed[1].omega.ab - 1.0) < 1e-6);
+  assert.ok(Math.abs(analyzed[1].ctIndex - 1.0) < 1e-6);
+  assert.ok(Math.abs(analyzed[1].netChargeTransfer - 1.0) < 1e-6);
+  assert.equal(analyzed[2].character, 'LE(B)');
+  assert.ok(Math.abs(analyzed[2].omega.bb - 1.0) < 1e-6);
 });

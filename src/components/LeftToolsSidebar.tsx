@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Compass,
   Crosshair,
+  Download,
   FlipHorizontal2,
   Link2,
   MousePointer2,
@@ -97,6 +98,7 @@ interface LeftToolsSidebarProps {
   onFocusAtom?: (idx: number) => void;
   onRotateSelectedBond?: (deltaDeg: number) => void;
   onLoadElfBasinCube?: (file: File) => void;
+  onExportElfCube?: () => void;
 }
 
 export function LeftToolsSidebar({
@@ -143,6 +145,7 @@ export function LeftToolsSidebar({
   onFocusAtom,
   onRotateSelectedBond,
   onLoadElfBasinCube,
+  onExportElfCube,
 }: LeftToolsSidebarProps) {
   const basinInputRef = useRef<HTMLInputElement | null>(null);
   const [openSec, setOpenSec] = useState({
@@ -1023,33 +1026,86 @@ export function LeftToolsSidebar({
                           <span><i className="elf-dot elf-dot-lone" />{t(lang, 'elfBasinLone')}</span>
                           <span><i className="elf-dot elf-dot-bond" />{t(lang, 'elfBasinBond')}</span>
                         </div>
-                        {onLoadElfBasinCube && (
-                          <>
+                        {cube.elfBasinSummary && (
+                          <div className="elf-pop-box">
+                            <div className="elf-pop-head">
+                              <span>{t(lang, 'elfPopTitle')}</span>
+                              <span className="mono-sm">Σ {cube.elfBasinSummary.totalElectrons.toFixed(1)} e⁻</span>
+                            </div>
+                            <div className="elf-pop-grid mono-sm">
+                              <span><i className="elf-dot elf-dot-core" />{cube.elfBasinSummary.core.electrons.toFixed(1)} e⁻</span>
+                              <span><i className="elf-dot elf-dot-lone" />{cube.elfBasinSummary.lone.electrons.toFixed(1)} e⁻</span>
+                              <span><i className="elf-dot elf-dot-bond" />{cube.elfBasinSummary.bond.electrons.toFixed(1)} e⁻</span>
+                            </div>
+                            {cube.elfBasinSummary.basins && cube.elfBasinSummary.basins.length > 0 && (
+                              <details className="elf-basin-details">
+                                <summary>{t(lang, 'elfBasinTableToggle')} ({cube.elfBasinSummary.basins.length})</summary>
+                                <table className="elf-basin-table mono-sm">
+                                  <thead>
+                                    <tr>
+                                      <th>{t(lang, 'elfBasinColId')}</th>
+                                      <th>e⁻</th>
+                                      <th>Å³</th>
+                                      <th>η<sub>max</sub></th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {cube.elfBasinSummary.basins.slice(0, 16).map((b) => (
+                                      <tr key={b.id}>
+                                        <td>
+                                          <i className={`elf-dot elf-dot-${b.kind}`} />
+                                          {b.label}
+                                        </td>
+                                        <td>{b.electrons.toFixed(2)}</td>
+                                        <td>{b.volumeAng3.toFixed(2)}</td>
+                                        <td>{b.peakElf.toFixed(2)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </details>
+                            )}
+                          </div>
+                        )}
+                        <div className="elf-io-row">
+                          {onLoadElfBasinCube && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-soft sm full"
+                                onClick={() => basinInputRef.current?.click()}
+                              >
+                                <Upload size={12} />
+                                <span>
+                                  {cube.elfBasinSource === 'cube'
+                                    ? `${t(lang, 'elfLoadBasins')} ✓`
+                                    : t(lang, 'elfLoadBasins')}
+                                </span>
+                              </button>
+                              <input
+                                ref={basinInputRef}
+                                type="file"
+                                accept=".cube,.cub,.txt"
+                                style={{ display: 'none' }}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (file) onLoadElfBasinCube(file);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </>
+                          )}
+                          {onExportElfCube && (
                             <button
                               type="button"
                               className="btn-soft sm full"
-                              onClick={() => basinInputRef.current?.click()}
+                              onClick={onExportElfCube}
                             >
-                              <Upload size={12} />
-                              <span>
-                                {cube.elfBasinSource === 'cube'
-                                  ? `${t(lang, 'elfLoadBasins')} ✓`
-                                  : t(lang, 'elfLoadBasins')}
-                              </span>
+                              <Download size={12} />
+                              <span>{t(lang, 'elfExportCube')}</span>
                             </button>
-                            <input
-                              ref={basinInputRef}
-                              type="file"
-                              accept=".cube,.cub,.txt"
-                              style={{ display: 'none' }}
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) onLoadElfBasinCube(file);
-                                e.target.value = '';
-                              }}
-                            />
-                          </>
-                        )}
+                          )}
+                        </div>
                       </>
                     ) : (
                       <div className="color-pair">
@@ -1086,6 +1142,21 @@ export function LeftToolsSidebar({
                                 onClick={() => onChangeSettings({ elfSliceAxis: ax })}
                               >
                                 {ax.toUpperCase()}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="kv-row esp-mode-row">
+                          <span>{t(lang, 'elfSlicePalette')}</span>
+                          <div className="seg-group">
+                            {(['rainbow', 'viridis', 'grayscale'] as const).map((pal) => (
+                              <button
+                                key={pal}
+                                type="button"
+                                className={`seg-btn ${(settings.elfSlicePalette ?? 'rainbow') === pal ? 'active' : ''}`}
+                                onClick={() => onChangeSettings({ elfSlicePalette: pal })}
+                              >
+                                {t(lang, pal === 'rainbow' ? 'elfPalRainbow' : pal === 'viridis' ? 'elfPalViridis' : 'elfPalGray')}
                               </button>
                             ))}
                           </div>

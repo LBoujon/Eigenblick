@@ -1141,7 +1141,7 @@ export class MoleculeScene {
 
   public updateSettings(settings: RenderSettings) {
     const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}|${this.settings.elfColorMode}`;
-    const prevSliceKey = `${this.settings.showElfSlice}|${this.settings.elfSliceAxis}|${this.settings.elfSliceOffset}`;
+    const prevSliceKey = `${this.settings.showElfSlice}|${this.settings.elfSliceAxis}|${this.settings.elfSliceOffset}|${this.settings.elfSlicePalette ?? 'rainbow'}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}`;
     const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${Boolean(this.settings.studioShadows)}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
     const prevPr = this.settings.renderPixelRatio;
@@ -1175,7 +1175,7 @@ export class MoleculeScene {
       this.updateIsosurfaceAppearance();
     }
 
-    const newSliceKey = `${settings.showElfSlice}|${settings.elfSliceAxis}|${settings.elfSliceOffset}`;
+    const newSliceKey = `${settings.showElfSlice}|${settings.elfSliceAxis}|${settings.elfSliceOffset}|${settings.elfSlicePalette ?? 'rainbow'}|${settings.canvasBgId}|${settings.canvasBgOverride}`;
     if (prevSliceKey !== newSliceKey) {
       this.rebuildElfSlice();
     }
@@ -2065,13 +2065,14 @@ export class MoleculeScene {
     }
 
     const rgba = new Uint8Array(nu * nv * 4);
+    const palette = this.settings.elfSlicePalette ?? 'rainbow';
     let ptr = 0;
     for (let iv = 0; iv < nv; iv += 1) {
       const v = iv / (nv - 1);
       for (let iu = 0; iu < nu; iu += 1) {
         const u = iu / (nu - 1);
         const val = sampleUV(u, v);
-        let [r, g, b] = elfValueToRgb(val);
+        let [r, g, b] = elfValueToRgb(val, palette);
         // Subtle contour lines at classic ELF milestones (0.50 electron gas & 0.80 localization)
         if (Math.abs(val - 0.8) < 0.012) {
           r = Math.round(r * 0.45 + 255 * 0.55);
@@ -2452,6 +2453,45 @@ export class MoleculeScene {
           ctx.fillText(label, (x1 + x2) / 2, y - 7);
           ctx.restore();
         }
+      }
+
+      if (
+        this.settings.showIso &&
+        this.cube &&
+        (this.cube.kind === 'esp-mapped' || this.cube.kind === 'esp-lobes')
+      ) {
+        const isPauling = this.cube.title.includes('Pauling');
+        const isExactRho = this.cube.title.includes('exact ρ');
+        const espNote =
+          this.cube.kind === 'esp-mapped'
+            ? isExactRho
+              ? isPauling
+                ? 'Approx. ESP (Pauling point charges · exact ρ surface)'
+                : 'Approx. ESP (point charges · exact ρ surface)'
+              : isPauling
+                ? 'Approx. ESP (Pauling point charges · promolecular envelope)'
+                : 'Approx. ESP (point charges · promolecular envelope)'
+            : isPauling
+              ? 'Approx. ESP (Pauling point charges)'
+              : 'Approx. ESP (point charges)';
+        ctx.save();
+        ctx.scale(scale, scale);
+        ctx.font = '600 11px "DM Sans", sans-serif';
+        const tw = ctx.measureText(espNote).width + 16;
+        const px = 16;
+        const py = baseH - 34;
+        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.88)' : 'rgba(15, 23, 42, 0.86)';
+        ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(248, 250, 252, 0.18)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, tw, 22, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isLight ? '#334155' : '#e2e8f0';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(espNote, px + 8, py + 11);
+        ctx.restore();
       }
     }
 

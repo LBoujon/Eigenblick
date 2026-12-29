@@ -13,10 +13,30 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
   const shells: GtoShell[] = [];
   const mos: MolecularOrbital[] = [];
   let sphericalD = false;
+  let sphericalF = false;
+  let sphericalG = false;
 
   // Detect spherical markers anywhere in header
+  // In Molden spec, [5D] implies 5D+7F unless [10F] / [5D10F] is explicitly stated; [9G] enables 9G.
   for (const l of lines) {
-    if (/^\s*\[(5D|5D7F|5D10F)\]/i.test(l)) sphericalD = true;
+    if (/^\s*\[5D10F\]/i.test(l)) {
+      sphericalD = true;
+      sphericalF = false;
+    } else if (/^\s*\[5D7F\]/i.test(l)) {
+      sphericalD = true;
+      sphericalF = true;
+    } else if (/^\s*\[5D\]/i.test(l)) {
+      sphericalD = true;
+      sphericalF = true;
+    } else if (/^\s*\[7F\]/i.test(l)) {
+      sphericalF = true;
+    } else if (/^\s*\[10F\]/i.test(l)) {
+      sphericalF = false;
+    } else if (/^\s*\[9G\]/i.test(l)) {
+      sphericalG = true;
+    } else if (/^\s*\[15G\]/i.test(l)) {
+      sphericalG = false;
+    }
   }
 
   let section = '';
@@ -71,8 +91,14 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
             break;
           }
           if (sl.startsWith('[')) break;
-          const shHdr = sl.match(/^(s|p|d|sp)\s+(\d+)/i);
+          const shHdr = sl.match(/^(s|p|d|f|g|sp)\s+(\d+)/i);
           if (!shHdr) {
+            const unsupportedHdr = sl.match(/^([h-z])\s+(\d+)/i);
+            if (unsupportedHdr) {
+              throw new Error(
+                `Unsupported angular momentum shell '${unsupportedHdr[1].toUpperCase()}' in .molden file (supported: S, P, SP, D, F, G).`,
+              );
+            }
             i += 1;
             continue;
           }
@@ -97,7 +123,7 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
               atomIndex,
               type: shType,
               primitives,
-              isSpherical: shType === 'D' ? sphericalD : false,
+              isSpherical: shType === 'D' ? sphericalD : shType === 'F' ? sphericalF : shType === 'G' ? sphericalG : false,
             });
           }
         }

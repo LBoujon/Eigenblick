@@ -85,7 +85,7 @@ interface RightInfoSidebarProps {
   onChangeOverlayColor?: (color: string) => void;
   onSelectMo?: (moIndex: number, gridSize: number) => void;
   onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode) => void;
-  onEvaluateElf?: (gridSize: number) => void;
+  onEvaluateElf?: (gridSize: number, forceRecompute?: boolean) => void;
   onChangeEspMode?: (mode: EspDisplayMode, gridSize: number) => void;
   onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
   onNotify?: (msg: string) => void;
@@ -247,6 +247,7 @@ export function RightInfoSidebar({
   const [editingMeasText, setEditingMeasText] = useState('');
   const [openWheelMeasId, setOpenWheelMeasId] = useState<string | null>(null);
   const [moGridSize, setMoGridSize] = useState<number>(28);
+  const [moSpinFilter, setMoSpinFilter] = useState<'all' | 'Alpha' | 'Beta'>('all');
   const [openSec, setOpenSec] = useState({
     summary: true,
     analytics: false,
@@ -266,12 +267,13 @@ export function RightInfoSidebar({
   const stereo = useMemo(() => analyzeStereochemistry(atoms, customBonds), [atoms, customBonds]);
   const hasStereo = stereo.chiralCenters.length > 0 || stereo.doubleBonds.length > 0;
   const hasCharges = atoms.some((a) => a.charge !== undefined && Number.isFinite(a.charge) && a.charge !== 0);
+  const canEvaluateEsp = hasCharges || (atoms.length >= 2 && Boolean(orbitalBasis && orbitalBasis.mos.length > 0));
   const hasOrbitalsOrEsp = Boolean((orbitalBasis && orbitalBasis.mos.length > 0) || hasCharges);
   const espActive = Boolean(
     settings.showIso &&
       (dataset.cube?.kind === 'esp-mapped' ||
         dataset.cube?.kind === 'esp-lobes' ||
-        dataset.cube?.title.startsWith('ESP ('))
+        dataset.cube?.title.startsWith('ESP'))
   );
   const elfActive = Boolean(settings.showIso && dataset.cube?.kind === 'elf');
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
@@ -836,7 +838,7 @@ export function RightInfoSidebar({
             {openSec.orbitals && (
               <div className="section-body">
                 <div className="mode-controls">
-                  {hasCharges && onEvaluateEsp && (
+                  {canEvaluateEsp && onEvaluateEsp && (
                     <button
                       type="button"
                       className={`btn-soft sm${espActive ? ' active' : ''}`}
@@ -862,7 +864,11 @@ export function RightInfoSidebar({
                       className="tool-select"
                       style={{ height: 24, padding: '0 6px', fontSize: '0.72rem' }}
                       value={moGridSize}
-                      onChange={(e) => setMoGridSize(Number(e.target.value))}
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        setMoGridSize(next);
+                        if (elfActive && onEvaluateElf) onEvaluateElf(next, true);
+                      }}
                     >
                       <option value={22}>22³</option>
                       <option value={28}>28³</option>
@@ -871,7 +877,7 @@ export function RightInfoSidebar({
                   </label>
                 </div>
 
-                {hasCharges && (
+                {canEvaluateEsp && (
                   <div className="kv-row esp-mode-row">
                     <span>{t(lang, 'espModeLabel')}</span>
                     <div className="seg-group">
@@ -893,30 +899,58 @@ export function RightInfoSidebar({
                   </div>
                 )}
 
-                {orbitalBasis && orbitalBasis.mos.length > 0 && onSelectMo && (
-                  <div className="item-list" style={{ maxHeight: 190 }}>
-                    {orbitalBasis.mos.map((mo, idx) => {
-                      const tag = formatMoTag(idx, orbitalBasis.homoIndex);
-                      const isFrontier = tag === 'HOMO' || tag === 'LUMO';
-                      const active = dataset.cube?.title.startsWith(`${tag} (MO ${mo.index},`);
-                      const eEv = mo.energyHa * HARTREE_TO_EV;
-                      return (
-                        <button
-                          key={`${mo.index}-${mo.spin ?? 'A'}`}
-                          type="button"
-                          className={`list-row ${active ? 'active' : ''}`}
-                          onClick={() => onSelectMo(idx, moGridSize)}
-                        >
-                          <span className="row-idx" style={isFrontier ? { color: 'var(--accent)', fontWeight: 700 } : undefined}>
-                            {tag}
-                          </span>
-                          <span className="row-freq">{eEv.toFixed(2)} eV</span>
-                          <span className="row-sub">occ {mo.occ.toFixed(0)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {orbitalBasis && orbitalBasis.mos.length > 0 && onSelectMo && (() => {
+                  const hasBetaMos = orbitalBasis.mos.some((m) => m.spin === 'Beta');
+                  const indexedMos = orbitalBasis.mos
+                    .map((mo, idx) => ({ mo, idx }))
+                    .filter(({ mo }) => {
+                      if (!hasBetaMos || moSpinFilter === 'all') return true;
+                      return (mo.spin === 'Beta' ? 'Beta' : 'Alpha') === moSpinFilter;
+                    });
+                  return (
+                    <>
+                      {hasBetaMos && (
+                        <div className="kv-row esp-mode-row">
+                          <span>Spin (UHF)</span>
+                          <div className="seg-group">
+                            {(['all', 'Alpha', 'Beta'] as const).map((sp) => (
+                              <button
+                                key={sp}
+                                type="button"
+                                className={`seg-btn ${moSpinFilter === sp ? 'active' : ''}`}
+                                onClick={() => setMoSpinFilter(sp)}
+                              >
+                                {sp === 'all' ? 'α+β' : sp === 'Alpha' ? 'α' : 'β'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      <div className="item-list" style={{ maxHeight: 190 }}>
+                        {indexedMos.map(({ mo, idx }) => {
+                          const tag = formatMoTag(idx, orbitalBasis.homoIndex, orbitalBasis.mos);
+                          const isFrontier = tag === 'HOMO' || tag === 'LUMO' || tag === 'HOMOα' || tag === 'LUMOα' || tag === 'HOMOβ' || tag === 'LUMOβ';
+                          const active = dataset.cube?.title.startsWith(`${tag} (MO ${mo.index},`);
+                          const eEv = mo.energyHa * HARTREE_TO_EV;
+                          return (
+                            <button
+                              key={`${mo.index}-${mo.spin ?? 'A'}-${idx}`}
+                              type="button"
+                              className={`list-row ${active ? 'active' : ''}`}
+                              onClick={() => onSelectMo(idx, moGridSize)}
+                            >
+                              <span className="row-idx" style={isFrontier ? { color: 'var(--accent)', fontWeight: 700 } : undefined}>
+                                {tag}
+                              </span>
+                              <span className="row-freq">{eEv.toFixed(2)} eV</span>
+                              <span className="row-sub">occ {mo.occ.toFixed(0)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             )}
           </section>

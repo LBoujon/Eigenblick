@@ -57,6 +57,13 @@ def find_browser() -> str | None:
     ):
         if Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
+    pw_cache = Path.home() / ".cache" / "ms-playwright"
+    if pw_cache.is_dir():
+        for pattern in ("chromium-*/chrome-linux64/chrome", "chromium-*/chrome-linux/chrome"):
+            matches = sorted(pw_cache.glob(pattern), reverse=True)
+            for match in matches:
+                if match.is_file() and os.access(match, os.X_OK):
+                    return str(match)
     return None
 
 

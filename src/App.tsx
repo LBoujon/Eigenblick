@@ -46,10 +46,12 @@ import {
   classifyElfBasinCube,
   evaluateEspGrid,
   evaluateEspMappedGrid,
+  evaluateEspOnExactDensityGrid,
   evaluateMoGrid,
   formatMoTag,
+  integrateElfBasinPopulations,
 } from './chemistry/moEvaluator';
-import { parseCubeVolume } from './parsers/cubeParser';
+import { formatCubeFile, parseCubeVolume } from './parsers/cubeParser';
 import { BottomDrawer } from './components/BottomDrawer';
 import { ChartExportModal } from './components/ChartExportModal';
 import { CompChemModal } from './components/CompChemModal';
@@ -140,6 +142,7 @@ const INITIAL_SETTINGS: RenderSettings = {
   showElfSlice: false,
   elfSliceAxis: 'xy',
   elfSliceOffset: 0.5,
+  elfSlicePalette: 'rainbow',
   showModeVectors: false,
   modeAmplitude: 1.0,
   modeSpeed: 1.0,
@@ -817,6 +820,7 @@ export default function App() {
       if (!entry) return;
       const ds = entry.load();
       openDocInWorkspace(docFromDataset(ds, entry.initialFrameIndex ?? 0));
+      if (demoId === 'pna') setDrawerTab('uv');
       setToolMode('orbit');
       setActiveView('viewer');
     },
@@ -1667,12 +1671,15 @@ export default function App() {
     (gridSize: number, mode: EspDisplayMode) => {
       try {
         if (mode === 'mapped') {
-          const cube = evaluateEspMappedGrid(atoms, gridSize);
+          const useExactRho = Boolean(dataset.orbitalBasis && dataset.orbitalBasis.mos.length > 0);
+          const cube = useExactRho
+            ? evaluateEspOnExactDensityGrid(dataset.orbitalBasis!, atoms, gridSize)
+            : evaluateEspMappedGrid(atoms, gridSize);
           setDataset((prev) => ({ ...prev, cube }));
           handleChangeSettings({
             espDisplayMode: 'mapped',
             showIso: true,
-            isoValue: 0.26,
+            isoValue: useExactRho ? 0.002 : 0.26,
           });
         } else {
           const cube = evaluateEspGrid(atoms, gridSize);
@@ -1729,10 +1736,14 @@ export default function App() {
   );
 
   const handleEvaluateElf = useCallback(
-    async (gridSize = 28) => {
+    async (gridSize = 28, forceRecompute = false) => {
       if (!dataset.orbitalBasis) return;
-      if (settings.showIso && dataset.cube?.kind === 'elf') {
+      if (!forceRecompute && settings.showIso && dataset.cube?.kind === 'elf' && dataset.cube.nx === gridSize) {
         handleChangeSettings({ showIso: false, showElfSlice: false });
+        return;
+      }
+      if (!forceRecompute && !settings.showIso && dataset.cube?.kind === 'elf' && dataset.cube.nx === gridSize) {
+        handleChangeSettings({ showIso: true });
         return;
       }
       showToast(t(lang, 'elfComputingToast'));
@@ -1749,7 +1760,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [dataset.orbitalBasis, dataset.cube?.kind, settings.showIso, atoms, handleChangeSettings, showToast, lang]
+    [dataset.orbitalBasis, dataset.cube?.kind, dataset.cube?.nx, settings.showIso, atoms, handleChangeSettings, showToast, lang]
   );
 
   const handleLoadElfBasinCube = useCallback(
@@ -1762,12 +1773,16 @@ export default function App() {
         const elfBasinData = classifyElfBasinCube(atoms, currentCube, basinCube);
         setDataset((prev) => {
           if (!prev.cube || prev.cube.kind !== 'elf') return prev;
+          const elfBasinSummary = prev.cube.elfDensityData
+            ? integrateElfBasinPopulations(prev.cube, elfBasinData, prev.cube.elfDensityData)
+            : prev.cube.elfBasinSummary;
           return {
             ...prev,
             cube: {
               ...prev.cube,
               elfBasinData,
               elfBasinSource: 'cube',
+              elfBasinSummary,
             },
           };
         });
@@ -1782,6 +1797,25 @@ export default function App() {
     },
     [dataset.cube, atoms, handleChangeSettings, showToast, lang]
   );
+
+  const handleExportElfCube = useCallback(() => {
+    const currentCube = dataset.cube;
+    if (!currentCube) return;
+    const text = formatCubeFile(currentCube);
+    const base = (dataset.name || 'molecule')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'molecule';
+    const fileName = `${base}_${currentCube.kind === 'elf' ? 'elf' : 'vol'}.cube`;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`${t(lang, 'elfExportedToast')}: ${fileName}`);
+  }, [dataset.cube, dataset.name, showToast, lang]);
 
   const handleExportBackup = useCallback(() => {
     const payload = {
@@ -2017,6 +2051,7 @@ export default function App() {
                 onFocusAtom={handleFocusAtom}
                 onRotateSelectedBond={handleRotateSelectedBond}
                 onLoadElfBasinCube={handleLoadElfBasinCube}
+                onExportElfCube={handleExportElfCube}
               />
             ) : (
               <button

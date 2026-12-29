@@ -87,7 +87,7 @@ export function serializeProjectDoc(doc: ProjectDoc, stripCube = false): Record<
   const { rawText: _raw, cube, ...restDs } = ds;
   const serDs: Record<string, unknown> = { ...restDs };
   if (cube && !stripCube) {
-    const { data, espColorData, elfBasinData, ...restCube } = cube;
+    const { data, espColorData, elfBasinData, elfDensityData: _rho, ...restCube } = cube;
     serDs.cube = {
       ...restCube,
       dataB64: float32ToB64(data),

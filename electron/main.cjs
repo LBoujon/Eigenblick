@@ -5,7 +5,22 @@ const path = require('path');
 app.setName('Eigenblick');
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('disable-features', 'Vulkan,DefaultANGLEVulkan,VulkanFromANGLE');
-  app.commandLine.appendSwitch('use-angle', 'gl');
+  const isWsl = Boolean(process.env.WSL_DISTRO_NAME);
+  if (process.env.EIGENBLICK_SW_GL === '1') {
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+    app.commandLine.appendSwitch('disable-gpu-sandbox');
+    app.commandLine.appendSwitch('use-gl', 'angle');
+    app.commandLine.appendSwitch('use-angle', 'swiftshader');
+    app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+  } else if (isWsl) {
+    // Let WSLg use its native Wayland/Mesa GPU driver without forcing --use-angle=gl
+    app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
+    app.commandLine.appendSwitch('disable-gpu-sandbox');
+    app.commandLine.appendSwitch('enable-webgl');
+    app.commandLine.appendSwitch('ignore-gpu-blocklist');
+  } else {
+    app.commandLine.appendSwitch('use-angle', 'gl');
+  }
   if (typeof app.setDesktopName === 'function') {
     app.setDesktopName('eigenblick.desktop');
   }
@@ -235,8 +250,18 @@ function createWindow() {
   if (saved.maximized) win.maximize();
 
   win.once('ready-to-show', () => win.show());
+  const showFallbackTimer = setTimeout(() => {
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+  }, 4000);
   win.on('closed', () => {
+    clearTimeout(showFallbackTimer);
     if (mainWindow === win) mainWindow = null;
+  });
+  win.on('unresponsive', () => {
+    console.warn('[Eigenblick] Renderer became unresponsive.');
+  });
+  win.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[Eigenblick] Renderer process gone:', details);
   });
   win.on('resize', () => {
     if (!win.isMaximized()) win.__normalBounds = win.getBounds();
@@ -260,6 +285,15 @@ function createWindow() {
 
   const devUrl = process.env.EIGENBLICK_DEV_URL;
   if (devUrl) {
+    win.webContents.once('did-fail-load', (_event, errorCode, errorDescription) => {
+      console.error(`[Eigenblick] Failed to load dev URL ${devUrl} (${errorCode}: ${errorDescription}). Make sure 'npm run dev' is running, or use 'npm run desktop'.`);
+      const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+      if (fs.existsSync(distIndex)) {
+        win.loadFile(distIndex);
+      } else {
+        win.show();
+      }
+    });
     win.loadURL(devUrl);
   } else {
     win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));

@@ -224,6 +224,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   }, [toolMode]);
 
   useEffect(() => {
+    sceneRef.current?.setCube(cube);
+  }, [cube]);
+
+  useEffect(() => {
     const shouldFit = lastFitKeyRef.current !== fitKey;
     lastFitKeyRef.current = fitKey;
     sceneRef.current?.setGeometry(atoms, dipoleVector, shouldFit, bondsOverride);
@@ -232,10 +236,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   useEffect(() => {
     sceneRef.current?.setOverlayAtoms(overlayAtoms, overlayColor);
   }, [overlayAtoms, overlayColor]);
-
-  useEffect(() => {
-    sceneRef.current?.setCube(cube);
-  }, [cube]);
 
   useEffect(() => {
     sceneRef.current?.setSelectedAtoms(selectedAtoms);
@@ -670,8 +670,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
                           ? 'demoScanDesc'
                           : demo.id === 'elf'
                             ? 'demoElfDesc'
-                            : 'demoCubeDesc';
-                    const Icon = demo.id === 'sn2' ? Activity : demo.id === 'scan' ? TrendingUp : demo.id === 'elf' ? Sparkles : Waves;
+                            : demo.id === 'pna'
+                              ? 'demoPnaDesc'
+                              : 'demoCubeDesc';
+                    const Icon = demo.id === 'sn2' ? Activity : demo.id === 'scan' ? TrendingUp : demo.id === 'elf' ? Sparkles : demo.id === 'pna' ? Activity : Waves;
                     return (
                       <button
                         key={demo.id}
@@ -706,6 +708,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
             <span>0.000</span>
             <span>+{cube.espColorRange[1].toFixed(3)}</span>
           </div>
+          <div className="esp-colorbar-note">
+            {cube.title.includes('exact ρ')
+              ? (cube.title.includes('Pauling') ? t(lang, 'espExactRhoPaulingNote') : t(lang, 'espExactRhoPointNote'))
+              : (cube.title.includes('Pauling') ? t(lang, 'espApproxPaulingNote') : t(lang, 'espApproxPointNote'))}
+          </div>
         </div>
       )}
 
@@ -719,7 +726,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           </div>
           {settings.showElfSlice && (
             <>
-              <div className="esp-colorbar-bar elf-bar" />
+              <div className={`esp-colorbar-bar elf-bar elf-bar-${settings.elfSlicePalette ?? 'rainbow'}`} />
               <div className="esp-colorbar-ticks mono-sm">
                 <span>0.00</span>
                 <span>0.50</span>

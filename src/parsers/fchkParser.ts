@@ -43,6 +43,10 @@ function fchkShellType(code: number): { type: GtoShellType; isSpherical: boolean
     case -1: return { type: 'SP', isSpherical: false };
     case 2: return { type: 'D', isSpherical: false };
     case -2: return { type: 'D', isSpherical: true };
+    case 3: return { type: 'F', isSpherical: false };
+    case -3: return { type: 'F', isSpherical: true };
+    case 4: return { type: 'G', isSpherical: false };
+    case -4: return { type: 'G', isSpherical: true };
     default: return null;
   }
 }
@@ -55,6 +59,7 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
   const charge = readScalarInt(lines, 'Charge');
   const multiplicity = readScalarInt(lines, 'Multiplicity');
   const nAlpha = readScalarInt(lines, 'Number of alpha electrons') ?? 0;
+  const nBeta = readScalarInt(lines, 'Number of beta electrons') ?? 0;
   const totalEnergy = readScalarFloat(lines, 'Total Energy');
 
   const atomicNums = readArray(lines, 'Atomic numbers');
@@ -89,7 +94,13 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
 
   for (let s = 0; s < shellTypes.length; s += 1) {
     const nPrim = Math.trunc(primsPerShell[s] ?? 0);
-    const info = fchkShellType(Math.trunc(shellTypes[s]));
+    const rawCode = Math.trunc(shellTypes[s]);
+    const info = fchkShellType(rawCode);
+    if (!info) {
+      throw new Error(
+        `Unsupported shell type code ${rawCode} in .fchk file (supported: S, P, SP, D, F, G).`,
+      );
+    }
     const atomIndex = Math.trunc(shellToAtom[s] ?? 1) - 1;
     const primitives: GtoPrimitive[] = [];
     for (let p = 0; p < nPrim; p += 1) {
@@ -101,7 +112,7 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
       });
     }
     primCursor += nPrim;
-    if (info && primitives.length > 0) {
+    if (primitives.length > 0) {
       if (info.type === 'D' && info.isSpherical) sphericalD = true;
       shells.push({ atomIndex, type: info.type, primitives, isSpherical: info.isSpherical });
     }
@@ -109,11 +120,14 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
 
   const alphaE = readArray(lines, 'Alpha Orbital Energies');
   const alphaMoRaw = readArray(lines, 'Alpha MO coefficients');
+  const betaE = readArray(lines, 'Beta Orbital Energies');
+  const betaMoRaw = readArray(lines, 'Beta MO coefficients');
   const nBasis = alphaE.length;
   const mos: MolecularOrbital[] = [];
+  const hasUnrestrictedBeta = betaE.length === nBasis && betaMoRaw.length >= nBasis * nBasis;
 
   if (nBasis > 0 && alphaMoRaw.length >= nBasis * nBasis) {
-    const isClosedShell = multiplicity === 1 || multiplicity === undefined;
+    const isClosedShell = !hasUnrestrictedBeta && (multiplicity === 1 || multiplicity === undefined);
     for (let m = 0; m < nBasis; m += 1) {
       const occ = m < nAlpha ? (isClosedShell ? 2 : 1) : 0;
       mos.push({
@@ -124,9 +138,21 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
         coeffs: alphaMoRaw.slice(m * nBasis, (m + 1) * nBasis),
       });
     }
+    if (hasUnrestrictedBeta) {
+      for (let m = 0; m < nBasis; m += 1) {
+        const occ = m < nBeta ? 1 : 0;
+        mos.push({
+          index: m + 1,
+          energyHa: betaE[m],
+          occ,
+          spin: 'Beta',
+          coeffs: betaMoRaw.slice(m * nBasis, (m + 1) * nBasis),
+        });
+      }
+    }
   }
 
-  const homoIndex = nAlpha > 0 && nAlpha <= mos.length ? nAlpha - 1 : undefined;
+  const homoIndex = nAlpha > 0 && nAlpha <= nBasis ? nAlpha - 1 : undefined;
   const orbitalBasis: OrbitalBasis | undefined =
     shells.length > 0 && mos.length > 0
       ? { shells, mos, homoIndex, sphericalD }

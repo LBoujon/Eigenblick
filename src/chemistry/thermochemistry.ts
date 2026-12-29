@@ -110,6 +110,54 @@ export function computeBoltzmannComparison(
   }));
 }
 
+export type BoltzmannWarningCode = 'formula-mismatch' | 'method-mismatch' | 'gibbs-temp-mismatch';
+
+export interface BoltzmannWarning {
+  code: BoltzmannWarningCode;
+  details: string[];
+}
+
+/**
+ * Checks physical validity of a multi-structure Boltzmann comparison:
+ *  - Formula mismatch (structures are not isomers/conformers)
+ *  - Level of theory / method mismatch (energies cannot be subtracted across different functionals/basis sets)
+ *  - Temperature mismatch when Gibbs free energies G (computed in the log at 298.15 K) are re-weighted at T != 298.15 K
+ */
+export function analyzeBoltzmannWarnings(
+  rows: ComparisonRow[],
+  temperatureK = 298.15,
+): BoltzmannWarning[] {
+  const warnings: BoltzmannWarning[] = [];
+  const activeRows = rows.filter((r) => r.scfEnergy !== undefined || r.gibbsFreeEnergy !== undefined);
+  if (activeRows.length < 2) return warnings;
+
+  const formulas = Array.from(new Set(activeRows.map((r) => r.formula).filter((f) => f && f !== '—')));
+  if (formulas.length > 1) {
+    warnings.push({ code: 'formula-mismatch', details: formulas });
+  }
+
+  const methods = Array.from(
+    new Set(
+      activeRows
+        .map((r) => r.method.trim().replace(/\s+/g, ' '))
+        .filter((m) => m && m !== '—'),
+    ),
+  );
+  if (methods.length > 1) {
+    warnings.push({ code: 'method-mismatch', details: methods });
+  }
+
+  const usesG = activeRows.some((r) => r.boltzmannSource === 'G');
+  if (usesG && Math.abs(temperatureK - 298.15) > 0.5) {
+    warnings.push({
+      code: 'gibbs-temp-mismatch',
+      details: [`${temperatureK.toFixed(2)} K`],
+    });
+  }
+
+  return warnings;
+}
+
 export function formatComparisonCsv(rows: ComparisonRow[], unit: EnergyUnit, temperatureK: number): string {
   const u = energyUnitSuffix(unit);
   const header = `Structure,Formula,Method,E_SCF (Ha),H (Ha),G (Ha),dE (${u}),dH (${u}),dG (${u}),Boltzmann @ ${temperatureK}K (%),Imaginary Freqs`;

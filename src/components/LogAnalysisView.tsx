@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
 import {
+  analyzeBoltzmannWarnings,
   computeBoltzmannComparison,
   convertHartreeDelta,
   energyUnitSuffix,
@@ -517,6 +518,10 @@ export function LogAnalysisView({
   const comparisonRows = useMemo(
     () => (canCompare ? computeBoltzmannComparison(allProjects, compareTempK) : []),
     [canCompare, allProjects, compareTempK]
+  );
+  const boltzmannWarnings = useMemo(
+    () => analyzeBoltzmannWarnings(comparisonRows, compareTempK),
+    [comparisonRows, compareTempK]
   );
 
   // Reset inline XYZ edit & raw jump index when dataset/frame changes
@@ -1877,6 +1882,22 @@ export function LogAnalysisView({
                 )}
               </div>
             </div>
+            {boltzmannWarnings.length > 0 && (
+              <div className="boltz-warn-list" role="alert">
+                {boltzmannWarnings.map((w) => (
+                  <div key={w.code} className="boltz-warn-item">
+                    <AlertTriangle size={14} />
+                    <span>
+                      {w.code === 'formula-mismatch'
+                        ? `${t(lang, 'boltzWarnFormula')} (${w.details.join(' vs ')})`
+                        : w.code === 'method-mismatch'
+                          ? `${t(lang, 'boltzWarnMethod')} (${w.details.join(' vs ')})`
+                          : t(lang, 'boltzWarnGibbsTemp')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {compareViewMode === 'diagram' ? (
               <ReactionProfilePanel
                 lang={lang}

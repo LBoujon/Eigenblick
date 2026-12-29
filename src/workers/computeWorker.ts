@@ -84,6 +84,13 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
       ) {
         transfers.push(result.elfBasinData.buffer);
       }
+      if (
+        result.elfDensityData &&
+        result.elfDensityData.buffer instanceof ArrayBuffer &&
+        result.elfDensityData.buffer !== result.data.buffer
+      ) {
+        transfers.push(result.elfDensityData.buffer);
+      }
       ctx.postMessage(reply, transfers);
     }
   } catch (err) {

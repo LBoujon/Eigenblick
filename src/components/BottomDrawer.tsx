@@ -23,6 +23,7 @@ import {
 } from '../export/chartSvg';
 import { downloadCsv, downloadSvg, sanitizeFilename } from '../export/dataExport';
 import { t } from '../i18n';
+import { TheodorePanel } from './TheodorePanel';
 import type { ChemDataset, DrawerTab, EnergyUnit, Lang } from '../types';
 
 interface BottomDrawerProps {
@@ -1004,58 +1005,67 @@ export function BottomDrawer({
             </div>
           )}
 
-          {/* UV-Vis TD-DFT SVG */}
+          {/* UV-Vis TD-DFT SVG (+ optional TheoDORE Donor-Acceptor panel) */}
           {activeTab === 'uv' && uvData && (
-            <div className="chart-stage">
-              <div className="chart-readout">
-                {hoverUvIdx !== null && uvData.states[hoverUvIdx] && (
-                  <span className="mono-sm">
-                    S{uvData.states[hoverUvIdx].state} · {uvData.states[hoverUvIdx].wavelengthNm.toFixed(1)} nm · f = {uvData.states[hoverUvIdx].oscillatorStrength.toFixed(4)}
-                  </span>
-                )}
+            <div className={dataset.theodoreData ? 'uv-theo-split' : 'chart-stage'}>
+              <div className={dataset.theodoreData ? 'chart-stage uv-theo-chart' : ''}>
+                <div className="chart-readout">
+                  {hoverUvIdx !== null && uvData.states[hoverUvIdx] && (
+                    <span className="mono-sm">
+                      S{uvData.states[hoverUvIdx].state} · {uvData.states[hoverUvIdx].wavelengthNm.toFixed(1)} nm · f = {uvData.states[hoverUvIdx].oscillatorStrength.toFixed(4)}
+                    </span>
+                  )}
+                </div>
+
+                <svg
+                  className="chart-svg"
+                  viewBox={`0 0 ${CHART_W} ${CHART_H}`}
+                  preserveAspectRatio="none"
+                  onMouseLeave={() => setHoverUvIdx(null)}
+                >
+                  {uvData.xTicks.map((wl, i) => {
+                    const x = uvData.xToPx(wl);
+                    return (
+                      <g key={i}>
+                        <line x1={x} y1={PAD.top} x2={x} y2={PAD.top + PLOT_H} className="chart-grid-line" />
+                        <text x={x} y={PAD.top + PLOT_H + 17} textAnchor="middle" className="chart-tick">
+                          {Math.round(wl)} nm
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  <line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} className="chart-axis" />
+                  <line x1={PAD.left} y1={PAD.top + PLOT_H} x2={CHART_W - PAD.right} y2={PAD.top + PLOT_H} className="chart-axis" />
+
+                  <path d={uvData.pathD} fill="none" stroke="var(--accent)" strokeWidth={2} />
+
+                  {uvData.states.map((s, idx) => {
+                    const x = uvData.xToPx(s.wavelengthNm);
+                    const y = uvData.yToPx(s.oscillatorStrength);
+                    const isHovered = hoverUvIdx === idx;
+                    return (
+                      <g key={s.state} onMouseEnter={() => setHoverUvIdx(idx)}>
+                        <rect x={x - 7} y={PAD.top} width={14} height={PLOT_H} fill="transparent" />
+                        <line
+                          x1={x}
+                          y1={PAD.top + PLOT_H}
+                          x2={x}
+                          y2={y}
+                          className={`ir-stick ${isHovered ? 'active' : ''}`}
+                        />
+                      </g>
+                    );
+                  })}
+                </svg>
               </div>
-
-              <svg
-                className="chart-svg"
-                viewBox={`0 0 ${CHART_W} ${CHART_H}`}
-                preserveAspectRatio="none"
-                onMouseLeave={() => setHoverUvIdx(null)}
-              >
-                {uvData.xTicks.map((wl, i) => {
-                  const x = uvData.xToPx(wl);
-                  return (
-                    <g key={i}>
-                      <line x1={x} y1={PAD.top} x2={x} y2={PAD.top + PLOT_H} className="chart-grid-line" />
-                      <text x={x} y={PAD.top + PLOT_H + 17} textAnchor="middle" className="chart-tick">
-                        {Math.round(wl)} nm
-                      </text>
-                    </g>
-                  );
-                })}
-
-                <line x1={PAD.left} y1={PAD.top} x2={PAD.left} y2={PAD.top + PLOT_H} className="chart-axis" />
-                <line x1={PAD.left} y1={PAD.top + PLOT_H} x2={CHART_W - PAD.right} y2={PAD.top + PLOT_H} className="chart-axis" />
-
-                <path d={uvData.pathD} fill="none" stroke="var(--accent)" strokeWidth={2} />
-
-                {uvData.states.map((s, idx) => {
-                  const x = uvData.xToPx(s.wavelengthNm);
-                  const y = uvData.yToPx(s.oscillatorStrength);
-                  const isHovered = hoverUvIdx === idx;
-                  return (
-                    <g key={s.state} onMouseEnter={() => setHoverUvIdx(idx)}>
-                      <rect x={x - 7} y={PAD.top} width={14} height={PLOT_H} fill="transparent" />
-                      <line
-                        x1={x}
-                        y1={PAD.top + PLOT_H}
-                        x2={x}
-                        y2={y}
-                        className={`ir-stick ${isHovered ? 'active' : ''}`}
-                      />
-                    </g>
-                  );
-                })}
-              </svg>
+              {dataset.theodoreData && (
+                <TheodorePanel
+                  lang={lang}
+                  atoms={dataset.frames[Math.min(frameIndex, Math.max(0, dataset.frames.length - 1))]?.atoms ?? []}
+                  dataset={dataset}
+                />
+              )}
             </div>
           )}
 
