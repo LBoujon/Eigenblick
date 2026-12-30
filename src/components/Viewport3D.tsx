@@ -44,11 +44,20 @@ import type {
   VibrationalMode,
 } from '../types';
 
+export interface CameraPose {
+  pos: Vec3;
+  target: Vec3;
+  up: Vec3;
+  zoom?: number;
+}
+
 export interface Viewport3DHandle {
   exportPng: (opts: ExportOptions) => string | null;
   exportGif: (mode: GifExportMode, trajFrames?: Atom[][]) => Uint8Array | null;
   fitView: () => void;
   focusAtom: (idx: number) => void;
+  getCameraPose: () => CameraPose | null;
+  setCameraPose: (pose: CameraPose) => void;
 }
 
 interface Viewport3DProps {
@@ -79,6 +88,7 @@ interface Viewport3DProps {
   onAddAtomEmpty: (pos: Vec3, direction?: Vec3) => void;
   onBoxSelectEnd: (indices: number[], additive: boolean) => void;
   onDropFile: (file: File) => void;
+  onDropFiles?: (files: File[]) => void;
   onLoadDemo?: (demoId: DemoEntry['id']) => void;
   onStartBuilding?: () => void;
   onOpenImport?: () => void;
@@ -125,6 +135,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     onAddAtomEmpty,
     onBoxSelectEnd,
     onDropFile,
+    onDropFiles,
     onLoadDemo,
     onStartBuilding,
     onOpenImport,
@@ -150,6 +161,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const [boxRect, setBoxRect] = useState<SelectionBoxRect | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<SceneContextMenuInfo | null>(null);
+  const [cameraSlots, setCameraSlots] = useState<Array<CameraPose | null>>([null, null, null]);
   const lastFitKeyRef = useRef('');
 
   const callbacksRef = useRef({ onAtomClick, onAtomsMoveEnd, onAddAtomEmpty, onBoxSelectEnd });
@@ -160,6 +172,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     exportGif: (mode: GifExportMode, trajFrames?: Atom[][]) => sceneRef.current?.exportGif(mode, trajFrames) ?? null,
     fitView: () => sceneRef.current?.setCameraAxis('fit'),
     focusAtom: (idx: number) => sceneRef.current?.focusAtom(idx),
+    getCameraPose: () => sceneRef.current?.getCameraPose() ?? null,
+    setCameraPose: (pose: CameraPose) => sceneRef.current?.setCameraPose(pose),
   }));
 
   useEffect(() => {
@@ -335,8 +349,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) onDropFile(file);
+        const dropped = Array.from(e.dataTransfer.files ?? []);
+        if (dropped.length > 1 && onDropFiles) {
+          onDropFiles(dropped);
+        } else if (dropped[0]) {
+          onDropFile(dropped[0]);
+        }
       }}
     >
       <div ref={hostRef} className="viewport-canvas-host" />
@@ -394,6 +412,45 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         <button type="button" onClick={() => sceneRef.current?.setCameraAxis('fit')} title={t(lang, 'fitView')}>
           <Maximize2 size={12} />
         </button>
+        <span className="vt-sep" />
+        {[0, 1, 2].map((slot) => {
+          const saved = cameraSlots[slot];
+          return (
+            <button
+              key={slot}
+              type="button"
+              className={saved ? 'active' : ''}
+              title={
+                saved
+                  ? (lang === 'es'
+                    ? `Vista ${slot + 1}: clic restaura · Shift+clic sobrescribe · Alt+clic borra`
+                    : `View ${slot + 1}: click restores · Shift+click overwrites · Alt+click clears`)
+                  : (lang === 'es'
+                    ? `Guardar vista de cámara ${slot + 1}`
+                    : `Save camera view ${slot + 1}`)
+              }
+              onClick={(e) => {
+                if (e.altKey && saved) {
+                  setCameraSlots((prev) => prev.map((v, i) => (i === slot ? null : v)));
+                  return;
+                }
+                if (!saved || e.shiftKey) {
+                  const pose = sceneRef.current?.getCameraPose() ?? null;
+                  if (pose) setCameraSlots((prev) => prev.map((v, i) => (i === slot ? pose : v)));
+                } else {
+                  sceneRef.current?.setCameraPose(saved);
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const pose = sceneRef.current?.getCameraPose() ?? null;
+                if (pose) setCameraSlots((prev) => prev.map((v, i) => (i === slot ? pose : v)));
+              }}
+            >
+              V{slot + 1}
+            </button>
+          );
+        })}
         {onAlignPrincipalAxes && atoms.length >= 2 && (
           <button
             type="button"

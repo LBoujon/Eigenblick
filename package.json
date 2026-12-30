@@ -24,6 +24,16 @@
     "directories": {
       "output": "release"
     },
+    "fileAssociations": [
+      { "ext": "xyz", "name": "XYZ Molecular Coordinates", "role": "Editor" },
+      { "ext": "cube", "name": "Gaussian Cube Volume", "role": "Viewer" },
+      { "ext": "fchk", "name": "Gaussian Formatted Checkpoint", "role": "Viewer" },
+      { "ext": "molden", "name": "Molden Orbital File", "role": "Viewer" },
+      { "ext": "cif", "name": "Crystallographic Information File", "role": "Viewer" },
+      { "ext": "pdb", "name": "Protein Data Bank", "role": "Viewer" },
+      { "ext": "mol", "name": "MDL Molfile", "role": "Editor" },
+      { "ext": "sdf", "name": "Structure-Data File", "role": "Editor" }
+    ],
     "files": [
       "dist/**/*",
       "electron/**/*",

@@ -71,6 +71,7 @@ import { TopBar } from './components/TopBar';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { DEMOS, type DemoEntry } from './demos';
 import type { ChartExportContext } from './export/chartSvg';
+import { dataUrlToPngBlobWithMeta, extractPngProjectBytes } from './export/eigenblickMeta';
 import type { TableExportSpec } from './export/tableExport';
 import { t } from './i18n';
 import { parseQuantumFile } from './parsers';
@@ -838,6 +839,43 @@ export default function App() {
   const handleOpenFile = useCallback(
     async (file: File) => {
       try {
+        if (file.name.toLowerCase().endsWith('.png') || file.type === 'image/png') {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const meta = extractPngProjectBytes(bytes);
+          if (!meta) {
+            showToast(
+              lang === 'es'
+                ? 'Este PNG no contiene una escena editable de Eigenblick'
+                : 'This PNG does not contain an editable Eigenblick scene',
+              true
+            );
+            return;
+          }
+          const ds: ChemDataset = {
+            id: `png-${Date.now().toString(36)}`,
+            name: meta.name || file.name.replace(/\.png$/i, ''),
+            source: 'xyz',
+            frames: [{ label: 'Frame 1', atoms: meta.atoms }],
+            modes: [],
+            excitedStates: [],
+            summary: { formula: '', charge: 0, multiplicity: 1 },
+          };
+          const doc = docFromDataset(ds, 0);
+          if (meta.customBonds) doc.customBonds = meta.customBonds;
+          openDocInWorkspace(doc);
+          if (meta.settings) setSettings((prev) => ({ ...prev, ...meta.settings }));
+          if (meta.projection) setProjection(meta.projection);
+          if (meta.camera) {
+            const pose = meta.camera;
+            window.setTimeout(() => viewportRef.current?.setCameraPose(pose), 70);
+          }
+          showToast(
+            lang === 'es'
+              ? `Escena recuperada desde PNG: ${ds.name}`
+              : `Scene restored from PNG: ${ds.name}`
+          );
+          return;
+        }
         const text = await file.text();
         const parsed = parseQuantumFile(file.name, text);
         parsed.rawText = text;
@@ -848,6 +886,48 @@ export default function App() {
     },
     [openDocInWorkspace, showToast, lang]
   );
+
+  const handleOpenFiles = useCallback(
+    async (files: File[]) => {
+      for (const f of files) {
+        try {
+          if (f.name.toLowerCase().endsWith('.png') || f.type === 'image/png') {
+            await handleOpenFile(f);
+            continue;
+          }
+          const text = await f.text();
+          const parsed = parseQuantumFile(f.name, text);
+          parsed.rawText = text;
+          addProjectTab(docFromDataset(parsed, parsed.frames.length - 1));
+        } catch (err) {
+          showToast(`${t(lang, 'parseError')} (${f.name}): ${err instanceof Error ? err.message : String(err)}`, true);
+        }
+      }
+    },
+    [handleOpenFile, addProjectTab, showToast, lang]
+  );
+
+  // Receive geometry handed off from Radicraft via URL hash (#open-xyz=<base64url>)
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    if (!hash.startsWith('#open-xyz=')) return;
+    try {
+      const b64url = hash.slice('#open-xyz='.length);
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+      const bin = atob(b64 + pad);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      const xyzText = new TextDecoder().decode(bytes);
+      const parsed = parseQuantumFile('from_radicraft.xyz', xyzText);
+      parsed.rawText = xyzText;
+      openDocInWorkspace(docFromDataset(parsed, 0));
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      showToast(lang === 'es' ? 'Geometría recibida desde Radicraft' : 'Geometry received from Radicraft');
+    } catch {
+      // ignore malformed hash
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleLoadDemo = useCallback(
     (demoId: DemoEntry['id']) => {
@@ -1661,13 +1741,37 @@ export default function App() {
     (opts: ExportOptions) => {
       const dataUrl = viewportRef.current?.exportPng(opts);
       if (!dataUrl) return;
+      const blob = dataUrlToPngBlobWithMeta(dataUrl, {
+        v: 1,
+        app: 'Eigenblick',
+        name: dataset.name,
+        atoms,
+        customBonds,
+        settings,
+        projection,
+        camera: viewportRef.current?.getCameraPose() ?? null,
+      });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = dataUrl;
+      a.href = url;
       a.download = `eigenblick-${dataset.name.replace(/[^a-z0-9-_]+/gi, '_')}-${opts.scale}x.png`;
       a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
-    [dataset.name]
+    [dataset.name, atoms, customBonds, settings, projection]
   );
+
+  const handleOpenInRadicraft = useCallback(() => {
+    if (atoms.length === 0) return;
+    const xyz = formatXyz(atoms, dataset.name || 'Eigenblick');
+    const bytes = new TextEncoder().encode(xyz);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    const targetUrl = `https://lboujon.github.io/Radicraft/#open-xyz=${b64url}`;
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    showToast(lang === 'es' ? 'Abriendo molécula en Radicraft…' : 'Opening molecule in Radicraft…');
+  }, [atoms, dataset.name, lang, showToast]);
 
   const handleCopyPng = useCallback(
     async (opts: ExportOptions) => {
@@ -2096,6 +2200,7 @@ export default function App() {
         onCopyPng={(opts) => void handleCopyPng(opts)}
         onExportGif={handleExportGif}
         onExportXyz={handleExportXyz}
+        onOpenInRadicraft={handleOpenInRadicraft}
         defaultPngScale={
           settings.defaultPngScale ??
           (OUTPUT_PRESETS[settings.outputPreset] ?? OUTPUT_PRESETS.standard).recommendedPngScale
@@ -2233,6 +2338,7 @@ export default function App() {
                 onAddAtomEmpty={handleAddAtomEmpty}
                 onBoxSelectEnd={handleBoxSelectEnd}
                 onDropFile={handleOpenFile}
+                onDropFiles={handleOpenFiles}
                 onLoadDemo={handleLoadDemo}
                 onStartBuilding={handleStartBuilding}
                 onOpenImport={() => setImportOpen(true)}

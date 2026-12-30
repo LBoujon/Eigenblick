@@ -49,13 +49,13 @@ Shortcuts and presets are highly customizable, so you can shape Eigenblick aroun
 
 Eigenblick offers ten rendering styles, from classic ball-and-stick and space-filling to presets designed for figures. You can adjust the perspective, depth and shadows until the molecule looks the way you want.
 
-It can display molecular orbitals, electrostatic potential (ESP) maps, and **Electron Localization Function (ELF)** basins (core, lone pair and bond) from cube, Molden and fchk files. Finished images can be saved as high-resolution PNGs (up to 4× scale, with an optional transparent background), and molecular motion can be exported as an animated GIF.
+It can display molecular orbitals, electrostatic potential (ESP) maps, and **Electron Localization Function (ELF)** basins (core, lone pair and bond) from cube, Molden and fchk files. Finished images can be saved as high-resolution PNGs (up to 4× scale, with an optional transparent background) that embed the editable scene and camera pose so you can drop them back in later, and molecular motion can be exported as an animated GIF.
 
 ### Building and editing
 
 You can build a molecule using the full 118-element periodic table and a library of common fragments, rings and ligands, with hydrogens added automatically. If you already have XYZ coordinates copied, just paste them onto the canvas and the molecule appears.
 
-A background **UFF geometry optimizer** helps turn a rough sketch into a sensible structure, with support for frozen atoms. From there, you can measure and edit distances, angles and dihedrals, invert enantiomers, check 3D stereochemistry (CIP *R*/*S*, *E*/*Z*) and point-group symmetry, or overlay two structures to compare RMSD and isomer relationships. You can also work on several molecules in separate tabs.
+A background **UFF geometry optimizer** helps turn a rough sketch into a sensible structure, with support for frozen atoms. From there, you can measure and edit distances, angles and dihedrals, invert enantiomers, check 3D stereochemistry (CIP *R*/*S*, *E*/*Z*) and point-group symmetry, or overlay two structures to compare RMSD and isomer relationships. You can also work on several molecules in separate tabs or send a geometry directly to [**Radicraft**](https://lboujon.github.io/Radicraft/) for 2D publication figures.
 
 ### Computational chemistry
 
@@ -67,7 +67,7 @@ When it's time to run the next calculation, Eigenblick can prepare Gaussian 16 o
 
 ### Customization
 
-You can set up your own keyboard shortcuts and choose from a range of light and dark themes. Rendering presets and export layouts can also be adjusted to suit the way you work. The interface is available in English and Spanish.
+You can set up your own keyboard shortcuts and choose from a range of light and dark themes. Rendering presets and export layouts can also be adjusted—and saved as your own custom presets—to suit the way you work. The interface is available in English and Spanish.
 
 ### Privacy
 

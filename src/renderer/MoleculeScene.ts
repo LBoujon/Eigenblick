@@ -975,6 +975,31 @@ export class MoleculeScene {
     this.requestRender();
   }
 
+  public getCameraPose(): { pos: Vec3; target: Vec3; up: Vec3; zoom?: number } {
+    const p = this.activeCamera.position;
+    const t = this.controls.target;
+    const u = this.activeCamera.up;
+    return {
+      pos: [p.x, p.y, p.z],
+      target: [t.x, t.y, t.z],
+      up: [u.x, u.y, u.z],
+      zoom: this.projection === 'orthographic' ? this.orthoCamera.zoom : undefined,
+    };
+  }
+
+  public setCameraPose(pose: { pos: Vec3; target: Vec3; up: Vec3; zoom?: number }) {
+    this.activeCamera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.activeCamera.up.set(pose.up[0], pose.up[1], pose.up[2]);
+    if (this.projection === 'orthographic' && typeof pose.zoom === 'number' && Number.isFinite(pose.zoom)) {
+      this.orthoCamera.zoom = Math.max(0.05, pose.zoom);
+      this.orthoCamera.updateProjectionMatrix();
+    }
+    this.controls.update();
+    this.emitLabels();
+    this.requestRender();
+  }
+
   public focusAtom(idx: number) {
     const atom = this.displacedAtoms[idx];
     if (!atom) return;

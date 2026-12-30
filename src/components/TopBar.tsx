@@ -44,6 +44,7 @@ interface TopBarProps {
   onCopyPng: (opts: ExportOptions) => void;
   onExportGif: (mode: GifExportMode) => void;
   onExportXyz: () => void;
+  onOpenInRadicraft?: () => void;
   defaultPngScale: 2 | 3 | 4;
   hasModes: boolean;
   hasTrajectory: boolean;
@@ -80,6 +81,7 @@ export function TopBar({
   onCopyPng,
   onExportGif,
   onExportXyz,
+  onOpenInRadicraft,
   defaultPngScale,
   hasModes,
   hasTrajectory,
@@ -434,6 +436,18 @@ export function TopBar({
                   >
                     {t(lang, 'gifTrajectory')}
                   </button>
+                )}
+                {onOpenInRadicraft && (
+                  <>
+                    <div className="export-divider" />
+                    <button
+                      type="button"
+                      className="mini-btn full-w"
+                      onClick={() => { onOpenInRadicraft(); setExportOpen(false); }}
+                    >
+                      {lang === 'es' ? 'Abrir en Radicraft (2D) ↗' : 'Open in Radicraft (2D) ↗'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>

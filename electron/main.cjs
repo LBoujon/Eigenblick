@@ -120,7 +120,7 @@ ipcMain.handle('eigenblick:open-file-dialog', async (e) => {
     filters: [
       {
         name: 'Quantum Chemistry Files',
-        extensions: ['log', 'out', 'xyz', 'cube', 'cub', 'g16', 'g09', 'mol', 'sdf', 'pdb', 'ent', 'cif'],
+        extensions: ['log', 'out', 'xyz', 'cube', 'cub', 'fchk', 'fch', 'molden', 'g16', 'g09', 'mol', 'sdf', 'pdb', 'ent', 'cif', 'png'],
       },
       { name: 'All Files', extensions: ['*'] },
     ],
@@ -302,6 +302,9 @@ function createWindow() {
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
+  try {
+    app.setAsDefaultProtocolClient('eigenblick');
+  } catch { /* ignore in unpackaged dev */ }
     createWindow();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
