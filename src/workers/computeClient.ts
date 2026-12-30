@@ -1,4 +1,8 @@
-import { evaluateElfGrid } from '../chemistry/moEvaluator';
+import {
+  evaluateElfGrid,
+  evaluateEspOnExactDensityGrid,
+  evaluateMoGrid,
+} from '../chemistry/moEvaluator';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
 import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
@@ -111,4 +115,45 @@ export async function runElfInWorker(
     });
     w.postMessage(req);
   }).catch(() => evaluateElfGrid(basis, atoms, gridSize));
+}
+
+export async function runMoInWorker(
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  moIndex: number,
+  gridSize = 28,
+): Promise<CubeVolume> {
+  const w = getWorker();
+  if (!w) {
+    return evaluateMoGrid(basis, atoms, moIndex, gridSize);
+  }
+  const id = nextRequestId++;
+  const req: ComputeWorkerRequest = { id, type: 'mo', basis, atoms, moIndex, gridSize };
+  return new Promise<CubeVolume>((resolve, reject) => {
+    pending.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
+    w.postMessage(req);
+  }).catch(() => evaluateMoGrid(basis, atoms, moIndex, gridSize));
+}
+
+export async function runEspExactInWorker(
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  gridSize = 26,
+): Promise<CubeVolume> {
+  const w = getWorker();
+  if (!w) {
+    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize);
+  }
+  const id = nextRequestId++;
+  const req: ComputeWorkerRequest = { id, type: 'esp-exact', basis, atoms, gridSize };
+  return new Promise<CubeVolume>((resolve, reject) => {
+    pending.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
+    w.postMessage(req);
+  }).catch(() => evaluateEspOnExactDensityGrid(basis, atoms, gridSize));
 }

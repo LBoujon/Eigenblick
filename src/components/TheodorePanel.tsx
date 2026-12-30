@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   analyzeTheodoreTransitions,
-  computeMoFragmentWeights,
+  buildTheodoreDataFromExcitedStates,
+  computeMoFragmentWeightsDetailed,
   type ExcitationCharacter,
 } from '../chemistry/theodore';
 import { t } from '../i18n';
@@ -11,6 +12,7 @@ interface TheodorePanelProps {
   lang: Lang;
   atoms: Atom[];
   dataset: ChemDataset;
+  onAttachBasisFile?: (file: File) => void;
 }
 
 function charBadgeClass(ch: ExcitationCharacter): string {
@@ -20,22 +22,79 @@ function charBadgeClass(ch: ExcitationCharacter): string {
   return 'theo-badge theo-deloc';
 }
 
-export function TheodorePanel({ lang, atoms, dataset }: TheodorePanelProps) {
-  const td = dataset.theodoreData;
+export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: TheodorePanelProps) {
   const basis = dataset.orbitalBasis;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const td = useMemo(() => {
+    if (dataset.theodoreData) return dataset.theodoreData;
+    if (basis && dataset.excitedStates.some((es) => es.transitions && es.transitions.length > 0)) {
+      return buildTheodoreDataFromExcitedStates(dataset.excitedStates, basis, atoms);
+    }
+    return undefined;
+  }, [dataset.theodoreData, dataset.excitedStates, basis, atoms]);
+
+  const hasParsedTransitions = useMemo(
+    () => dataset.excitedStates.some((es) => es.transitions && es.transitions.length > 0),
+    [dataset.excitedStates],
+  );
 
   const [fragA, setFragA] = useState<number[]>(() => {
     if (td && td.defaultFragmentAAtoms.length > 0) return td.defaultFragmentAAtoms;
     return atoms.slice(0, Math.ceil(atoms.length / 2)).map((_, i) => i);
   });
 
+  useEffect(() => {
+    if (td && td.defaultFragmentAAtoms.length > 0) {
+      setFragA(td.defaultFragmentAAtoms.filter((i) => i >= 0 && i < atoms.length));
+    } else {
+      setFragA(atoms.slice(0, Math.ceil(atoms.length / 2)).map((_, i) => i));
+    }
+  }, [dataset.id, td, atoms.length]);
+
   const fragASet = useMemo(() => new Set(fragA), [fragA]);
 
-  const analysis = useMemo(() => {
-    if (!td || !basis) return [];
-    const wA = computeMoFragmentWeights(basis, fragASet);
-    return analyzeTheodoreTransitions(wA, td.transitions);
-  }, [td, basis, fragASet]);
+  const { analysis, weightMethod } = useMemo(() => {
+    if (!td || !basis) return { analysis: [], weightMethod: 'c2' as const };
+    const { weightsA, method } = computeMoFragmentWeightsDetailed(basis, fragASet, atoms);
+    return {
+      analysis: analyzeTheodoreTransitions(weightsA, td.transitions),
+      weightMethod: method,
+    };
+  }, [td, basis, fragASet, atoms]);
+
+  // If this is a real Gaussian/ORCA TD-DFT log with parsed MO transitions but no .fchk/.molden yet,
+  // offer a one-click button to attach the companion basis file for real Löwdin TheoDORE analysis.
+  if (!basis && hasParsedTransitions && onAttachBasisFile) {
+    return (
+      <div className="theo-panel">
+        <div className="theo-head">
+          <span className="theo-title">{t(lang, 'theodoreTitle')}</span>
+        </div>
+        <div className="theo-attach-prompt">
+          <p className="theo-attach-desc">{t(lang, 'theodoreAttachHint')}</p>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".fchk,.fch,.molden,.molden.input,.mld"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onAttachBasisFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="seg-btn active"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {t(lang, 'theodoreAttachBtn')}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!td || !basis || analysis.length === 0) return null;
 
@@ -46,7 +105,12 @@ export function TheodorePanel({ lang, atoms, dataset }: TheodorePanelProps) {
   return (
     <div className="theo-panel">
       <div className="theo-head">
-        <span className="theo-title">{t(lang, 'theodoreTitle')}</span>
+        <span className="theo-title">
+          {t(lang, 'theodoreTitle')}
+          <span className="theo-method-pill mono-sm" title={weightMethod === 'lowdin' ? 'Löwdin S½ C' : 'C²'}>
+            {weightMethod === 'lowdin' ? 'Löwdin S½' : 'C²'}
+          </span>
+        </span>
         <div className="theo-presets">
           <button
             type="button"

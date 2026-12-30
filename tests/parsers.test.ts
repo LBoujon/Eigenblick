@@ -38,11 +38,21 @@ import {
   evaluateEspOnExactDensityGrid,
   evaluateMoGrid,
   formatMoTag,
+  summarizeExternalElfBasinCube,
 } from '../src/chemistry/moEvaluator.ts';
+import {
+  buildHermiteDensityPairs,
+  computeOverlapMatrix,
+  evalBoysArray,
+  evaluateExactQmEspPoints,
+  symmetricMatrixSqrt,
+} from '../src/chemistry/gtoIntegrals.ts';
 import { computeMolecularAnalytics } from '../src/chemistry/molecularAnalytics.ts';
 import {
   analyzeTheodoreTransitions,
+  buildTheodoreDataFromExcitedStates,
   computeMoFragmentWeights,
+  computeMoFragmentWeightsDetailed,
 } from '../src/chemistry/theodore.ts';
 import {
   appendAtomsWithOffset,
@@ -2863,4 +2873,303 @@ test('individual ELF basins table descriptors and TheoDORE TD-DFT fragment analy
   assert.ok(Math.abs(analyzed[1].netChargeTransfer - 1.0) < 1e-6);
   assert.equal(analyzed[2].character, 'LE(B)');
   assert.ok(Math.abs(analyzed[2].omega.bb - 1.0) < 1e-6);
+});
+
+test('summarizeExternalElfBasinCube preserves discrete basin counts and individual descriptors', () => {
+  const water = createWaterElfDemo();
+  const elfCube = water.cube!;
+  const atoms = water.frames[0].atoms;
+  assert.ok(elfCube.elfBasinData && elfCube.elfDensityData);
+
+  // Synthesize spatially distinct TopMod-style integer basin IDs (H2O lies in YZ plane: lone pairs along ±x, O-H bonds along ±y)
+  const { nx, ny, nz, origin, ax, ay, az } = elfCube;
+  const basinIds = new Float32Array(elfCube.data.length);
+  for (let ix = 0; ix < nx; ix += 1) {
+    for (let iy = 0; iy < ny; iy += 1) {
+      for (let iz = 0; iz < nz; iz += 1) {
+        const i = ix * ny * nz + iy * nz + iz;
+        const cls = elfCube.elfBasinData[i];
+        if (cls === 0) continue;
+        const px = origin[0] + ix * ax[0] + iy * ay[0] + iz * az[0];
+        const py = origin[1] + ix * ax[1] + iy * ay[1] + iz * az[1];
+        if (cls === ELF_BASIN_CORE) basinIds[i] = 1;
+        else if (cls === ELF_BASIN_LONE) basinIds[i] = px >= 0 ? 2 : 3;
+        else if (cls === ELF_BASIN_BOND) basinIds[i] = py >= 0 ? 4 : 5;
+      }
+    }
+  }
+  const basinCube = { ...elfCube, data: basinIds };
+  const classified = classifyElfBasinCube(atoms, elfCube, basinCube);
+  const summary = summarizeExternalElfBasinCube(atoms, elfCube, basinCube, classified, elfCube.elfDensityData);
+  assert.ok(summary.totalElectrons > 5);
+  assert.ok((summary.basins?.length ?? 0) >= 3);
+  assert.ok(summary.core.count >= 1 && summary.lone.count >= 1 && summary.bond.count >= 1);
+});
+
+test('PySCF / analytical reference: Molden & FCHK 5D/6D/7F/10F/9G/15G unit-norm, orthogonality, and exact FCHK 15G reordering', () => {
+  // Exact single-center overlap matrix check across ALL 6 D/F/G angular conventions:
+  // If ANY normalization factor or spherical linear combination is off, S_{mu,mu} != 1 or spherical S_{mu,nu} != 0!
+  const atom = [{ element: 'Fe', x: 0, y: 0, z: 0 }];
+  const alpha = 0.85;
+  const cases: Array<{ type: 'D' | 'F' | 'G'; isSpherical: boolean; count: number }> = [
+    { type: 'D', isSpherical: true, count: 5 },
+    { type: 'D', isSpherical: false, count: 6 },
+    { type: 'F', isSpherical: true, count: 7 },
+    { type: 'F', isSpherical: false, count: 10 },
+    { type: 'G', isSpherical: true, count: 9 },
+    { type: 'G', isSpherical: false, count: 15 },
+  ];
+
+  for (const tc of cases) {
+    const basis = {
+      shells: [{ atomIndex: 0, type: tc.type, isSpherical: tc.isSpherical, primitives: [{ alpha, coeff: 1 }] }],
+      mos: [],
+    };
+    const { nAo, S } = computeOverlapMatrix(basis, atom);
+    assert.equal(nAo, tc.count, `Expected ${tc.count} AOs for ${tc.type} (sph=${tc.isSpherical})`);
+    for (let i = 0; i < nAo; i += 1) {
+      assert.ok(
+        Math.abs(S[i * nAo + i] - 1.0) < 1e-11,
+        `Diagonal self-overlap S[${i},${i}] = ${S[i * nAo + i]} != 1 for ${tc.type} (sph=${tc.isSpherical})`,
+      );
+      if (tc.isSpherical) {
+        for (let j = i + 1; j < nAo; j += 1) {
+          assert.ok(
+            Math.abs(S[i * nAo + j]) < 1e-11,
+            `Spherical off-diagonal S[${i},${j}] = ${S[i * nAo + j]} != 0 for ${tc.type}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Verify Gaussian FCHK Cartesian 15G (code +4, reverse-lex: 0=zzzz .. 14=xxxx) reorders identically to Molden 15G (0=xxxx .. 2=zzzz)
+  const coeffsFchk15G = Array.from({ length: 15 * 15 }, () => 0);
+  // MO 0 in FCHK puts 1.0 on FCHK index 14 (xxxx) -> must land on Molden index 0 (xxxx)
+  coeffsFchk15G[0 * 15 + 14] = 1.0;
+  // MO 1 in FCHK puts 1.0 on FCHK index 0 (zzzz) -> must land on Molden index 2 (zzzz)
+  coeffsFchk15G[1 * 15 + 0] = 1.0;
+  // MO 2 in FCHK puts 1.0 on FCHK index 6 (xyzz) -> must land on Molden index 14 (xyzz)
+  coeffsFchk15G[2 * 15 + 6] = 1.0;
+  const fchk15g = `Cartesian 15G FCHK ordering check
+SP  RHF  Test
+Number of atoms                            I               1
+Charge                                     I               0
+Multiplicity                               I               1
+Number of alpha electrons                  I               1
+Number of beta electrons                   I               1
+Number of basis functions                  I              15
+Atomic numbers                             I   N=           1
+          26
+Current cartesian coordinates              R   N=           3
+  0.00000000E+00  0.00000000E+00  0.00000000E+00
+Shell types                                I   N=           1
+           4
+Number of primitives per shell             I   N=           1
+           1
+Shell to atom map                          I   N=           1
+           1
+Primitive exponents                        R   N=           1
+  8.50000000E-01
+Contraction coefficients                   R   N=           1
+  1.00000000E+00
+Alpha Orbital Energies                     R   N=          15
+${Array.from({ length: 15 }, (_, i) => `  ${(-0.5 + i * 0.1).toExponential(8)}`).join('\n')}
+Alpha MO coefficients                      R   N=         225
+${coeffsFchk15G.map((v) => v.toExponential(8)).join(' ')}
+`;
+  const parsed15g = parseFchk(fchk15g, 'g15.fchk');
+  assert.ok(parsed15g.orbitalBasis);
+  assert.equal(parsed15g.orbitalBasis.mos[0].coeffs[0], 1.0, 'FCHK idx 14 (xxxx) must map to idx 0');
+  assert.equal(parsed15g.orbitalBasis.mos[1].coeffs[2], 1.0, 'FCHK idx 0 (zzzz) must map to idx 2');
+  assert.equal(parsed15g.orbitalBasis.mos[2].coeffs[14], 1.0, 'FCHK idx 6 (xyzz) must map to idx 14');
+
+  // Compare Molden 15G and FCHK 15G grid values for pure xxxx orbital (must match to < 1e-7)
+  const molden15g = `[Molden Format]
+[Atoms] AU
+Fe 1 26 0.0 0.0 0.0
+[GTO]
+1 0
+g 1 1.00
+ 0.85 1.0
+ 
+[MO]
+Sym= A
+Ene= -0.5
+Spin= Alpha
+Occup= 2.0
+1 1.0
+`;
+  const parsedMolden15g = parseMolden(molden15g, 'g15.molden');
+  assert.ok(parsedMolden15g.orbitalBasis);
+  const cubeFchk = evaluateMoGrid(parsed15g.orbitalBasis, parsed15g.frames[0].atoms, 0, 14);
+  const cubeMolden = evaluateMoGrid(parsedMolden15g.orbitalBasis, parsedMolden15g.frames[0].atoms, 0, 14);
+  let maxRelDiff = 0;
+  for (let i = 0; i < cubeFchk.data.length; i += 1) {
+    const diff = Math.abs(cubeFchk.data[i] - cubeMolden.data[i]);
+    if (diff > maxRelDiff) maxRelDiff = diff;
+  }
+  assert.ok(maxRelDiff < 1e-6, `FCHK 15G vs Molden 15G mismatch: maxDiff=${maxRelDiff}`);
+});
+
+test('Exact quantum mechanical ESP (McMurchie-Davidson GTO 1e integrals) matches analytical 1s erfc(sqrt(2a)r)/r to <1e-9 and H2O C2v sign', () => {
+  // Analytical erf(x) via Boys F_0(x^2) = sqrt(pi)/(2x) * erf(x) -> cross-check against Abramowitz-Stegun / series
+  const boys = new Float64Array(6);
+  evalBoysArray(4, 0, boys);
+  assert.ok(Math.abs(boys[0] - 1.0) < 1e-14);
+  assert.ok(Math.abs(boys[1] - 1 / 3) < 1e-14);
+  assert.ok(Math.abs(boys[2] - 1 / 5) < 1e-14);
+
+  // 1s Gaussian electron (occ=1, alpha=0.75) on H (Z=1 at origin):
+  // Exact electrostatic potential V(r) = 1/r - erf(sqrt(2*alpha)*r)/r
+  const alpha = 0.75;
+  const hAtom = [{ element: 'H', x: 0, y: 0, z: 0 }];
+  const hBasis = {
+    shells: [{ atomIndex: 0, type: 'S' as const, primitives: [{ alpha, coeff: 1 }] }],
+    mos: [{ index: 1, energyHa: -0.5, occ: 1, coeffs: [1] }],
+    homoIndex: 0,
+  };
+  const pairs = buildHermiteDensityPairs(hBasis, hAtom);
+  assert.ok(pairs && pairs.length === 1);
+
+  // High-precision erf(x) via power series (x <= 3) or continued fraction for independent ground truth
+  const exactErf = (x: number): number => {
+    let sum = 0;
+    let term = x;
+    const x2 = x * x;
+    for (let k = 0; k < 60; k += 1) {
+      sum += term / (2 * k + 1);
+      term *= -x2 / (k + 1);
+      if (Math.abs(term) < 1e-16) break;
+    }
+    return (2 / Math.sqrt(Math.PI)) * sum;
+  };
+
+  const radii = [0.25, 0.6, 1.1, 2.0, 3.2];
+  const pts = new Float64Array(radii.length * 3);
+  for (let i = 0; i < radii.length; i += 1) pts[3 * i + 2] = radii[i];
+  const vQm = evaluateExactQmEspPoints(pairs, hAtom, pts);
+  for (let i = 0; i < radii.length; i += 1) {
+    const r = radii[i];
+    const expected = (1 - exactErf(Math.sqrt(2 * alpha) * r)) / r;
+    const err = Math.abs(vQm[i] - expected);
+    assert.ok(err < 1e-9, `At r=${r} Bohr: got ${vQm[i]}, expected ${expected} (err=${err})`);
+  }
+
+  // Real H2O RHF/STO-3G exact QM ESP: negative on O lone-pair side (+z), positive on H side (-z), C2v symmetric
+  const water = createWaterElfDemo();
+  const atoms = water.frames[0].atoms;
+  const qmEspCube = evaluateEspOnExactDensityGrid(water.orbitalBasis!, atoms, 22);
+  assert.equal(qmEspCube.espSource, 'qm-exact');
+  assert.ok(qmEspCube.title.includes('exact QM'));
+
+  const wPairs = buildHermiteDensityPairs(water.orbitalBasis!, atoms);
+  assert.ok(wPairs && wPairs.length > 0);
+  const probePts = new Float64Array([
+    0.0, 0.0, 2.8,   // +z above Oxygen lone pairs -> must be negative
+    0.0, 1.9, -2.1,  // near H1 -> must be positive
+    0.0, -1.9, -2.1, // near H2 (C2v mirror of H1) -> must equal H1 probe!
+  ]);
+  const probeV = evaluateExactQmEspPoints(wPairs, atoms, probePts);
+  assert.ok(probeV[0] < -0.02, `Expected negative QM ESP on O lone-pair side, got ${probeV[0]}`);
+  assert.ok(probeV[1] > 0.02, `Expected positive QM ESP near H1, got ${probeV[1]}`);
+  assert.ok(Math.abs(probeV[1] - probeV[2]) < 1e-9, `C2v symmetry violated: ${probeV[1]} vs ${probeV[2]}`);
+});
+
+test('TheoDORE Löwdin S^(1/2) weighting and real Gaussian/ORCA TD-DFT transition parsing bridge', () => {
+  // 1. Strongly overlapping H2 1s Gaussians (R = 1.4 Bohr): verify S, S^(1/2), and exact Löwdin 50/50 weights
+  const R_bohr = 1.4;
+  const R_ang = R_bohr * 0.529177210903;
+  const alpha = 0.5;
+  const h2Atoms = [
+    { element: 'H', x: 0, y: 0, z: -R_ang / 2 },
+    { element: 'H', x: 0, y: 0, z: R_ang / 2 },
+  ];
+  const expectedS12 = Math.exp(-0.5 * alpha * R_bohr * R_bohr);
+  const cBond = 1 / Math.sqrt(2 * (1 + expectedS12));
+  const cAnti = 1 / Math.sqrt(2 * (1 - expectedS12));
+  const h2Basis = {
+    shells: [
+      { atomIndex: 0, type: 'S' as const, primitives: [{ alpha, coeff: 1 }] },
+      { atomIndex: 1, type: 'S' as const, primitives: [{ alpha, coeff: 1 }] },
+    ],
+    mos: [
+      { index: 1, energyHa: -0.6, occ: 2, coeffs: [cBond, cBond] },
+      { index: 2, energyHa: 0.4, occ: 0, coeffs: [cAnti, -cAnti] },
+    ],
+    homoIndex: 0,
+  };
+
+  const { nAo, S } = computeOverlapMatrix(h2Basis, h2Atoms);
+  assert.equal(nAo, 2);
+  assert.ok(Math.abs(S[0] - 1) < 1e-12 && Math.abs(S[3] - 1) < 1e-12);
+  assert.ok(Math.abs(S[1] - expectedS12) < 1e-10, `Expected S12=${expectedS12}, got ${S[1]}`);
+
+  const sHalf = symmetricMatrixSqrt(S, 2)!;
+  assert.ok(sHalf);
+  // Check (S^(1/2))^2 === S
+  const s01Check = sHalf[0] * sHalf[1] + sHalf[1] * sHalf[3];
+  assert.ok(Math.abs(s01Check - expectedS12) < 1e-10);
+
+  const detailed = computeMoFragmentWeightsDetailed(h2Basis, new Set([0]), h2Atoms);
+  assert.equal(detailed.method, 'lowdin');
+  assert.ok(Math.abs(detailed.weightsA[0] - 0.5) < 1e-10);
+  assert.ok(Math.abs(detailed.weightsA[1] - 0.5) < 1e-10);
+
+  // 2. Real Gaussian TD-DFT log transition parsing -> buildTheodoreDataFromExcitedStates
+  const gTdLog = `
+ Entering Gaussian System
+ Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000   -0.370424
+      2          1           0        0.000000    0.000000    0.370424
+ ---------------------------------------------------------------------
+ SCF Done:  E(RB3LYP) =  -1.17500000     A.U. after    5 cycles
+ Excitation energies and oscillator strengths:
+ Excited State   1:      Singlet-SG     11.2000 eV  110.70 nm  f=0.3120  <S**2>=0.000
+       1 -> 2         0.70711
+ Normal termination of Gaussian 16
+`;
+  const gParsed = parseGaussianLog(gTdLog, 'h2_td.log');
+  assert.equal(gParsed.excitedStates.length, 1);
+  assert.equal(gParsed.excitedStates[0].transitions?.length, 1);
+  assert.equal(gParsed.excitedStates[0].transitions?.[0].holeMoIdx, 0);
+  assert.equal(gParsed.excitedStates[0].transitions?.[0].particleMoIdx, 1);
+  const gTheo = buildTheodoreDataFromExcitedStates(gParsed.excitedStates, h2Basis, h2Atoms);
+  assert.ok(gTheo && gTheo.transitions.length === 1);
+
+  // 3. Real ORCA TD-DFT out transition parsing
+  const orcaTdOut = `
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H      0.000000    0.000000   -0.370424
+  H      0.000000    0.000000    0.370424
+
+FINAL SINGLE POINT ENERGY        -1.175000000000
+
+STATE  1:  E=   0.411592 au     11.200 eV    90334.0 cm**-1
+     0a ->   1a  :     0.985000 (c= -0.99247166)
+
+-----------------------------------------------------------------------------
+         ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+-----------------------------------------------------------------------------
+State   Energy    Wavelength  fosc         T2        TX        TY        TZ
+        (cm-1)      (nm)                 (au**2)    (au)      (au)      (au)
+-----------------------------------------------------------------------------
+   1   90334.0    110.7   0.312000   0.11300   0.00000   0.00000   0.33615
+
+****ORCA TERMINATED NORMALLY****
+`;
+  const oParsed = parseOrcaOut(orcaTdOut, 'h2_td.out');
+  assert.equal(oParsed.excitedStates.length, 1);
+  assert.equal(oParsed.excitedStates[0].transitions?.length, 1);
+  assert.equal(oParsed.excitedStates[0].transitions?.[0].holeMoIdx, 0);
+  assert.equal(oParsed.excitedStates[0].transitions?.[0].particleMoIdx, 1);
+  assert.ok(Math.abs((oParsed.excitedStates[0].transitions?.[0].weight ?? 0) - 0.985) < 1e-6);
 });

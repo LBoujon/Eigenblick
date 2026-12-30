@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react';
 import {
   computeFormula,
   getElement,
+  inferBonds,
   measureAngle,
   measureDihedral,
   measureDistance,
@@ -41,15 +42,18 @@ import {
   placeAtomWithValence,
   removeAtomsKeepingBonds,
 } from './chemistry/uffOptimizer';
-import { runElfInWorker, runUffInWorker } from './workers/computeClient';
+import {
+  runElfInWorker,
+  runEspExactInWorker,
+  runMoInWorker,
+  runUffInWorker,
+} from './workers/computeClient';
 import {
   classifyElfBasinCube,
   evaluateEspGrid,
   evaluateEspMappedGrid,
-  evaluateEspOnExactDensityGrid,
-  evaluateMoGrid,
   formatMoTag,
-  integrateElfBasinPopulations,
+  summarizeExternalElfBasinCube,
 } from './chemistry/moEvaluator';
 import { formatCubeFile, parseCubeVolume } from './parsers/cubeParser';
 import { BottomDrawer } from './components/BottomDrawer';
@@ -324,6 +328,26 @@ export default function App() {
   const atoms = currentFrame?.atoms ?? [];
   const activeMode = activeModeIndex !== null ? dataset.modes[activeModeIndex] ?? null : null;
 
+  // Effective bond table: user-edited customBonds take priority; otherwise respect explicit
+  // V2000/V3000 bonds (.mol/.sdf) or merge PDB CONECT records with inferred covalent bonds.
+  const activeBonds = useMemo<Bond[] | null>(() => {
+    if (customBonds !== null) return customBonds;
+    const frameBonds = currentFrame?.bonds;
+    if (!frameBonds || frameBonds.length === 0) return null;
+    if (dataset.source === 'pdb') {
+      const inferred = inferBonds(atoms);
+      const map = new Map<string, Bond>();
+      for (const b of inferred) {
+        map.set(`${Math.min(b.a, b.b)}-${Math.max(b.a, b.b)}`, b);
+      }
+      for (const b of frameBonds) {
+        map.set(`${Math.min(b.a, b.b)}-${Math.max(b.a, b.b)}`, b);
+      }
+      return Array.from(map.values());
+    }
+    return frameBonds;
+  }, [customBonds, currentFrame?.bonds, dataset.source, atoms]);
+
   // Propagate theme tokens & root font-size globally so EVERY element and Three.js read the exact same accent
   useEffect(() => {
     const root = document.documentElement;
@@ -386,13 +410,13 @@ export default function App() {
   }, [atoms, customBonds]);
 
   const valenceWarnings = useMemo(
-    () => analyzeValenceWarnings(atoms, customBonds),
-    [atoms, customBonds]
+    () => analyzeValenceWarnings(atoms, activeBonds),
+    [atoms, activeBonds]
   );
 
   const updateCurrentAtoms = useCallback(
     (nextAtoms: Atom[], nextBonds?: Bond[] | null) => {
-      const effectiveBonds = nextBonds === undefined ? customBonds : nextBonds;
+      const effectiveBonds = nextBonds === undefined ? activeBonds : nextBonds;
       const prevKeys = new Set(
         valenceWarnings.map((w) => `${w.atomIndex}:${w.element}:${w.currentValence}`)
       );
@@ -412,7 +436,7 @@ export default function App() {
         showToast(`⚠ ${t(lang, 'valenceWarnToast')}: ${preview}${suffix}`);
       }
     },
-    [customBonds, valenceWarnings, pushHistory, applyAtomsRaw, showToast, lang]
+    [activeBonds, valenceWarnings, pushHistory, applyAtomsRaw, showToast, lang]
   );
 
   // Sync unsaved-changes guard with Electron desktop bridge (styled modal) or browser beforeunload.
@@ -565,7 +589,7 @@ export default function App() {
       } else if (action === 'autoH') {
         e.preventDefault();
         if (atoms.length > 0) {
-          const added = addAutoHydrogensWithBonds(atoms, customBonds);
+          const added = addAutoHydrogensWithBonds(atoms, activeBonds);
           const diff = added.atoms.length - atoms.length;
           if (diff <= 0) {
             showToast(t(lang, 'autoHNoneNeeded'));
@@ -577,7 +601,7 @@ export default function App() {
       } else if (action === 'optimizeUff') {
         e.preventDefault();
         if (atoms.length >= 2) {
-          void runUffInWorker(atoms, customBonds ?? undefined, 420, frozenAtoms.length > 0 ? frozenAtoms : undefined).then((res) => {
+          void runUffInWorker(atoms, activeBonds ?? undefined, 420, frozenAtoms.length > 0 ? frozenAtoms : undefined).then((res) => {
             updateCurrentAtoms(res.atoms);
             showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
           });
@@ -598,7 +622,7 @@ export default function App() {
     selectedAtoms,
     activeView,
     atoms,
-    customBonds,
+    activeBonds,
     frozenAtoms,
     updateCurrentAtoms,
     activeMode,
@@ -697,12 +721,15 @@ export default function App() {
     setTrajPlaying(false);
     if (doc.dataset.cube) {
       const isMappedEsp = Boolean(doc.dataset.cube.espColorData && doc.dataset.cube.espColorRange);
+      const isExactRhoEsp = isMappedEsp && doc.dataset.cube.title.includes('exact ρ');
       const isElf = doc.dataset.cube.kind === 'elf';
       setSettings((prev) => ({
         ...prev,
         showIso: true,
         isoValue: isMappedEsp
-          ? 0.26
+          ? isExactRhoEsp
+            ? 0.002
+            : 0.26
           : isElf
             ? 0.8
             : Number(Math.max(0.015, doc.dataset.cube!.maxAbs * 0.22).toFixed(3)),
@@ -1410,7 +1437,7 @@ export default function App() {
     const originFrameIndex = frameIndex;
     const originAtoms = atoms;
     const frozenList = frozenAtoms.length > 0 ? [...frozenAtoms] : undefined;
-    void runUffInWorker(atoms, customBonds ?? undefined, 420, frozenList).then((res) => {
+    void runUffInWorker(atoms, activeBonds ?? undefined, 420, frozenList).then((res) => {
       const cur = uffContextRef.current;
       if (
         reqId !== uffReqIdRef.current ||
@@ -1423,7 +1450,7 @@ export default function App() {
       updateCurrentAtoms(res.atoms);
       showToast(`${t(lang, 'optimizedToast')} (${res.iterations} iters)`);
     });
-  }, [atoms, customBonds, frozenAtoms, activeProjectId, frameIndex, updateCurrentAtoms, showToast, lang]);
+  }, [atoms, activeBonds, frozenAtoms, activeProjectId, frameIndex, updateCurrentAtoms, showToast, lang]);
 
   const handleNewTab = useCallback(() => {
     setShowWelcomeOverlay(false);
@@ -1648,33 +1675,44 @@ export default function App() {
     [dataset.frames, lang, showToast]
   );
 
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+  const surfaceReqIdRef = useRef(0);
+
   const handleSelectMo = useCallback(
-    (moIdx: number, gridSize = 28) => {
+    async (moIdx: number, gridSize = 28) => {
       if (!dataset.orbitalBasis) return;
+      const reqId = ++surfaceReqIdRef.current;
+      const originProjectId = activeProjectId;
+      const basis = dataset.orbitalBasis;
       try {
-        const cube = evaluateMoGrid(dataset.orbitalBasis, atoms, moIdx, gridSize);
+        const cube = await runMoInWorker(basis, atoms, moIdx, gridSize);
+        if (reqId !== surfaceReqIdRef.current || activeProjectIdRef.current !== originProjectId) return;
         setDataset((prev) => ({ ...prev, cube }));
         handleChangeSettings({
           showIso: true,
           isoValue: Math.min(0.08, Math.max(0.02, cube.maxAbs * 0.2)),
         });
-        const tag = formatMoTag(moIdx, dataset.orbitalBasis.homoIndex);
+        const tag = formatMoTag(moIdx, basis.homoIndex, basis.mos);
         showToast(`${t(lang, 'moReadyToast')}: ${tag}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [dataset.orbitalBasis, atoms, handleChangeSettings, showToast, lang]
+    [dataset.orbitalBasis, atoms, activeProjectId, handleChangeSettings, showToast, lang]
   );
 
   const computeAndApplyEsp = useCallback(
-    (gridSize: number, mode: EspDisplayMode) => {
+    async (gridSize: number, mode: EspDisplayMode) => {
+      const reqId = ++surfaceReqIdRef.current;
+      const originProjectId = activeProjectId;
       try {
         if (mode === 'mapped') {
           const useExactRho = Boolean(dataset.orbitalBasis && dataset.orbitalBasis.mos.length > 0);
           const cube = useExactRho
-            ? evaluateEspOnExactDensityGrid(dataset.orbitalBasis!, atoms, gridSize)
+            ? await runEspExactInWorker(dataset.orbitalBasis!, atoms, gridSize)
             : evaluateEspMappedGrid(atoms, gridSize);
+          if (reqId !== surfaceReqIdRef.current || activeProjectIdRef.current !== originProjectId) return;
           setDataset((prev) => ({ ...prev, cube }));
           handleChangeSettings({
             espDisplayMode: 'mapped',
@@ -1697,7 +1735,27 @@ export default function App() {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [atoms, handleChangeSettings, showToast, lang]
+    [dataset.orbitalBasis, atoms, activeProjectId, handleChangeSettings, showToast, lang]
+  );
+
+  const handleAttachBasisFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseQuantumFile(text, file.name);
+        if (!parsed.orbitalBasis || parsed.orbitalBasis.mos.length === 0) {
+          throw new Error('No orbital basis or MO coefficients found in file.');
+        }
+        setDataset((prev) => ({
+          ...prev,
+          orbitalBasis: parsed.orbitalBasis,
+        }));
+        showToast(`${t(lang, 'theodoreBasisAttachedToast')}: ${file.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [lang, showToast]
   );
 
   const handleEvaluateEsp = useCallback(
@@ -1707,7 +1765,7 @@ export default function App() {
         settings.showIso &&
         (dataset.cube?.kind === 'esp-mapped' ||
           dataset.cube?.kind === 'esp-lobes' ||
-          Boolean(dataset.cube?.title.startsWith('ESP (')));
+          Boolean(dataset.cube?.title.startsWith('ESP')));
       const matchesMode =
         (mode === 'mapped' && dataset.cube?.kind === 'esp-mapped') ||
         (mode === 'lobes' && dataset.cube?.kind === 'esp-lobes');
@@ -1727,7 +1785,7 @@ export default function App() {
         settings.showIso &&
         (dataset.cube?.kind === 'esp-mapped' ||
           dataset.cube?.kind === 'esp-lobes' ||
-          Boolean(dataset.cube?.title.startsWith('ESP (')));
+          Boolean(dataset.cube?.title.startsWith('ESP')));
       if (isShowingEsp && atoms.length > 0) {
         computeAndApplyEsp(gridSize, mode);
       }
@@ -1774,7 +1832,7 @@ export default function App() {
         setDataset((prev) => {
           if (!prev.cube || prev.cube.kind !== 'elf') return prev;
           const elfBasinSummary = prev.cube.elfDensityData
-            ? integrateElfBasinPopulations(prev.cube, elfBasinData, prev.cube.elfDensityData)
+            ? summarizeExternalElfBasinCube(atoms, prev.cube, basinCube, elfBasinData, prev.cube.elfDensityData)
             : prev.cube.elfBasinSummary;
           return {
             ...prev,
@@ -2077,7 +2135,7 @@ export default function App() {
                 atoms={atoms}
                 overlayAtoms={overlayResult?.alignedAtoms ?? null}
                 overlayColor={overlayColor}
-                bondsOverride={customBonds}
+                bondsOverride={activeBonds}
                 dipoleVector={dataset.summary.dipoleVector}
                 cube={dataset.cube ?? null}
                 fitKey={dataset.id}
@@ -2143,7 +2201,8 @@ export default function App() {
                   setSelectedAtoms([idx]);
                   viewportRef.current?.focusAtom(idx);
                 }}
-                onSelectMo={(moIdx) => handleSelectMo(moIdx, 28)}
+                onSelectMo={(moIdx) => void handleSelectMo(moIdx, 28)}
+                onAttachBasisFile={handleAttachBasisFile}
                 onOpenChartExport={setChartExportCtx}
                 onNotify={(msg) => showToast(msg)}
               />
@@ -2184,7 +2243,7 @@ export default function App() {
                 lang={lang}
                 dataset={dataset}
                 atoms={atoms}
-                customBonds={customBonds}
+                customBonds={activeBonds}
                 frameIndex={frameIndex}
                 onFocusAtom={handleFocusAtom}
                 onSelectFrame={(i) => { setTrajPlaying(false); setFrameIndex(i); setCustomBonds(null); }}

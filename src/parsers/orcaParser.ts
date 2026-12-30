@@ -10,6 +10,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
   const nmrShieldings: NmrShielding[] = [];
+  const orcaStateTransitions = new Map<number, Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>>();
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -252,6 +253,32 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       if (found) convergence.push(stepObj);
     }
 
+    // ORCA TD-DFT/TDA state orbital transition compositions ("STATE  1: E= ...")
+    const orcaStateHeader = line.match(/^\s*STATE\s+(\d+):\s+E=\s+(-?\d+\.\d+)\s+au/);
+    if (orcaStateHeader) {
+      const stateNum = Number(orcaStateHeader[1]);
+      const pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }> = [];
+      let sj = i + 1;
+      while (sj < lines.length && sj < i + 24) {
+        const sl = lines[sj].trim();
+        if (!sl || /^STATE\s+\d+:/i.test(sl) || /^-{4,}/.test(sl)) break;
+        // ORCA format: "35a -> 36a  :     0.912345 (c= -0.95516750)"
+        const tm = sl.match(/^(\d+)[ab]?\s*->\s*(\d+)[ab]?\s*:\s*(-?\d+\.\d+)/i);
+        if (tm) {
+          const hole0 = Number(tm[1]);
+          const part0 = Number(tm[2]);
+          const weight = Math.abs(Number(tm[3]));
+          if (Number.isInteger(hole0) && Number.isInteger(part0) && hole0 >= 0 && part0 >= 0 && weight > 0) {
+            pairs.push({ holeMoIdx: hole0, particleMoIdx: part0, weight });
+          }
+        }
+        sj += 1;
+      }
+      if (pairs.length > 0) {
+        orcaStateTransitions.set(stateNum, pairs);
+      }
+    }
+
     // TD-DFT absorption spectrum (supports both ORCA 5 and ORCA 6 formats)
     if (line.includes('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS')) {
       excitedStates.length = 0;
@@ -275,12 +302,15 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           const wavelengthNm = Number(orca6[4]);
           const fosc = Number(orca6[5]);
           if ([energyEv, wavelengthNm, fosc].every(Number.isFinite)) {
+            const stateNum = excitedStates.length + 1;
+            const trs = orcaStateTransitions.get(stateNum);
             excitedStates.push({
-              state: excitedStates.length + 1,
+              state: stateNum,
               energyEv,
               wavelengthNm,
               oscillatorStrength: fosc,
               label: orca6[1].replace(/\s+/g, ' '),
+              ...(trs && trs.length > 0 ? { transitions: trs } : {}),
             });
           }
           j += 1;
@@ -295,11 +325,13 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           const wavelengthNm = Number(p[2]);
           const fosc = Number(p[3]);
           if ([energyCm, wavelengthNm, fosc].every(Number.isFinite)) {
+            const trs = orcaStateTransitions.get(state);
             excitedStates.push({
               state,
               energyEv: energyCm / 8065.54429,
               wavelengthNm,
               oscillatorStrength: fosc,
+              ...(trs && trs.length > 0 ? { transitions: trs } : {}),
             });
           }
           j += 1;

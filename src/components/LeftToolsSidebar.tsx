@@ -966,22 +966,52 @@ export function LeftToolsSidebar({
                     onChange={(e) => onChangeSettings({ showIso: e.target.checked })}
                   />
                 </label>
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{cube.kind === 'elf' ? `${t(lang, 'isoValue')} (η)` : t(lang, 'isoValue')}</span>
-                    <span className="mono-sm">
-                      {cube.kind === 'elf' ? settings.isoValue.toFixed(2) : settings.isoValue.toFixed(3)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={cube.kind === 'elf' ? 0.05 : Math.max(0.004, cube.maxAbs * 0.04)}
-                    max={cube.kind === 'elf' ? 0.99 : Math.max(0.08, cube.maxAbs * 0.65)}
-                    step={cube.kind === 'elf' ? 0.01 : 0.002}
-                    value={settings.isoValue}
-                    onChange={(e) => onChangeSettings({ isoValue: Number(e.target.value) })}
-                  />
-                </div>
+                {(() => {
+                  const isElfCube = cube.kind === 'elf';
+                  const isMappedEspCube = cube.kind === 'esp-mapped';
+                  const isExactRhoEsp = isMappedEspCube && cube.title.includes('exact ρ');
+                  const isoMin = isElfCube
+                    ? 0.05
+                    : isExactRhoEsp
+                      ? 0.0005
+                      : isMappedEspCube
+                        ? 0.05
+                        : Math.max(0.004, cube.maxAbs * 0.04);
+                  const isoMax = isElfCube
+                    ? 0.99
+                    : isExactRhoEsp
+                      ? 0.05
+                      : isMappedEspCube
+                        ? 0.8
+                        : Math.max(0.08, cube.maxAbs * 0.65);
+                  const isoStep = isElfCube ? 0.01 : isExactRhoEsp ? 0.0005 : isMappedEspCube ? 0.01 : 0.002;
+                  const isoLabel = isElfCube
+                    ? `${t(lang, 'isoValue')} (η)`
+                    : isExactRhoEsp
+                      ? `${t(lang, 'isoValue')} (ρ)`
+                      : t(lang, 'isoValue');
+                  const isoText = isElfCube || (isMappedEspCube && !isExactRhoEsp)
+                    ? settings.isoValue.toFixed(2)
+                    : isExactRhoEsp
+                      ? settings.isoValue.toFixed(4)
+                      : settings.isoValue.toFixed(3);
+                  return (
+                    <div className="slider-field">
+                      <div className="slider-head">
+                        <span>{isoLabel}</span>
+                        <span className="mono-sm">{isoText}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={isoMin}
+                        max={isoMax}
+                        step={isoStep}
+                        value={Math.min(isoMax, Math.max(isoMin, settings.isoValue))}
+                        onChange={(e) => onChangeSettings({ isoValue: Number(e.target.value) })}
+                      />
+                    </div>
+                  );
+                })()}
                 <div className="slider-field">
                   <div className="slider-head">
                     <span>{t(lang, 'isoOpacity')}</span>

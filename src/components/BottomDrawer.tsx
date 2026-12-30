@@ -44,6 +44,7 @@ interface BottomDrawerProps {
   selectedAtoms?: number[];
   onSelectAtom?: (atomIdx: number) => void;
   onSelectMo?: (moIndex: number) => void;
+  onAttachBasisFile?: (file: File) => void;
   onOpenChartExport?: (ctx: ChartExportContext) => void;
   onNotify?: (msg: string) => void;
 }
@@ -83,6 +84,7 @@ export function BottomDrawer({
   selectedAtoms = [],
   onSelectAtom,
   onSelectMo,
+  onAttachBasisFile,
   onOpenChartExport,
   onNotify,
 }: BottomDrawerProps) {
@@ -391,15 +393,15 @@ export function BottomDrawer({
     const slice = basis.mos.slice(start, end + 1).map((mo, localIdx) => {
       const arrIdx = start + localIdx;
       const eEv = mo.energyHa * HARTREE_TO_EV;
-      const tag = formatMoTag(arrIdx, basis.homoIndex);
+      const tag = formatMoTag(arrIdx, basis.homoIndex, basis.mos);
       return {
         arrIdx,
         mo,
         eEv,
         tag,
         isOcc: mo.occ > 0,
-        isHomo: arrIdx === homoIdx,
-        isLumo: homoIdx >= 0 && arrIdx === homoIdx + 1,
+        isHomo: tag === 'HOMO' || tag === 'HOMOα' || tag === 'HOMOβ',
+        isLumo: tag === 'LUMO' || tag === 'LUMOα' || tag === 'LUMOβ',
       };
     });
 
@@ -555,7 +557,7 @@ export function BottomDrawer({
         ['MO_Index', 'Tag', 'Spin', 'Occupancy', 'Energy_Ha', 'Energy_eV'],
         basis.mos.map((mo, idx) => [
           mo.index,
-          formatMoTag(idx, basis.homoIndex),
+          formatMoTag(idx, basis.homoIndex, basis.mos),
           mo.spin ?? 'Alpha',
           mo.occ.toFixed(2),
           mo.energyHa.toFixed(6),
@@ -1059,11 +1061,12 @@ export function BottomDrawer({
                   })}
                 </svg>
               </div>
-              {dataset.theodoreData && (
+              {(dataset.theodoreData || dataset.excitedStates.some((es) => es.transitions && es.transitions.length > 0)) && (
                 <TheodorePanel
                   lang={lang}
                   atoms={dataset.frames[Math.min(frameIndex, Math.max(0, dataset.frames.length - 1))]?.atoms ?? []}
                   dataset={dataset}
+                  onAttachBasisFile={onAttachBasisFile}
                 />
               )}
             </div>

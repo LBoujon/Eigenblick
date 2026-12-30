@@ -10,6 +10,7 @@ import type {
   Vec3,
 } from '../types';
 import { getElement, resolveAtomicCharges } from './elements';
+import { buildHermiteDensityPairs, evaluateExactQmEspPoints } from './gtoIntegrals';
 import { ANGSTROM_TO_BOHR, BOHR_TO_ANGSTROM, HARTREE_TO_EV } from './units';
 
 const SQRT_3 = Math.sqrt(3);
@@ -511,6 +512,7 @@ export function evaluateEspGrid(atoms: Atom[], gridSize = 28): CubeVolume {
     data,
     maxAbs,
     hasNegative,
+    espSource: isEstimated ? 'pauling-estimated' : 'point-charges',
     kind: 'esp-lobes',
   };
 }
@@ -607,6 +609,7 @@ export function evaluateEspMappedGrid(atoms: Atom[], gridSize = 28): CubeVolume 
     hasNegative: false,
     espColorData: espData,
     espColorRange: [-span, span],
+    espSource: isEstimated ? 'pauling-estimated' : 'point-charges',
     kind: 'esp-mapped',
   };
 }
@@ -827,16 +830,23 @@ export function evaluateDensityGrid(
 
 /**
  * Evaluates the exact wavefunction electron density rho(r) [e/Bohr^3] as the isosurface
- * envelope and maps the softened point-charge electrostatic potential V(r) onto it.
+ * envelope and maps the Electrostatic Potential V(r) [Hartree/e] onto it.
+ *
+ * Uses exact analytical McMurchie–Davidson GTO 1e integrals:
+ *   V_QM(r) = sum_A Z_A / |r - R_A| - integral rho(r') / |r - r'| dr'
+ * across the entire chemical density isosurface band (rho in [0.0002, 0.08] + 6-neighbors),
+ * falling back transparently to softened point charges only for very large bases (>24,000 pairs).
  */
 export function evaluateEspOnExactDensityGrid(
   basis: OrbitalBasis,
   atoms: Atom[],
   gridSize = 26,
+  useExactQm = true,
 ): CubeVolume {
   const densityCube = evaluateDensityGrid(basis, atoms, gridSize);
   const { nx, ny, nz, origin, ax, ay, az, data } = densityCube;
-  const espData = new Float32Array(nx * ny * nz);
+  const total = nx * ny * nz;
+  const espData = new Float32Array(total);
   const eps2 = 0.45 * 0.45;
   const { charges, isEstimated } = resolveAtomicCharges(atoms);
   const coordsB = atoms.map((a) => [
@@ -845,6 +855,82 @@ export function evaluateEspOnExactDensityGrid(
     a.z * ANGSTROM_TO_BOHR,
   ] as Vec3);
 
+  // Try exact McMurchie-Davidson QM electrostatic potential on the isosurface band
+  const pairs = useExactQm ? buildHermiteDensityPairs(basis, atoms, 24000) : null;
+
+  if (pairs && pairs.length > 0) {
+    // Identify voxels in the chemical isosurface band [0.0002, 0.08] and their 6-neighbors
+    // so Marching Cubes interpolation for any isoValue in [0.0005, 0.05] uses 100% exact V_QM.
+    const activeMask = new Uint8Array(total);
+    const strideX = ny * nz;
+    const strideY = nz;
+    for (let ix = 0; ix < nx; ix += 1) {
+      for (let iy = 0; iy < ny; iy += 1) {
+        for (let iz = 0; iz < nz; iz += 1) {
+          const idx = ix * strideX + iy * strideY + iz;
+          const rho = data[idx];
+          if (rho >= 0.0002 && rho <= 0.08) {
+            activeMask[idx] = 1;
+            if (ix > 0) activeMask[idx - strideX] = 1;
+            if (ix + 1 < nx) activeMask[idx + strideX] = 1;
+            if (iy > 0) activeMask[idx - strideY] = 1;
+            if (iy + 1 < ny) activeMask[idx + strideY] = 1;
+            if (iz > 0) activeMask[idx - 1] = 1;
+            if (iz + 1 < nz) activeMask[idx + 1] = 1;
+          }
+        }
+      }
+    }
+
+    let nActive = 0;
+    for (let i = 0; i < total; i += 1) {
+      if (activeMask[i]) nActive += 1;
+    }
+
+    const activeIndices = new Int32Array(nActive);
+    const ptsBohr = new Float64Array(nActive * 3);
+    let k = 0;
+    for (let ix = 0; ix < nx; ix += 1) {
+      const pxB = (origin[0] + ix * ax[0]) * ANGSTROM_TO_BOHR;
+      for (let iy = 0; iy < ny; iy += 1) {
+        const pyB = (origin[1] + iy * ay[1]) * ANGSTROM_TO_BOHR;
+        for (let iz = 0; iz < nz; iz += 1) {
+          const idx = ix * strideX + iy * strideY + iz;
+          if (!activeMask[idx]) continue;
+          activeIndices[k] = idx;
+          ptsBohr[3 * k] = pxB;
+          ptsBohr[3 * k + 1] = pyB;
+          ptsBohr[3 * k + 2] = (origin[2] + iz * az[2]) * ANGSTROM_TO_BOHR;
+          k += 1;
+        }
+      }
+    }
+
+    const qmVals = evaluateExactQmEspPoints(pairs, atoms, ptsBohr);
+    let surfaceMaxAbsV = 0;
+    for (let j = 0; j < nActive; j += 1) {
+      const idx = activeIndices[j];
+      const v = qmVals[j];
+      espData[idx] = v;
+      const rho = data[idx];
+      if (rho >= 0.0008 && rho <= 0.008) {
+        const av = Math.abs(v);
+        if (av > surfaceMaxAbsV) surfaceMaxAbsV = av;
+      }
+    }
+
+    const span = surfaceMaxAbsV > 1e-4 ? Number((surfaceMaxAbsV * 0.9).toFixed(4)) : 0.05;
+    return {
+      ...densityCube,
+      title: 'ESP (exact QM / exact ρ, a.u.)',
+      espColorData: espData,
+      espColorRange: [-span, span],
+      espSource: 'qm-exact',
+      kind: 'esp-mapped',
+    };
+  }
+
+  // Fallback for very large bases: exact rho(r) surface + softened point-charge potential
   let surfaceMaxAbsV = 0;
   let ptr = 0;
   for (let ix = 0; ix < nx; ix += 1) {
@@ -878,10 +964,11 @@ export function evaluateEspOnExactDensityGrid(
   return {
     ...densityCube,
     title: isEstimated
-      ? 'ESP approx. (Pauling q / exact ρ, a.u.)'
-      : 'ESP approx. (point q / exact ρ, a.u.)',
+      ? 'ESP approx. (exact ρ / Pauling q, a.u.)'
+      : 'ESP approx. (exact ρ / point q, a.u.)',
     espColorData: espData,
     espColorRange: [-span, span],
+    espSource: isEstimated ? 'pauling-estimated' : 'point-charges',
     kind: 'esp-mapped',
   };
 }
@@ -1420,6 +1507,42 @@ export function classifyElfBasinCube(
     }
   }
   return out;
+}
+
+/**
+ * Integrates electron populations and individual basin descriptors from an external
+ * TopMod / Multiwfn integer basin.cub paired with an ELF volume and density grid.
+ */
+export function summarizeExternalElfBasinCube(
+  atoms: Atom[],
+  elfCube: CubeVolume,
+  basinCube: CubeVolume,
+  elfBasinData: Uint8Array,
+  densityData: Float32Array,
+): ElfBasinSummary {
+  const total = elfCube.nx * elfCube.ny * elfCube.nz;
+  const rootIds = new Int32Array(total).fill(-1);
+  const coreIds = new Set<number>();
+  const loneIds = new Set<number>();
+  const bondIds = new Set<number>();
+
+  for (let i = 0; i < total; i += 1) {
+    const rawId = Math.round(basinCube.data[i]);
+    if (rawId <= 0) continue;
+    rootIds[i] = rawId;
+    const cls = elfBasinData[i];
+    if (cls === ELF_BASIN_CORE) coreIds.add(rawId);
+    else if (cls === ELF_BASIN_LONE) loneIds.add(rawId);
+    else if (cls === ELF_BASIN_BOND) bondIds.add(rawId);
+  }
+
+  const summary = integrateElfBasinPopulations(elfCube, elfBasinData, densityData, {
+    core: coreIds.size,
+    lone: loneIds.size,
+    bond: bondIds.size,
+  });
+  summary.basins = buildIndividualElfBasins(atoms, elfCube, elfBasinData, densityData, rootIds);
+  return summary;
 }
 
 /**
@@ -2132,4 +2255,3 @@ export function elfValueToRgb(value: number, palette: ElfSlicePalette = 'rainbow
   const last = stops[stops.length - 1];
   return [last[1], last[2], last[3]];
 }
-

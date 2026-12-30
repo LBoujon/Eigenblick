@@ -103,7 +103,16 @@ export class MoleculeScene {
 
   private atomMeshes: THREE.Mesh[] = [];
   private atomOutlineMeshes: THREE.Mesh[] = [];
-  private bondEntries: { a: number; b: number; meshes: THREE.Mesh[]; outlines: THREE.Mesh[]; order: number; split: boolean }[] = [];
+  private bondEntries: {
+    a: number;
+    b: number;
+    meshes: THREE.Mesh[];
+    outlines: THREE.Mesh[];
+    aromaticDashes?: THREE.Mesh[];
+    aromaticDashOutlines?: THREE.Mesh[];
+    order: number;
+    split: boolean;
+  }[] = [];
   private partialBondEntries: { a: number; b: number; segments: THREE.Mesh[]; outlines: THREE.Mesh[] }[] = [];
   private hBondEntries: { a: number; b: number; segments: THREE.Mesh[] }[] = [];
   private resolvedCharges: number[] = [];
@@ -1564,11 +1573,13 @@ export class MoleculeScene {
         }
 
         const rawOrder = bond.order ?? 1;
-        const order = rawOrder === 1.5 ? 1 : Math.max(1, Math.min(3, Math.round(rawOrder)));
+        const isAromatic = Math.abs(rawOrder - 1.5) < 0.05;
+        const order = isAromatic ? 1.5 : Math.max(1, Math.min(3, Math.round(rawOrder)));
+        const solidCount = isAromatic ? 1 : order;
         const meshes: THREE.Mesh[] = [];
         const outlines: THREE.Mesh[] = [];
         const halves = splitBonds ? 2 : 1;
-        for (let k = 0; k < order; k += 1) {
+        for (let k = 0; k < solidCount; k += 1) {
           for (let h = 0; h < halves; h += 1) {
             const cHex = splitBonds ? (h === 0 ? colA : colB) : bondColor;
             const mat = this.makeMaterial(cHex);
@@ -1590,7 +1601,43 @@ export class MoleculeScene {
           }
         }
 
-        this.bondEntries.push({ a: bond.a, b: bond.b, meshes, outlines, order, split: splitBonds });
+        let aromaticDashes: THREE.Mesh[] | undefined;
+        let aromaticDashOutlines: THREE.Mesh[] | undefined;
+        if (isAromatic) {
+          const aroDashCount = 5;
+          aromaticDashes = [];
+          aromaticDashOutlines = [];
+          for (let s = 0; s < aroDashCount; s += 1) {
+            const segColor = splitBonds ? (s < aroDashCount / 2 ? colA : colB) : bondColor;
+            const mat = this.makeMaterial(segColor);
+            if (outlineWidth > 0) this.enableBodyStencil(mat);
+            const seg = new THREE.Mesh(cylGeo.clone(), mat);
+            seg.renderOrder = 0;
+            seg.castShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
+            seg.receiveShadow = !this.isSoftwareGl && Boolean(this.settings.studioShadows);
+            this.moleculeGroup.add(seg);
+            aromaticDashes.push(seg);
+
+            if (outlineWidth > 0) {
+              const outMat = this.makeBondOutlineMaterial(0x11151e);
+              const outSeg = new THREE.Mesh(outCylGeo.clone(), outMat);
+              outSeg.renderOrder = 1;
+              this.moleculeGroup.add(outSeg);
+              aromaticDashOutlines.push(outSeg);
+            }
+          }
+        }
+
+        this.bondEntries.push({
+          a: bond.a,
+          b: bond.b,
+          meshes,
+          outlines,
+          aromaticDashes,
+          aromaticDashOutlines,
+          order,
+          split: splitBonds,
+        });
       }
 
       // Non-covalent hydrogen bonds (D–H···A) as subtle turquoise dashed cylinders
@@ -1650,28 +1697,49 @@ export class MoleculeScene {
       const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
       const quat = new THREE.Quaternion().setFromUnitVectors(up, dirNorm);
 
-      // Compute in-plane perpendicular axis for double/triple bonds using a bonded neighbor when available
+      // Compute in-plane perpendicular axis for double/triple/aromatic bonds.
+      // For aromatic bonds (1.5), sum aromatic neighbor directions so +perp points cleanly INSIDE the ring.
+      const isAromatic = Math.abs(entry.order - 1.5) < 0.05;
       let perp: THREE.Vector3 | null = null;
       if (entry.order > 1) {
-        const nbrBond = this.bonds.find(
-          (b) =>
-            !b.partial &&
-            ((b.a === entry.a && b.b !== entry.b) ||
-              (b.b === entry.a && b.a !== entry.b) ||
-              (b.a === entry.b && b.b !== entry.a) ||
-              (b.b === entry.b && b.a !== entry.a))
-        );
-        if (nbrBond) {
-          const anchorIdx = nbrBond.a === entry.a || nbrBond.b === entry.a ? entry.a : entry.b;
-          const otherIdx = nbrBond.a === anchorIdx ? nbrBond.b : nbrBond.a;
-          const anchor = this.displacedAtoms[anchorIdx];
-          const other = this.displacedAtoms[otherIdx];
-          if (anchor && other) {
+        if (isAromatic) {
+          const acc = new THREE.Vector3();
+          for (const b of this.bonds) {
+            if (b.partial || Math.abs((b.order ?? 1) - 1.5) >= 0.05) continue;
+            const sharesA = (b.a === entry.a && b.b !== entry.b) || (b.b === entry.a && b.a !== entry.b);
+            const sharesB = (b.a === entry.b && b.b !== entry.a) || (b.b === entry.b && b.a !== entry.a);
+            if (!sharesA && !sharesB) continue;
+            const anchorIdx = sharesA ? entry.a : entry.b;
+            const otherIdx = b.a === anchorIdx ? b.b : b.a;
+            const anchor = this.displacedAtoms[anchorIdx];
+            const other = this.displacedAtoms[otherIdx];
+            if (!anchor || !other) continue;
             const vNbr = new THREE.Vector3(other.x - anchor.x, other.y - anchor.y, other.z - anchor.z);
-            // Project neighbor vector perpendicular to bond axis -> lies cleanly in the molecular plane
             vNbr.addScaledVector(dirNorm, -vNbr.dot(dirNorm));
-            if (vNbr.lengthSq() > 1e-4) {
-              perp = vNbr.normalize();
+            if (vNbr.lengthSq() > 1e-4) acc.add(vNbr.normalize());
+          }
+          if (acc.lengthSq() > 1e-4) perp = acc.normalize();
+        }
+        if (!perp) {
+          const nbrBond = this.bonds.find(
+            (b) =>
+              !b.partial &&
+              ((b.a === entry.a && b.b !== entry.b) ||
+                (b.b === entry.a && b.a !== entry.b) ||
+                (b.a === entry.b && b.b !== entry.a) ||
+                (b.b === entry.b && b.a !== entry.a))
+          );
+          if (nbrBond) {
+            const anchorIdx = nbrBond.a === entry.a || nbrBond.b === entry.a ? entry.a : entry.b;
+            const otherIdx = nbrBond.a === anchorIdx ? nbrBond.b : nbrBond.a;
+            const anchor = this.displacedAtoms[anchorIdx];
+            const other = this.displacedAtoms[otherIdx];
+            if (anchor && other) {
+              const vNbr = new THREE.Vector3(other.x - anchor.x, other.y - anchor.y, other.z - anchor.z);
+              vNbr.addScaledVector(dirNorm, -vNbr.dot(dirNorm));
+              if (vNbr.lengthSq() > 1e-4) {
+                perp = vNbr.normalize();
+              }
             }
           }
         }
@@ -1683,20 +1751,84 @@ export class MoleculeScene {
 
       const r =
         entry.order === 1 ? this.settings.bondScale
-          : entry.order === 2 ? this.settings.bondScale * 0.64
+          : (entry.order === 2 || isAromatic) ? this.settings.bondScale * 0.64
             : this.settings.bondScale * 0.52;
       const baseSpacing = r * 2.1;
-      // In Paper & Ink mode, keep parallel double/triple bond outlines from overlapping each other
+      // In Paper & Ink mode, keep parallel double/triple/aromatic bond outlines from overlapping each other
       const bondOutline =
         entry.order === 1
           ? outlineWidth * 0.85
-          : Math.min(outlineWidth * (entry.order === 2 ? 0.6 : 0.48), r * 0.48);
+          : Math.min(outlineWidth * ((entry.order === 2 || isAromatic) ? 0.6 : 0.48), r * 0.48);
       const spacing = outlineWidth > 0 && entry.order > 1
         ? Math.max(baseSpacing, 2 * (r + bondOutline) + r * 0.16)
         : baseSpacing;
       const rOut = r + bondOutline;
 
-      if (entry.split) {
+      if (isAromatic) {
+        const solidOffset = -0.5 * spacing;
+        const dashOffset = 0.5 * spacing;
+        if (entry.split) {
+          const midA = new THREE.Vector3().lerpVectors(p1, p2, 0.25);
+          const midB = new THREE.Vector3().lerpVectors(p1, p2, 0.75);
+          const halfLen = len * 0.505;
+          for (let h = 0; h < 2; h += 1) {
+            const pos = (h === 0 ? midA : midB).clone().addScaledVector(perp, solidOffset);
+            const mesh = entry.meshes[h];
+            if (mesh) {
+              mesh.position.copy(pos);
+              mesh.quaternion.copy(quat);
+              mesh.scale.set(r, halfLen, r);
+            }
+            const outline = entry.outlines[h];
+            if (outline) {
+              outline.visible = true;
+              outline.position.copy(pos);
+              outline.quaternion.copy(quat);
+              outline.scale.set(rOut, halfLen, rOut);
+            }
+          }
+        } else {
+          const pos = mid.clone().addScaledVector(perp, solidOffset);
+          const mesh = entry.meshes[0];
+          if (mesh) {
+            mesh.position.copy(pos);
+            mesh.quaternion.copy(quat);
+            mesh.scale.set(r, len, r);
+          }
+          const outline = entry.outlines[0];
+          if (outline) {
+            outline.visible = true;
+            outline.position.copy(pos);
+            outline.quaternion.copy(quat);
+            outline.scale.set(rOut, len, rOut);
+          }
+        }
+
+        if (entry.aromaticDashes) {
+          const nDash = entry.aromaticDashes.length;
+          const rDash = r * 0.86;
+          const rDashOut = rDash + bondOutline * 0.9;
+          const marginStart = 0.16;
+          const marginEnd = 0.84;
+          const slot = (marginEnd - marginStart) / nDash;
+          const segLen = slot * len * 0.58;
+          for (let s = 0; s < nDash; s += 1) {
+            const tMid = marginStart + (s + 0.5) * slot;
+            const pos = new THREE.Vector3().lerpVectors(p1, p2, tMid).addScaledVector(perp, dashOffset);
+            const seg = entry.aromaticDashes[s];
+            seg.position.copy(pos);
+            seg.quaternion.copy(quat);
+            seg.scale.set(rDash, segLen, rDash);
+            const segOut = entry.aromaticDashOutlines?.[s];
+            if (segOut) {
+              segOut.visible = true;
+              segOut.position.copy(pos);
+              segOut.quaternion.copy(quat);
+              segOut.scale.set(rDashOut, segLen, rDashOut);
+            }
+          }
+        }
+      } else if (entry.split) {
         const midA = new THREE.Vector3().lerpVectors(p1, p2, 0.25);
         const midB = new THREE.Vector3().lerpVectors(p1, p2, 0.75);
         const halfLen = len * 0.505;
@@ -2460,17 +2592,20 @@ export class MoleculeScene {
         this.cube &&
         (this.cube.kind === 'esp-mapped' || this.cube.kind === 'esp-lobes')
       ) {
-        const isPauling = this.cube.title.includes('Pauling');
+        const isExactQm = this.cube.espSource === 'qm-exact' || this.cube.title.includes('exact QM');
+        const isPauling = this.cube.espSource === 'pauling-estimated' || this.cube.title.includes('Pauling');
         const isExactRho = this.cube.title.includes('exact ρ');
         const espNote =
           this.cube.kind === 'esp-mapped'
-            ? isExactRho
-              ? isPauling
-                ? 'Approx. ESP (Pauling point charges · exact ρ surface)'
-                : 'Approx. ESP (point charges · exact ρ surface)'
-              : isPauling
-                ? 'Approx. ESP (Pauling point charges · promolecular envelope)'
-                : 'Approx. ESP (point charges · promolecular envelope)'
+            ? isExactQm
+              ? 'Exact QM ESP (GTO integrals · exact ρ surface)'
+              : isExactRho
+                ? isPauling
+                  ? 'Exact ρ surface · approx. V (Pauling point charges)'
+                  : 'Exact ρ surface · approx. V (point charges)'
+                : isPauling
+                  ? 'Approx. V (Pauling point charges · promolecular ρ)'
+                  : 'Approx. V (point charges · promolecular ρ)'
             : isPauling
               ? 'Approx. ESP (Pauling point charges)'
               : 'Approx. ESP (point charges)';

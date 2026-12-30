@@ -273,18 +273,28 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     if (td) {
       let dominantLabel: string | undefined;
       let bestCoeff = 0;
+      const transitions: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }> = [];
       let tj = i + 1;
-      while (tj < lines.length && tj < i + 12) {
-        const tr = lines[tj].match(/^\s*(\d+[AB]?)\s*->\s*(\d+[AB]?)\s+(-?\d+\.\d+)/);
+      while (tj < lines.length && tj < i + 20) {
+        const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*->\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
         if (!tr) {
           if (lines[tj].includes('Excited State') || lines[tj].includes('SavETr') || !lines[tj].trim()) break;
           tj += 1;
           continue;
         }
-        const coeff = Math.abs(Number(tr[3]));
+        const coeff = Math.abs(Number(tr[5]));
+        const hole1 = Number(tr[1]);
+        const part1 = Number(tr[3]);
+        if (Number.isInteger(hole1) && Number.isInteger(part1) && hole1 >= 1 && part1 >= 1 && coeff > 0) {
+          transitions.push({
+            holeMoIdx: hole1 - 1,
+            particleMoIdx: part1 - 1,
+            weight: coeff * coeff,
+          });
+        }
         if (coeff > bestCoeff) {
           bestCoeff = coeff;
-          dominantLabel = `${tr[1]}→${tr[2]} (${Number(tr[3]).toFixed(2)})`;
+          dominantLabel = `${tr[1]}${tr[2]}→${tr[3]}${tr[4]} (${Number(tr[5]).toFixed(2)})`;
         }
         tj += 1;
       }
@@ -294,6 +304,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
         wavelengthNm: Number(td[3]),
         oscillatorStrength: Number(td[4]),
         label: dominantLabel,
+        ...(transitions.length > 0 ? { transitions } : {}),
       });
     }
 

@@ -104,6 +104,8 @@ export interface ExcitedState {
   wavelengthNm: number;
   oscillatorStrength: number;
   label?: string;
+  /** Parsed TD-DFT single-excitation MO pairs (0-based MO indices & normalized weight |c|^2). */
+  transitions?: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>;
 }
 
 export interface NmrShielding {
@@ -130,6 +132,8 @@ export interface CubeVolume {
   espColorData?: Float32Array;
   /** Symmetric [min, max] range in a.u. for color-mapped ESP rendering. */
   espColorRange?: [number, number];
+  /** Provenance of the electrostatic potential V(r): true GTO 1e QM integrals vs point-charge approximations. */
+  espSource?: 'qm-exact' | 'point-charges' | 'pauling-estimated';
   /** Optional ELF synaptic basin classification per voxel (0=none, 1=core, 2=lone pair, 3=bond). */
   elfBasinData?: Uint8Array;
   /** Whether ELF basin labels came from automatic heuristic classification or an external basin .cube file. */

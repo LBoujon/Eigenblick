@@ -195,7 +195,7 @@ export const OUTPUT_PRESET_ORDER: OutputPresetId[] = [
 export const CANVAS_BGS: Record<Exclude<CanvasBgId, 'custom'>, CanvasBgConfig> = {
   white: { id: 'white', labelKey: 'bgWhite', hex: '#ffffff', isLight: true },
   'warm-paper': { id: 'warm-paper', labelKey: 'bgWarmPaper', hex: '#f5f1e8', isLight: true },
-  'lavender-blue': { id: 'lavender-blue', labelKey: 'bgLavender', hex: '#e6ecf5', isLight: true },
+  'lavender-blue': { id: 'lavender-blue', labelKey: 'bgLavender', hex: '#c6c8e8', isLight: true },
   sage: { id: 'sage', labelKey: 'bgSage', hex: '#eaf2ee', isLight: true },
   'mid-slate': { id: 'mid-slate', labelKey: 'bgMidSlate', hex: '#2c3648', isLight: false },
   charcoal: { id: 'charcoal', labelKey: 'bgCharcoal', hex: '#1f242d', isLight: false },

@@ -118,41 +118,71 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
     }
   }
 
+  // Gaussian FCHK stores Cartesian 15G (code 4) in reverse-lex order:
+  //   0:zzzz 1:yzzz 2:yyzz 3:yyyz 4:yyyy 5:xzzz 6:xyzz 7:xyyz 8:xyyy
+  //   9:xxzz 10:xxyz 11:xxyy 12:xxxz 13:xxxy 14:xxxx
+  // Map into Eigenblick/Molden 15G order:
+  //   0:xxxx 1:yyyy 2:zzzz 3:xxxy 4:xxxz 5:xyyy 6:yyyz 7:xzzz 8:yzzz
+  //   9:xxyy 10:xxzz 11:yyzz 12:xxyz 13:xyyz 14:xyzz
+  const FCHK_15G_TO_MOLDEN = [14, 4, 0, 13, 12, 8, 3, 5, 1, 11, 9, 2, 10, 7, 6];
+  const cart15GOffsets: number[] = [];
+  {
+    let off = 0;
+    for (const sh of shells) {
+      if (sh.type === 'G' && !sh.isSpherical) cart15GOffsets.push(off);
+      off += countBasisFunctions({ shells: [sh], mos: [] });
+    }
+  }
+  const reorderFchkMoCoeffs = (raw: number[]): number[] => {
+    if (cart15GOffsets.length === 0) return raw;
+    const out = raw.slice();
+    for (const off of cart15GOffsets) {
+      if (off + 15 > raw.length) continue;
+      for (let k = 0; k < 15; k += 1) {
+        out[off + k] = raw[off + FCHK_15G_TO_MOLDEN[k]];
+      }
+    }
+    return out;
+  };
+
   const alphaE = readArray(lines, 'Alpha Orbital Energies');
   const alphaMoRaw = readArray(lines, 'Alpha MO coefficients');
   const betaE = readArray(lines, 'Beta Orbital Energies');
   const betaMoRaw = readArray(lines, 'Beta MO coefficients');
-  const nBasis = alphaE.length;
+  const nBasisFromShells = countBasisFunctions({ shells, mos: [] });
+  const nBasis = readScalarInt(lines, 'Number of basis functions') ?? (nBasisFromShells > 0 ? nBasisFromShells : alphaE.length);
+  const nAlphaMo = nBasis > 0 ? Math.min(alphaE.length, Math.floor(alphaMoRaw.length / nBasis)) : 0;
+  const nBetaMo = nBasis > 0 ? Math.min(betaE.length, Math.floor(betaMoRaw.length / nBasis)) : 0;
   const mos: MolecularOrbital[] = [];
-  const hasUnrestrictedBeta = betaE.length === nBasis && betaMoRaw.length >= nBasis * nBasis;
+  const hasUnrestrictedBeta = nBetaMo > 0;
 
-  if (nBasis > 0 && alphaMoRaw.length >= nBasis * nBasis) {
+  if (nBasis > 0 && nAlphaMo > 0) {
     const isClosedShell = !hasUnrestrictedBeta && (multiplicity === 1 || multiplicity === undefined);
-    for (let m = 0; m < nBasis; m += 1) {
+    for (let m = 0; m < nAlphaMo; m += 1) {
       const occ = m < nAlpha ? (isClosedShell ? 2 : 1) : 0;
       mos.push({
         index: m + 1,
         energyHa: alphaE[m],
         occ,
         spin: 'Alpha',
-        coeffs: alphaMoRaw.slice(m * nBasis, (m + 1) * nBasis),
+        coeffs: reorderFchkMoCoeffs(alphaMoRaw.slice(m * nBasis, (m + 1) * nBasis)),
       });
     }
     if (hasUnrestrictedBeta) {
-      for (let m = 0; m < nBasis; m += 1) {
+      for (let m = 0; m < nBetaMo; m += 1) {
         const occ = m < nBeta ? 1 : 0;
         mos.push({
           index: m + 1,
           energyHa: betaE[m],
           occ,
           spin: 'Beta',
-          coeffs: betaMoRaw.slice(m * nBasis, (m + 1) * nBasis),
+          coeffs: reorderFchkMoCoeffs(betaMoRaw.slice(m * nBasis, (m + 1) * nBasis)),
         });
       }
     }
   }
 
-  const homoIndex = nAlpha > 0 && nAlpha <= nBasis ? nAlpha - 1 : undefined;
+  const homoIndex = nAlpha > 0 && nAlpha <= nAlphaMo ? nAlpha - 1 : undefined;
   const orbitalBasis: OrbitalBasis | undefined =
     shells.length > 0 && mos.length > 0
       ? { shells, mos, homoIndex, sphericalD }

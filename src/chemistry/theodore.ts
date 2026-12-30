@@ -1,5 +1,6 @@
-import type { MolecularOrbital, OrbitalBasis } from '../types';
-import { shellBasisCount } from './moEvaluator';
+import type { Atom, ChemDataset, ExcitedState, MolecularOrbital, OrbitalBasis } from '../types';
+import { computeOverlapMatrix, symmetricMatrixSqrt } from './gtoIntegrals';
+import { formatMoTag, shellBasisCount } from './moEvaluator';
 
 export type ExcitationCharacter = 'LE(A)' | 'LE(B)' | 'CT(A->B)' | 'CT(B->A)' | 'deloc';
 
@@ -37,24 +38,63 @@ export interface TheodoreStateAnalysis {
   character: ExcitationCharacter;
 }
 
+export interface MoFragmentWeightsResult {
+  weightsA: number[];
+  method: 'lowdin' | 'c2';
+}
+
 /**
- * Computes approximate Mulliken/Löwdin-free (squared-coefficient) fragment A weight
- * for every molecular orbital given the set of 0-based atom indices belonging to Fragment A.
+ * Computes Löwdin-orthogonalized (C' = S^{1/2} C) fragment A weights for every MO
+ * when molecular coordinates are supplied and the AO basis size is tractable (<= 220 AOs),
+ * falling back cleanly to squared-coefficient (C^2) weights otherwise.
  */
-export function computeMoFragmentWeights(
+export function computeMoFragmentWeightsDetailed(
   basis: OrbitalBasis,
   fragmentAAtoms: ReadonlySet<number>,
-): number[] {
+  atoms?: readonly Atom[],
+): MoFragmentWeightsResult {
   const bfIsA: boolean[] = [];
   for (const sh of basis.shells) {
     const count = shellBasisCount(sh);
     const inA = fragmentAAtoms.has(sh.atomIndex);
     for (let k = 0; k < count; k += 1) bfIsA.push(inA);
   }
-  return basis.mos.map((mo: MolecularOrbital) => {
+  const nBf = bfIsA.length;
+
+  // Attempt exact Löwdin symmetric orthogonalization S^{1/2} C when real atoms & tractable basis exist
+  if (atoms && atoms.length > 0 && nBf > 0 && nBf <= 220) {
+    const { nAo, S } = computeOverlapMatrix(basis, atoms as Atom[]);
+    if (nAo === nBf) {
+      const sHalf = symmetricMatrixSqrt(S, nAo);
+      if (sHalf) {
+        const weightsA = basis.mos.map((mo: MolecularOrbital) => {
+          const lim = Math.min(mo.coeffs.length, nAo);
+          if (lim === 0) return 0.5;
+          let wA = 0;
+          let wTot = 0;
+          for (let i = 0; i < nAo; i += 1) {
+            let cLowdin = 0;
+            const rowOff = i * nAo;
+            for (let j = 0; j < lim; j += 1) {
+              const cj = mo.coeffs[j];
+              if (cj !== 0) cLowdin += sHalf[rowOff + j] * cj;
+            }
+            const c2 = cLowdin * cLowdin;
+            wTot += c2;
+            if (bfIsA[i]) wA += c2;
+          }
+          return wTot > 1e-12 ? wA / wTot : 0.5;
+        });
+        return { weightsA, method: 'lowdin' };
+      }
+    }
+  }
+
+  // Fallback: squared MO coefficients (C^2)
+  const weightsA = basis.mos.map((mo: MolecularOrbital) => {
     let wA = 0;
     let wTot = 0;
-    const lim = Math.min(mo.coeffs.length, bfIsA.length);
+    const lim = Math.min(mo.coeffs.length, nBf);
     for (let i = 0; i < lim; i += 1) {
       const c2 = mo.coeffs[i] * mo.coeffs[i];
       wTot += c2;
@@ -62,6 +102,49 @@ export function computeMoFragmentWeights(
     }
     return wTot > 1e-12 ? wA / wTot : 0.5;
   });
+  return { weightsA, method: 'c2' };
+}
+
+/**
+ * Computes fragment A weight in [0, 1] for every molecular orbital.
+ * Uses exact GTO Löwdin (S^{1/2} C) weighting when `atoms` is provided.
+ */
+export function computeMoFragmentWeights(
+  basis: OrbitalBasis,
+  fragmentAAtoms: ReadonlySet<number>,
+  atoms?: readonly Atom[],
+): number[] {
+  return computeMoFragmentWeightsDetailed(basis, fragmentAAtoms, atoms).weightsA;
+}
+
+/**
+ * Builds TheoDORE transition input directly from parsed Gaussian / ORCA excited states
+ * that carry MO transition pairs, paired with a loaded OrbitalBasis (.fchk / .molden).
+ */
+export function buildTheodoreDataFromExcitedStates(
+  excitedStates: readonly ExcitedState[],
+  basis: OrbitalBasis,
+  atoms: readonly Atom[],
+): NonNullable<ChemDataset['theodoreData']> | undefined {
+  const validStates = excitedStates.filter((es) => es.transitions && es.transitions.length > 0);
+  if (validStates.length === 0 || basis.mos.length === 0) return undefined;
+
+  const transitions = validStates.map((es) => ({
+    state: es.state,
+    energyEv: es.energyEv,
+    oscillatorStrength: es.oscillatorStrength,
+    pairs: es.transitions!.filter(
+      (p) => p.holeMoIdx >= 0 && p.holeMoIdx < basis.mos.length && p.particleMoIdx >= 0 && p.particleMoIdx < basis.mos.length,
+    ),
+  })).filter((t) => t.pairs.length > 0);
+
+  if (transitions.length === 0) return undefined;
+
+  return {
+    defaultFragmentAAtoms: atoms.slice(0, Math.ceil(atoms.length / 2)).map((_, i) => i),
+    moLabels: basis.mos.map((_, idx) => formatMoTag(idx, basis.homoIndex, basis.mos)),
+    transitions,
+  };
 }
 
 /**

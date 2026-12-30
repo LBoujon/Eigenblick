@@ -1,4 +1,8 @@
-import { evaluateElfGrid } from '../chemistry/moEvaluator';
+import {
+  evaluateElfGrid,
+  evaluateEspOnExactDensityGrid,
+  evaluateMoGrid,
+} from '../chemistry/moEvaluator';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
 import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
@@ -26,13 +30,30 @@ export type ComputeWorkerRequest =
       basis: OrbitalBasis;
       atoms: Atom[];
       gridSize: number;
+    }
+  | {
+      id: number;
+      type: 'mo';
+      basis: OrbitalBasis;
+      atoms: Atom[];
+      moIndex: number;
+      gridSize: number;
+    }
+  | {
+      id: number;
+      type: 'esp-exact';
+      basis: OrbitalBasis;
+      atoms: Atom[];
+      gridSize: number;
     };
 
 export type ComputeWorkerResponse =
   | { id: number; type: 'uff'; ok: true; result: OptimizeResult }
   | { id: number; type: 'iso'; ok: true; result: IsosurfaceMeshData }
   | { id: number; type: 'elf'; ok: true; result: CubeVolume }
-  | { id: number; type: 'uff' | 'iso' | 'elf'; ok: false; error: string };
+  | { id: number; type: 'mo'; ok: true; result: CubeVolume }
+  | { id: number; type: 'esp-exact'; ok: true; result: CubeVolume }
+  | { id: number; type: 'uff' | 'iso' | 'elf' | 'mo' | 'esp-exact'; ok: false; error: string };
 
 interface WorkerLikeScope {
   onmessage: ((ev: MessageEvent<ComputeWorkerRequest>) => void) | null;
@@ -40,6 +61,22 @@ interface WorkerLikeScope {
 }
 
 const ctx = self as unknown as WorkerLikeScope;
+
+function collectCubeTransfers(result: CubeVolume): Transferable[] {
+  const transfers: Transferable[] = [];
+  const seen = new Set<ArrayBuffer>();
+  const addBuf = (arr?: Float32Array | Uint8Array) => {
+    if (arr && arr.buffer instanceof ArrayBuffer && !seen.has(arr.buffer)) {
+      seen.add(arr.buffer);
+      transfers.push(arr.buffer);
+    }
+  };
+  addBuf(result.data);
+  addBuf(result.espColorData);
+  addBuf(result.elfBasinData);
+  addBuf(result.elfDensityData);
+  return transfers;
+}
 
 ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
   const msg = ev.data;
@@ -75,23 +112,21 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
     if (msg.type === 'elf') {
       const result = evaluateElfGrid(msg.basis, msg.atoms, msg.gridSize);
       const reply: ComputeWorkerResponse = { id: msg.id, type: 'elf', ok: true, result };
-      const transfers: Transferable[] = [];
-      if (result.data.buffer instanceof ArrayBuffer) transfers.push(result.data.buffer);
-      if (
-        result.elfBasinData &&
-        result.elfBasinData.buffer instanceof ArrayBuffer &&
-        result.elfBasinData.buffer !== result.data.buffer
-      ) {
-        transfers.push(result.elfBasinData.buffer);
-      }
-      if (
-        result.elfDensityData &&
-        result.elfDensityData.buffer instanceof ArrayBuffer &&
-        result.elfDensityData.buffer !== result.data.buffer
-      ) {
-        transfers.push(result.elfDensityData.buffer);
-      }
-      ctx.postMessage(reply, transfers);
+      ctx.postMessage(reply, collectCubeTransfers(result));
+      return;
+    }
+
+    if (msg.type === 'mo') {
+      const result = evaluateMoGrid(msg.basis, msg.atoms, msg.moIndex, msg.gridSize);
+      const reply: ComputeWorkerResponse = { id: msg.id, type: 'mo', ok: true, result };
+      ctx.postMessage(reply, collectCubeTransfers(result));
+      return;
+    }
+
+    if (msg.type === 'esp-exact') {
+      const result = evaluateEspOnExactDensityGrid(msg.basis, msg.atoms, msg.gridSize);
+      const reply: ComputeWorkerResponse = { id: msg.id, type: 'esp-exact', ok: true, result };
+      ctx.postMessage(reply, collectCubeTransfers(result));
     }
   } catch (err) {
     const reply: ComputeWorkerResponse = {

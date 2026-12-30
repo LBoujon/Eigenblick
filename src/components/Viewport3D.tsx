@@ -709,9 +709,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
             <span>+{cube.espColorRange[1].toFixed(3)}</span>
           </div>
           <div className="esp-colorbar-note">
-            {cube.title.includes('exact ρ')
-              ? (cube.title.includes('Pauling') ? t(lang, 'espExactRhoPaulingNote') : t(lang, 'espExactRhoPointNote'))
-              : (cube.title.includes('Pauling') ? t(lang, 'espApproxPaulingNote') : t(lang, 'espApproxPointNote'))}
+            {cube.espSource === 'qm-exact' || cube.title.includes('exact QM')
+              ? t(lang, 'espExactQmNote')
+              : cube.title.includes('exact ρ')
+                ? (cube.title.includes('Pauling') ? t(lang, 'espExactRhoPaulingNote') : t(lang, 'espExactRhoPointNote'))
+                : (cube.title.includes('Pauling') ? t(lang, 'espApproxPaulingNote') : t(lang, 'espApproxPointNote'))}
           </div>
         </div>
       )}
