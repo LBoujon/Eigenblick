@@ -103,8 +103,8 @@ export interface ExcitedState {
   wavelengthNm: number;
   oscillatorStrength: number;
   label?: string;
-  /** Parsed TD-DFT single-excitation MO pairs (0-based MO indices & normalized weight |c|^2). */
-  transitions?: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>;
+  /** Parsed TD-DFT single-excitation MO pairs (0-based MO indices, weight |c|^2, and optional signed amplitude c). */
+  transitions?: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>;
 }
 
 export interface NmrShielding {
@@ -251,7 +251,7 @@ export interface ChemDataset {
       state: number;
       energyEv: number;
       oscillatorStrength: number;
-      pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>;
+      pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>;
     }>;
   };
   rawText?: string;

@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  analyzeTheodoreTransitions,
+  analyzeTheodoreWithBasis,
   buildTheodoreDataFromExcitedStates,
-  computeMoFragmentWeightsDetailed,
   type ExcitationCharacter,
 } from '../chemistry/theodore';
 import { t } from '../i18n';
@@ -54,12 +53,13 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
 
   const fragASet = useMemo(() => new Set(fragA), [fragA]);
 
-  const { analysis, weightMethod } = useMemo(() => {
-    if (!td || !basis) return { analysis: [], weightMethod: 'c2' as const };
-    const { weightsA, method } = computeMoFragmentWeightsDetailed(basis, fragASet, atoms);
+  const { analysis, weightMethod, coherent1Tdm } = useMemo(() => {
+    if (!td || !basis) return { analysis: [], weightMethod: 'c2' as const, coherent1Tdm: false };
+    const res = analyzeTheodoreWithBasis(basis, fragASet, td.transitions, atoms);
     return {
-      analysis: analyzeTheodoreTransitions(weightsA, td.transitions),
-      weightMethod: method,
+      analysis: res.analysis,
+      weightMethod: res.method,
+      coherent1Tdm: res.coherent1Tdm,
     };
   }, [td, basis, fragASet, atoms]);
 
@@ -107,8 +107,19 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
       <div className="theo-head">
         <span className="theo-title">
           {t(lang, 'theodoreTitle')}
-          <span className="theo-method-pill mono-sm" title={weightMethod === 'lowdin' ? 'Löwdin S½ C' : 'C²'}>
-            {weightMethod === 'lowdin' ? 'Löwdin S½' : 'C²'}
+          <span
+            className="theo-method-pill mono-sm"
+            title={
+              coherent1Tdm
+                ? weightMethod === 'lowdin'
+                  ? 'Exact 1TDM · Löwdin S½ C'
+                  : 'Exact 1TDM · C²'
+                : weightMethod === 'lowdin'
+                  ? 'Löwdin S½ C'
+                  : 'C²'
+            }
+          >
+            {coherent1Tdm ? '1TDM · ' : ''}{weightMethod === 'lowdin' ? 'Löwdin S½' : 'C²'}
           </span>
         </span>
         <div className="theo-presets">

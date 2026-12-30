@@ -8,8 +8,8 @@ export interface FragmentTransitionInput {
   /** 1-based excited state index. */
   state: number;
   energyEv: number;
-  /** Transition contributions: hole MO index (0-based), particle MO index (0-based), CI weight (|c|^2). */
-  pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>;
+  /** Transition contributions: hole MO index (0-based), particle MO index (0-based), CI weight (|c|^2), and optional signed amplitude c. */
+  pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>;
 }
 
 export interface OmegaMatrix2x2 {
@@ -43,35 +43,71 @@ export interface MoFragmentWeightsResult {
   method: 'lowdin' | 'c2';
 }
 
-/**
- * Computes Löwdin-orthogonalized (C' = S^{1/2} C) fragment A weights for every MO
- * when molecular coordinates are supplied and the AO basis size is tractable (<= 220 AOs),
- * falling back cleanly to squared-coefficient (C^2) weights otherwise.
- */
-export function computeMoFragmentWeightsDetailed(
-  basis: OrbitalBasis,
-  fragmentAAtoms: ReadonlySet<number>,
-  atoms?: readonly Atom[],
-): MoFragmentWeightsResult {
+export interface TheodoreBasisAnalysisResult {
+  analysis: TheodoreStateAnalysis[];
+  method: 'lowdin' | 'c2';
+  /** True when at least one state was evaluated with the coherent signed-amplitude 1TDM formula. */
+  coherent1Tdm: boolean;
+}
+
+const MAX_LOWDIN_AO = 280;
+
+function finalizeOmegaAnalysis(state: number, energyEv: number, rawAa: number, rawAb: number, rawBa: number, rawBb: number): TheodoreStateAnalysis {
+  const sum = rawAa + rawAb + rawBa + rawBb;
+  const norm = sum > 1e-12 ? 1 / sum : 0;
+  const omega: OmegaMatrix2x2 = {
+    aa: Math.max(0, rawAa * norm),
+    ab: Math.max(0, rawAb * norm),
+    ba: Math.max(0, rawBa * norm),
+    bb: Math.max(0, rawBb * norm),
+  };
+
+  const ctIndex = omega.ab + omega.ba;
+  const netChargeTransfer = omega.ab - omega.ba;
+  const hA_tot = omega.aa + omega.ab;
+  const eA_tot = omega.aa + omega.ba;
+  const pos = 0.5 * ((1 + (1 - hA_tot)) + (1 + (1 - eA_tot)));
+
+  const prH = 1 / Math.max(1e-12, hA_tot * hA_tot + (1 - hA_tot) * (1 - hA_tot));
+  const prE = 1 / Math.max(1e-12, eA_tot * eA_tot + (1 - eA_tot) * (1 - eA_tot));
+  const pr = 0.5 * (prH + prE);
+
+  return {
+    state,
+    energyEv,
+    omega,
+    ctIndex,
+    netChargeTransfer,
+    pos,
+    pr,
+    character: classifyOmegaCharacter(omega),
+  };
+}
+
+function buildBasisFragmentMask(basis: OrbitalBasis, fragmentAAtoms: ReadonlySet<number>): boolean[] {
   const bfIsA: boolean[] = [];
   for (const sh of basis.shells) {
     const count = shellBasisCount(sh);
     const inA = fragmentAAtoms.has(sh.atomIndex);
     for (let k = 0; k < count; k += 1) bfIsA.push(inA);
   }
-  const nBf = bfIsA.length;
+  return bfIsA;
+}
 
-  // Attempt exact Löwdin symmetric orthogonalization S^{1/2} C when real atoms & tractable basis exist
-  if (atoms && atoms.length > 0 && nBf > 0 && nBf <= 220) {
+function buildNormalizedMoVectors(
+  basis: OrbitalBasis,
+  nBf: number,
+  atoms?: readonly Atom[],
+): { moVectors: Float64Array[]; method: 'lowdin' | 'c2' } {
+  if (atoms && atoms.length > 0 && nBf > 0 && nBf <= MAX_LOWDIN_AO) {
     const { nAo, S } = computeOverlapMatrix(basis, atoms as Atom[]);
     if (nAo === nBf) {
       const sHalf = symmetricMatrixSqrt(S, nAo);
       if (sHalf) {
-        const weightsA = basis.mos.map((mo: MolecularOrbital) => {
+        const moVectors = basis.mos.map((mo: MolecularOrbital) => {
+          const vec = new Float64Array(nAo);
           const lim = Math.min(mo.coeffs.length, nAo);
-          if (lim === 0) return 0.5;
-          let wA = 0;
-          let wTot = 0;
+          let norm2 = 0;
           for (let i = 0; i < nAo; i += 1) {
             let cLowdin = 0;
             const rowOff = i * nAo;
@@ -79,30 +115,64 @@ export function computeMoFragmentWeightsDetailed(
               const cj = mo.coeffs[j];
               if (cj !== 0) cLowdin += sHalf[rowOff + j] * cj;
             }
-            const c2 = cLowdin * cLowdin;
-            wTot += c2;
-            if (bfIsA[i]) wA += c2;
+            vec[i] = cLowdin;
+            norm2 += cLowdin * cLowdin;
           }
-          return wTot > 1e-12 ? wA / wTot : 0.5;
+          if (norm2 > 1e-12) {
+            const inv = 1 / Math.sqrt(norm2);
+            for (let i = 0; i < nAo; i += 1) vec[i] *= inv;
+          }
+          return vec;
         });
-        return { weightsA, method: 'lowdin' };
+        return { moVectors, method: 'lowdin' };
       }
     }
   }
 
-  // Fallback: squared MO coefficients (C^2)
-  const weightsA = basis.mos.map((mo: MolecularOrbital) => {
+  const moVectors = basis.mos.map((mo: MolecularOrbital) => {
+    const vec = new Float64Array(nBf);
+    const lim = Math.min(mo.coeffs.length, nBf);
+    let norm2 = 0;
+    for (let i = 0; i < lim; i += 1) {
+      const ci = mo.coeffs[i];
+      vec[i] = ci;
+      norm2 += ci * ci;
+    }
+    if (norm2 > 1e-12) {
+      const inv = 1 / Math.sqrt(norm2);
+      for (let i = 0; i < lim; i += 1) vec[i] *= inv;
+    }
+    return vec;
+  });
+  return { moVectors, method: 'c2' };
+}
+
+/**
+ * Computes Löwdin-orthogonalized (C' = S^{1/2} C) fragment A weights for every MO
+ * when molecular coordinates are supplied and the AO basis size is tractable (<= 280 AOs),
+ * falling back cleanly to squared-coefficient (C^2) weights otherwise.
+ */
+export function computeMoFragmentWeightsDetailed(
+  basis: OrbitalBasis,
+  fragmentAAtoms: ReadonlySet<number>,
+  atoms?: readonly Atom[],
+): MoFragmentWeightsResult {
+  const bfIsA = buildBasisFragmentMask(basis, fragmentAAtoms);
+  const nBf = bfIsA.length;
+  const { moVectors, method } = buildNormalizedMoVectors(basis, nBf, atoms);
+
+  const weightsA = moVectors.map((vec) => {
     let wA = 0;
     let wTot = 0;
-    const lim = Math.min(mo.coeffs.length, nBf);
-    for (let i = 0; i < lim; i += 1) {
-      const c2 = mo.coeffs[i] * mo.coeffs[i];
+    for (let i = 0; i < nBf; i += 1) {
+      const c2 = vec[i] * vec[i];
       wTot += c2;
       if (bfIsA[i]) wA += c2;
     }
     return wTot > 1e-12 ? wA / wTot : 0.5;
   });
-  return { weightsA, method: 'c2' };
+
+  return { weightsA, method };
 }
 
 /**
@@ -190,33 +260,101 @@ export function analyzeTheodoreTransitions(
       wSum += w;
     }
 
-    const norm = wSum > 1e-12 ? 1 / wSum : 0;
-    const omega: OmegaMatrix2x2 = {
-      aa: aa * norm,
-      ab: ab * norm,
-      ba: ba * norm,
-      bb: bb * norm,
-    };
-
-    const ctIndex = omega.ab + omega.ba;
-    const netChargeTransfer = omega.ab - omega.ba;
-    const hA_tot = omega.aa + omega.ab;
-    const eA_tot = omega.aa + omega.ba;
-    const pos = 0.5 * ((1 + (1 - hA_tot)) + (1 + (1 - eA_tot)));
-
-    const prH = 1 / Math.max(1e-12, hA_tot * hA_tot + (1 - hA_tot) * (1 - hA_tot));
-    const prE = 1 / Math.max(1e-12, eA_tot * eA_tot + (1 - eA_tot) * (1 - eA_tot));
-    const pr = 0.5 * (prH + prE);
-
-    return {
-      state: tr.state,
-      energyEv: tr.energyEv,
-      omega,
-      ctIndex,
-      netChargeTransfer,
-      pos,
-      pr,
-      character: classifyOmegaCharacter(omega),
-    };
+    return finalizeOmegaAnalysis(tr.state, tr.energyEv, aa, ab, ba, bb);
   });
+}
+
+/**
+ * Full Plasser 1TDM TheoDORE analysis in the Löwdin-orthogonalized AO basis (S^{1/2} C):
+ *   Ω_XY = sum_{mu in X, nu in Y} (D_Lowdin[mu, nu])^2
+ *        = sum_{k, l} c_k c_l (u_k ·_X u_l) (v_k ·_Y v_l)
+ * Preserves exact phase interference between mixed TD-DFT configurations whenever signed
+ * amplitudes `coeff` are present (Gaussian / ORCA logs), falling back cleanly to incoherent
+ * |c|^2 pair weights for legacy inputs without signs.
+ */
+export function analyzeTheodoreWithBasis(
+  basis: OrbitalBasis,
+  fragmentAAtoms: ReadonlySet<number>,
+  transitions: readonly FragmentTransitionInput[],
+  atoms?: readonly Atom[],
+): TheodoreBasisAnalysisResult {
+  const bfIsA = buildBasisFragmentMask(basis, fragmentAAtoms);
+  const nBf = bfIsA.length;
+  const { moVectors, method } = buildNormalizedMoVectors(basis, nBf, atoms);
+
+  const weightsA = moVectors.map((vec) => {
+    let wA = 0;
+    let wTot = 0;
+    for (let i = 0; i < nBf; i += 1) {
+      const c2 = vec[i] * vec[i];
+      wTot += c2;
+      if (bfIsA[i]) wA += c2;
+    }
+    return wTot > 1e-12 ? wA / wTot : 0.5;
+  });
+
+  let coherent1Tdm = false;
+  const analysis = transitions.map((tr) => {
+    const validSigned = tr.pairs.filter(
+      (p) =>
+        p.coeff !== undefined &&
+        Number.isFinite(p.coeff) &&
+        p.coeff !== 0 &&
+        p.holeMoIdx >= 0 &&
+        p.holeMoIdx < moVectors.length &&
+        p.particleMoIdx >= 0 &&
+        p.particleMoIdx < moVectors.length,
+    );
+
+    if (nBf > 0 && validSigned.length > 0 && validSigned.length === tr.pairs.length) {
+      coherent1Tdm = true;
+      let aa = 0;
+      let ab = 0;
+      let ba = 0;
+      let bb = 0;
+
+      for (let k = 0; k < validSigned.length; k += 1) {
+        const pk = validSigned[k];
+        const ck = pk.coeff!;
+        const uk = moVectors[pk.holeMoIdx];
+        const vk = moVectors[pk.particleMoIdx];
+
+        for (let l = k; l < validSigned.length; l += 1) {
+          const pl = validSigned[l];
+          const cl = pl.coeff!;
+          const ul = moVectors[pl.holeMoIdx];
+          const vl = moVectors[pl.particleMoIdx];
+          const sym = k === l ? 1 : 2;
+          const cc = sym * ck * cl;
+
+          let hA = 0;
+          let hB = 0;
+          let eA = 0;
+          let eB = 0;
+          for (let mu = 0; mu < nBf; mu += 1) {
+            const hProd = uk[mu] * ul[mu];
+            const eProd = vk[mu] * vl[mu];
+            if (bfIsA[mu]) {
+              hA += hProd;
+              eA += eProd;
+            } else {
+              hB += hProd;
+              eB += eProd;
+            }
+          }
+          aa += cc * hA * eA;
+          ab += cc * hA * eB;
+          ba += cc * hB * eA;
+          bb += cc * hB * eB;
+        }
+      }
+
+      return finalizeOmegaAnalysis(tr.state, tr.energyEv, aa, ab, ba, bb);
+    }
+
+    // Fallback: incoherent |c|^2 MO-pair weighting when signed amplitudes are unavailable
+    return analyzeTheodoreTransitions(weightsA, [tr])[0];
+  });
+
+  return { analysis, method, coherent1Tdm };
 }

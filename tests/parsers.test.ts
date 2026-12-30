@@ -50,6 +50,7 @@ import {
 import { computeMolecularAnalytics } from '../src/chemistry/molecularAnalytics.ts';
 import {
   analyzeTheodoreTransitions,
+  analyzeTheodoreWithBasis,
   buildTheodoreDataFromExcitedStates,
   computeMoFragmentWeights,
   computeMoFragmentWeightsDetailed,
@@ -3174,4 +3175,72 @@ State   Energy    Wavelength  fosc         T2        TX        TY        TZ
   assert.equal(oParsed.excitedStates[0].transitions?.[0].holeMoIdx, 0);
   assert.equal(oParsed.excitedStates[0].transitions?.[0].particleMoIdx, 1);
   assert.ok(Math.abs((oParsed.excitedStates[0].transitions?.[0].weight ?? 0) - 0.985) < 1e-6);
+  assert.ok(Math.abs((oParsed.excitedStates[0].transitions?.[0].coeff ?? 0) - -0.99247166) < 1e-6);
+  assert.ok(Math.abs((gParsed.excitedStates[0].transitions?.[0].coeff ?? 0) - 0.70711) < 1e-6);
+});
+
+test('TheoDORE exact coherent 1TDM preserves phase interference on symmetric exciton dimers', () => {
+  const dimerAtoms = [
+    { element: 'C', x: 0, y: 0, z: -5.0 },
+    { element: 'C', x: 0, y: 0, z: -3.6 },
+    { element: 'C', x: 0, y: 0, z: 3.6 },
+    { element: 'C', x: 0, y: 0, z: 5.0 },
+  ];
+  const s2 = Math.SQRT1_2;
+  const dimerBasis = {
+    shells: dimerAtoms.map((_, idx) => ({
+      atomIndex: idx,
+      type: 'S' as const,
+      primitives: [{ alpha: 2.0, coeff: 1.0 }],
+    })),
+    homoIndex: 1,
+    mos: [
+      { index: 1, energyHa: -0.31, occ: 2, coeffs: [s2, 0, s2, 0] },
+      { index: 2, energyHa: -0.30, occ: 2, coeffs: [s2, 0, -s2, 0] },
+      { index: 3, energyHa: -0.05, occ: 0, coeffs: [0, s2, 0, s2] },
+      { index: 4, energyHa: -0.04, occ: 0, coeffs: [0, s2, 0, -s2] },
+    ],
+  };
+
+  const res = analyzeTheodoreWithBasis(
+    dimerBasis,
+    new Set([0, 1]),
+    [
+      // +/+ phase -> pure Frenkel local exciton (CT cancels to 0%)
+      {
+        state: 1,
+        energyEv: 4.1,
+        pairs: [
+          { holeMoIdx: 0, particleMoIdx: 2, weight: 0.5, coeff: s2 },
+          { holeMoIdx: 1, particleMoIdx: 3, weight: 0.5, coeff: s2 },
+        ],
+      },
+      // +/- phase -> pure Charge-Resonance CT exciton (LE cancels, CT = 100%)
+      {
+        state: 2,
+        energyEv: 4.3,
+        pairs: [
+          { holeMoIdx: 0, particleMoIdx: 2, weight: 0.5, coeff: s2 },
+          { holeMoIdx: 1, particleMoIdx: 3, weight: 0.5, coeff: -s2 },
+        ],
+      },
+    ],
+    dimerAtoms,
+  );
+
+  assert.equal(res.method, 'lowdin');
+  assert.equal(res.coherent1Tdm, true);
+
+  // S1: Frenkel LE (CT = 0%, AA = 50%, BB = 50%, POS = 1.5, PR = 2.0)
+  assert.ok(res.analysis[0].ctIndex < 1e-6, `Expected CT=0 for Frenkel LE, got ${res.analysis[0].ctIndex}`);
+  assert.ok(Math.abs(res.analysis[0].omega.aa - 0.5) < 1e-6);
+  assert.ok(Math.abs(res.analysis[0].omega.bb - 0.5) < 1e-6);
+  assert.ok(Math.abs(res.analysis[0].pos - 1.5) < 1e-6);
+  assert.ok(Math.abs(res.analysis[0].pr - 2.0) < 1e-6);
+
+  // S2: Charge-Resonance CT (CT = 100%, AB = 50%, BA = 50%, POS = 1.5, PR = 2.0)
+  assert.ok(Math.abs(res.analysis[1].ctIndex - 1.0) < 1e-6, `Expected CT=1 for CR CT, got ${res.analysis[1].ctIndex}`);
+  assert.ok(Math.abs(res.analysis[1].omega.ab - 0.5) < 1e-6);
+  assert.ok(Math.abs(res.analysis[1].omega.ba - 0.5) < 1e-6);
+  assert.ok(Math.abs(res.analysis[1].netChargeTransfer) < 1e-6);
 });

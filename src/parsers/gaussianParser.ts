@@ -273,7 +273,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     if (td) {
       let dominantLabel: string | undefined;
       let bestCoeff = 0;
-      const transitions: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }> = [];
+      const transitions: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }> = [];
       let tj = i + 1;
       while (tj < lines.length && tj < i + 20) {
         const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*->\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
@@ -282,7 +282,8 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
           tj += 1;
           continue;
         }
-        const coeff = Math.abs(Number(tr[5]));
+        const rawCoeff = Number(tr[5]);
+        const coeff = Math.abs(rawCoeff);
         const hole1 = Number(tr[1]);
         const part1 = Number(tr[3]);
         if (Number.isInteger(hole1) && Number.isInteger(part1) && hole1 >= 1 && part1 >= 1 && coeff > 0) {
@@ -290,11 +291,12 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
             holeMoIdx: hole1 - 1,
             particleMoIdx: part1 - 1,
             weight: coeff * coeff,
+            coeff: rawCoeff,
           });
         }
         if (coeff > bestCoeff) {
           bestCoeff = coeff;
-          dominantLabel = `${tr[1]}${tr[2]}→${tr[3]}${tr[4]} (${Number(tr[5]).toFixed(2)})`;
+          dominantLabel = `${tr[1]}${tr[2]}→${tr[3]}${tr[4]} (${rawCoeff.toFixed(2)})`;
         }
         tj += 1;
       }

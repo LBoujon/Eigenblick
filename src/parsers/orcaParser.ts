@@ -10,7 +10,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
   const nmrShieldings: NmrShielding[] = [];
-  const orcaStateTransitions = new Map<number, Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }>>();
+  const orcaStateTransitions = new Map<number, Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>>();
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -257,19 +257,25 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     const orcaStateHeader = line.match(/^\s*STATE\s+(\d+):\s+E=\s+(-?\d+\.\d+)\s+au/);
     if (orcaStateHeader) {
       const stateNum = Number(orcaStateHeader[1]);
-      const pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number }> = [];
+      const pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }> = [];
       let sj = i + 1;
       while (sj < lines.length && sj < i + 24) {
         const sl = lines[sj].trim();
         if (!sl || /^STATE\s+\d+:/i.test(sl) || /^-{4,}/.test(sl)) break;
         // ORCA format: "35a -> 36a  :     0.912345 (c= -0.95516750)"
-        const tm = sl.match(/^(\d+)[ab]?\s*->\s*(\d+)[ab]?\s*:\s*(-?\d+\.\d+)/i);
+        const tm = sl.match(/^(\d+)[ab]?\s*->\s*(\d+)[ab]?\s*:\s*(-?\d+\.\d+)(?:\s*\(\s*c\s*=\s*(-?\d+\.\d+)\s*\))?/i);
         if (tm) {
           const hole0 = Number(tm[1]);
           const part0 = Number(tm[2]);
           const weight = Math.abs(Number(tm[3]));
+          const signedCoeff = tm[4] !== undefined ? Number(tm[4]) : undefined;
           if (Number.isInteger(hole0) && Number.isInteger(part0) && hole0 >= 0 && part0 >= 0 && weight > 0) {
-            pairs.push({ holeMoIdx: hole0, particleMoIdx: part0, weight });
+            pairs.push({
+              holeMoIdx: hole0,
+              particleMoIdx: part0,
+              weight,
+              ...(signedCoeff !== undefined && Number.isFinite(signedCoeff) ? { coeff: signedCoeff } : {}),
+            });
           }
         }
         sj += 1;
