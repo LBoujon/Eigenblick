@@ -1010,7 +1010,10 @@ export function BottomDrawer({
           {/* UV-Vis TD-DFT SVG (+ optional TheoDORE Donor-Acceptor panel) */}
           {activeTab === 'uv' && uvData && (
             <div className={dataset.theodoreData ? 'uv-theo-split' : 'chart-stage'}>
-              <div className={dataset.theodoreData ? 'chart-stage uv-theo-chart' : ''}>
+              <div
+                className={dataset.theodoreData ? 'chart-stage uv-theo-chart' : undefined}
+                style={dataset.theodoreData ? undefined : { display: 'contents' }}
+              >
                 <div className="chart-readout">
                   {hoverUvIdx !== null && uvData.states[hoverUvIdx] && (
                     <span className="mono-sm">

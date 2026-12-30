@@ -27,6 +27,10 @@
 | :---: | :---: |
 | <img src="docs/screenshots/butane-scan.png" alt="n-Butane dihedral potential energy surface scan with interactive trajectory steps" width="100%" /> | <img src="docs/screenshots/log-analysis.png" alt="Gaussian and ORCA log analysis view with thermochemistry, Boltzmann comparator, and Supporting Information export" width="100%" /> |
 
+| ELF Synaptic Basins (*p*-Nitroaniline · Glass) | LUMO Orbital (9,10-Diboraanthracene · Ceramic) |
+| :---: | :---: |
+| <img src="docs/screenshots/elf-pna.png" alt="Electron Localization Function (ELF) core, lone-pair, and bond basins of p-nitroaniline (72.0 e-) rendered in Glass style on a Mid Slate canvas in Eigenblick Indigo dark theme" width="100%" /> | <img src="docs/screenshots/lumo-ab9b10.png" alt="LUMO molecular orbital isosurface of 9,10-diboraanthracene (OpenMolcas cc-pVDZ, D2h) rendered in Ceramic style on a Mid Slate canvas with Visual Adjustments open" width="100%" /> |
+
 ---
 
 ## Overview

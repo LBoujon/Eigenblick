@@ -115,7 +115,7 @@ export function createWaterElfDemo(): ChemDataset {
     ],
   };
 
-  const cube = evaluateElfGrid(orbitalBasis, atoms, 32);
+  const cube = evaluateElfGrid(orbitalBasis, atoms, 33);
   const homoEv = orbitalBasis.mos[4].energyHa * HARTREE_TO_EV;
   const lumoEv = orbitalBasis.mos[5].energyHa * HARTREE_TO_EV;
 
@@ -130,7 +130,7 @@ export function createWaterElfDemo(): ChemDataset {
     cube,
     orbitalBasis,
     summary: {
-      method: 'RHF / STO-3G (ELF 32³)',
+      method: 'RHF / STO-3G (ELF 33³)',
       formula: computeFormula(atoms),
       charge: 0,
       multiplicity: 1,

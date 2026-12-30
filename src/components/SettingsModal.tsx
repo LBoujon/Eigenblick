@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { t, type TranslationKey } from '../i18n';
+import { NumericSlider } from './NumericSlider';
 import { OutputPresetsGrid } from './OutputPresetsGrid';
 import type { CustomOutputPreset } from '../renderer/customOutputPresets';
 import {
@@ -461,20 +462,21 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <div className="settings-card">
-                <div className="slider-head">
-                  <span className="settings-card-title">{t(lang, 'uiScale')}</span>
-                  <span className="mono-sm">{uiScale}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={85}
-                  max={145}
-                  step={5}
-                  value={uiScale}
-                  onChange={(e) => onChangeUiScale(Number(e.target.value))}
-                />
-              </div>
+              <NumericSlider
+                className="settings-card"
+                labelClassName="settings-card-title"
+                label={t(lang, 'uiScale')}
+                value={uiScale}
+                min={85}
+                max={145}
+                step={5}
+                decimals={0}
+                maxDecimals={0}
+                suffix="%"
+                inputMin={70}
+                inputMax={160}
+                onChange={(val) => onChangeUiScale(Math.round(val))}
+              />
             </>
           )}
 

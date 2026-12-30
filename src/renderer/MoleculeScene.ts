@@ -195,8 +195,9 @@ export class MoleculeScene {
       this.lastViewportSize = { width, height };
     }
 
+    const forceHq = initialSettings.renderPixelRatio === 2 || initialSettings.sphereQuality === 'high';
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl || forceHq,
       alpha: true,
       stencil: true,
       preserveDrawingBuffer: true,
@@ -207,7 +208,7 @@ export class MoleculeScene {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl || forceHq;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
@@ -343,8 +344,8 @@ export class MoleculeScene {
   }
 
   private resolvePixelRatio(pref?: RenderSettings['renderPixelRatio']): number {
-    if (this.isSoftwareGl) return 1;
     if (pref === 1 || pref === 1.5 || pref === 2) return pref;
+    if (this.isSoftwareGl) return 1;
     return Math.min(window.devicePixelRatio || 1, 2);
   }
 
@@ -2137,7 +2138,7 @@ export class MoleculeScene {
     const isMappedEsp = Boolean(cube.espColorData && cube.espColorRange);
     const isElf = cube.kind === 'elf';
     const elfColorMode = this.settings.elfColorMode ?? 'basins';
-    const key = `${cube.title}|${cube.kind ?? ''}|${cube.elfBasinSource ?? ''}|${isMappedEsp ? 'm' : isElf ? `elf:${elfColorMode}` : 'l'}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(4)}`;
+    const key = `${cube.title}|${cube.kind ?? ''}|${cube.elfBasinSource ?? ''}|${isMappedEsp ? 'm' : isElf ? `elf:${elfColorMode}` : 'l'}|${cube.nx}x${cube.ny}x${cube.nz}|${cube.data.length}|${this.settings.isoValue.toFixed(6)}`;
     if (!force && cube === this.lastIsoCube && key === this.lastIsoKey) {
       this.updateIsosurfaceAppearance();
       return;

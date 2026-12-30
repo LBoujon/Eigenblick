@@ -79,8 +79,8 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
     }
 
     if (section === 'gto') {
-      // Atom header line: e.g. "  1 0"
-      const atomHdr = trimmed.match(/^(\d+)\s+\d+/);
+      // Atom header line: e.g. "  1 0" (Gaussian/ORCA) or "  1" (OpenMolcas)
+      const atomHdr = trimmed.match(/^(\d+)(?:\s+\d+)?$/);
       if (atomHdr) {
         const atomIndex = parseInt(atomHdr[1], 10) - 1;
         i += 1;

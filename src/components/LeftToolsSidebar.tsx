@@ -31,6 +31,7 @@ import {
 } from '../chemistry/fragments';
 import type { ValenceWarning } from '../chemistry/uffOptimizer';
 import { t } from '../i18n';
+import { NumericSlider } from './NumericSlider';
 import { OutputPresetsGrid } from './OutputPresetsGrid';
 import type { CustomOutputPreset } from '../renderer/customOutputPresets';
 import {
@@ -759,37 +760,31 @@ export function LeftToolsSidebar({
 
           {openSec.visual && (
             <div className="section-body">
-              <div className="slider-field">
-                <div className="slider-head">
-                  <span>{t(lang, 'atomRadius')}</span>
-                  <span className="mono-sm">{settings.atomScale.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.18}
-                  max={1.15}
-                  step={0.02}
-                  value={settings.atomScale}
-                  onChange={(e) => onChangeSettings({ atomScale: Number(e.target.value) })}
-                />
-              </div>
+              <NumericSlider
+                label={t(lang, 'atomRadius')}
+                value={settings.atomScale}
+                min={0.18}
+                max={1.15}
+                step={0.02}
+                decimals={2}
+                inputMin={0.05}
+                inputMax={3}
+                onChange={(atomScale) => onChangeSettings({ atomScale })}
+              />
 
               {(RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).showBonds && (
                 <>
-                  <div className="slider-field">
-                    <div className="slider-head">
-                      <span>{t(lang, 'bondRadius')}</span>
-                      <span className="mono-sm">{settings.bondScale.toFixed(3)}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.04}
-                      max={0.22}
-                      step={0.005}
-                      value={settings.bondScale}
-                      onChange={(e) => onChangeSettings({ bondScale: Number(e.target.value) })}
-                    />
-                  </div>
+                  <NumericSlider
+                    label={t(lang, 'bondRadius')}
+                    value={settings.bondScale}
+                    min={0.04}
+                    max={0.22}
+                    step={0.005}
+                    decimals={3}
+                    inputMin={0.005}
+                    inputMax={0.6}
+                    onChange={(bondScale) => onChangeSettings({ bondScale })}
+                  />
                   {!(RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).splitBonds && (
                     <div className="custom-bg-row">
                       <span>{t(lang, 'bondColor')}</span>
@@ -823,51 +818,42 @@ export function LeftToolsSidebar({
               )}
 
               {settings.preset === 'paper-ink' && (
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{t(lang, 'outlineWidth')}</span>
-                    <span className="mono-sm">{settings.outlineWidth.toFixed(3)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={0.08}
-                    step={0.004}
-                    value={settings.outlineWidth}
-                    onChange={(e) => onChangeSettings({ outlineWidth: Number(e.target.value) })}
-                  />
-                </div>
+                <NumericSlider
+                  label={t(lang, 'outlineWidth')}
+                  value={settings.outlineWidth}
+                  min={0}
+                  max={0.08}
+                  step={0.004}
+                  decimals={3}
+                  inputMin={0}
+                  inputMax={0.25}
+                  onChange={(outlineWidth) => onChangeSettings({ outlineWidth })}
+                />
               )}
 
-              <div className="slider-field">
-                <div className="slider-head">
-                  <span>{t(lang, 'ambientLight')}</span>
-                  <span className="mono-sm">{settings.ambientIntensity.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1.4}
-                  step={0.05}
-                  value={settings.ambientIntensity}
-                  onChange={(e) => onChangeSettings({ ambientIntensity: Number(e.target.value) })}
-                />
-              </div>
+              <NumericSlider
+                label={t(lang, 'ambientLight')}
+                value={settings.ambientIntensity}
+                min={0.15}
+                max={1.4}
+                step={0.05}
+                decimals={2}
+                inputMin={0}
+                inputMax={3}
+                onChange={(ambientIntensity) => onChangeSettings({ ambientIntensity })}
+              />
 
-              <div className="slider-field">
-                <div className="slider-head">
-                  <span>{t(lang, 'keyLight')}</span>
-                  <span className="mono-sm">{settings.lightIntensity.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={2.0}
-                  step={0.05}
-                  value={settings.lightIntensity}
-                  onChange={(e) => onChangeSettings({ lightIntensity: Number(e.target.value) })}
-                />
-              </div>
+              <NumericSlider
+                label={t(lang, 'keyLight')}
+                value={settings.lightIntensity}
+                min={0.3}
+                max={2.0}
+                step={0.05}
+                decimals={2}
+                inputMin={0}
+                inputMax={4}
+                onChange={(lightIntensity) => onChangeSettings({ lightIntensity })}
+              />
 
               <label className="switch-row">
                 <span>{t(lang, 'labels')}</span>
@@ -1030,42 +1016,42 @@ export function LeftToolsSidebar({
                     : isExactRhoEsp
                       ? `${t(lang, 'isoValue')} (ρ)`
                       : t(lang, 'isoValue');
-                  const isoText = isElfCube || (isMappedEspCube && !isExactRhoEsp)
-                    ? settings.isoValue.toFixed(2)
+                  const isoMinDecimals = isElfCube || (isMappedEspCube && !isExactRhoEsp)
+                    ? 2
                     : isExactRhoEsp
-                      ? settings.isoValue.toFixed(4)
-                      : settings.isoValue.toFixed(3);
+                      ? 4
+                      : 3;
                   return (
-                    <div className="slider-field">
-                      <div className="slider-head">
-                        <span>{isoLabel}</span>
-                        <span className="mono-sm">{isoText}</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={isoMin}
-                        max={isoMax}
-                        step={isoStep}
-                        value={Math.min(isoMax, Math.max(isoMin, settings.isoValue))}
-                        onChange={(e) => onChangeSettings({ isoValue: Number(e.target.value) })}
-                      />
-                    </div>
+                    <NumericSlider
+                      label={isoLabel}
+                      value={settings.isoValue}
+                      min={isoMin}
+                      max={isoMax}
+                      step={isoStep}
+                      decimals={isoMinDecimals}
+                      maxDecimals={6}
+                      inputMin={1e-5}
+                      inputMax={isElfCube ? 0.999 : null}
+                      strictPositive
+                      resetKey={cube}
+                      onChange={(isoValue) => onChangeSettings({ isoValue })}
+                    />
                   );
                 })()}
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{t(lang, 'isoOpacity')}</span>
-                    <span className="mono-sm">{Math.round(settings.isoOpacity * 100)}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.15}
-                    max={0.95}
-                    step={0.05}
-                    value={settings.isoOpacity}
-                    onChange={(e) => onChangeSettings({ isoOpacity: Number(e.target.value) })}
-                  />
-                </div>
+                <NumericSlider
+                  label={t(lang, 'isoOpacity')}
+                  value={settings.isoOpacity}
+                  min={0.15}
+                  max={0.95}
+                  step={0.05}
+                  decimals={0}
+                  maxDecimals={1}
+                  displayScale={100}
+                  suffix="%"
+                  inputMin={0}
+                  inputMax={1}
+                  onChange={(isoOpacity) => onChangeSettings({ isoOpacity })}
+                />
 
                 {cube.kind === 'elf' ? (
                   <>
@@ -1231,20 +1217,20 @@ export function LeftToolsSidebar({
                             ))}
                           </div>
                         </div>
-                        <div className="slider-field">
-                          <div className="slider-head">
-                            <span>{t(lang, 'elfSlicePos')}</span>
-                            <span className="mono-sm">{Math.round(settings.elfSliceOffset * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.02}
-                            value={settings.elfSliceOffset}
-                            onChange={(e) => onChangeSettings({ elfSliceOffset: Number(e.target.value) })}
-                          />
-                        </div>
+                        <NumericSlider
+                          label={t(lang, 'elfSlicePos')}
+                          value={settings.elfSliceOffset}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          decimals={0}
+                          maxDecimals={1}
+                          displayScale={100}
+                          suffix="%"
+                          inputMin={0}
+                          inputMax={1}
+                          onChange={(elfSliceOffset) => onChangeSettings({ elfSliceOffset })}
+                        />
                       </>
                     )}
                   </>

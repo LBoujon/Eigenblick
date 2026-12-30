@@ -992,15 +992,33 @@ interface SimpleBondSegment {
   bIsH: boolean;
 }
 
-function buildBondSegments(atoms: Atom[]): {
-  atomInfo: Array<{ x: number; y: number; z: number; zNum: number; coreR2: number }>;
+/**
+ * Physical radial ELF core–valence boundary radius (in Å) for each element,
+ * based on Kohout & Savin (Int. J. Quantum Chem. 1996) / Becke–Edgecombe minima.
+ */
+function elfCoreRadiusAng(zNum: number): number {
+  if (zNum <= 2) return 0;
+  const p2: Record<number, number> = {
+    3: 0.85, 4: 0.58, 5: 0.43, 6: 0.32, 7: 0.26, 8: 0.22, 9: 0.18, 10: 0.16,
+  };
+  if (p2[zNum] !== undefined) return p2[zNum];
+  const p3: Record<number, number> = {
+    11: 0.78, 12: 0.64, 13: 0.55, 14: 0.48, 15: 0.43, 16: 0.39, 17: 0.35, 18: 0.32,
+  };
+  if (p3[zNum] !== undefined) return p3[zNum];
+  return Math.max(0.32, Math.min(0.65, 0.52 * Math.pow(18 / zNum, 0.2)));
+}
+
+function buildBondSegments(atoms: Atom[], minCoreR = 0): {
+  atomInfo: Array<{ x: number; y: number; z: number; zNum: number; coreR: number; coreR2: number }>;
   bonds: SimpleBondSegment[];
 } {
   const atomInfo = atoms.map((a) => {
     const el = getElement(a.element);
     const zNum = el.z;
-    const coreR = zNum <= 1 ? 0 : zNum <= 10 ? 0.46 : 0.62;
-    return { x: a.x, y: a.y, z: a.z, zNum, coreR2: coreR * coreR };
+    const physR = elfCoreRadiusAng(zNum);
+    const coreR = physR > 0 ? Math.max(physR, minCoreR) : 0;
+    return { x: a.x, y: a.y, z: a.z, zNum, coreR, coreR2: coreR * coreR };
   });
   const covRadii = atoms.map((a) => getElement(a.element).covalentRadius);
   const bonds: SimpleBondSegment[] = [];
@@ -1264,7 +1282,13 @@ function classifyElfBasinsWithCounts(
   const emptyRoots = new Int32Array(total);
   emptyRoots.fill(-1);
   if (total === 0) return { basins: out, counts: { core: 0, lone: 0, bond: 0 }, roots: emptyRoots };
-  const { atomInfo, bonds } = buildBondSegments(atoms);
+  const gridStepAng = Math.min(
+    Math.hypot(ax[0], ax[1], ax[2]),
+    Math.hypot(ay[0], ay[1], ay[2]),
+    Math.hypot(az[0], az[1], az[2]),
+  );
+  // Ensure every heavy atom captures at least its nuclear voxel even on coarse 22^3-28^3 grids
+  const { atomInfo, bonds } = buildBondSegments(atoms, 0.55 * gridStepAng);
   let coreAtomCount = 0;
   for (let i = 0; i < atomInfo.length; i += 1) {
     if (atomInfo[i].coreR2 > 0) coreAtomCount += 1;
@@ -2207,6 +2231,169 @@ export function evaluateElfGrid(
   cube.elfBasinData = classified.basins;
   const summary = integrateElfBasinPopulations(cube, classified.basins, rhoData, classified.counts);
   summary.basins = buildIndividualElfBasins(atoms, cube, classified.basins, rhoData, classified.roots);
+
+  // Composite core-cusp quadrature: replace coarse Cartesian integration inside each heavy-atom
+  // core sphere with a high-accuracy local radial×spherical quadrature (24 radial × 14 angular
+  // nodes = 336 pts/atom) so sharp 1s/2s nuclear cusps (e.g. F, S, Cl) conserve total electrons.
+  const gridStepAng = Math.min(
+    Math.hypot(ax[0], ax[1], ax[2]),
+    Math.hypot(ay[0], ay[1], ay[2]),
+    Math.hypot(az[0], az[1], az[2]),
+  );
+  const { atomInfo: coreAtoms } = buildBondSegments(atoms, 0.55 * gridStepAng);
+  const dV = cubeVoxelVolumeBohr3(cube);
+  const strideX = ny * nz;
+  const strideY = nz;
+
+  // 14-point octahedral + cubic Lebedev-like spherical quadrature (exact through l=5, sum w = 1)
+  const INV_S3 = 1 / Math.sqrt(3);
+  const SPH_DIRS: Array<[number, number, number, number]> = [
+    [1, 0, 0, 1 / 15], [-1, 0, 0, 1 / 15],
+    [0, 1, 0, 1 / 15], [0, -1, 0, 1 / 15],
+    [0, 0, 1, 1 / 15], [0, 0, -1, 1 / 15],
+    [INV_S3, INV_S3, INV_S3, 9 / 120], [INV_S3, INV_S3, -INV_S3, 9 / 120],
+    [INV_S3, -INV_S3, INV_S3, 9 / 120], [INV_S3, -INV_S3, -INV_S3, 9 / 120],
+    [-INV_S3, INV_S3, INV_S3, 9 / 120], [-INV_S3, INV_S3, -INV_S3, 9 / 120],
+    [-INV_S3, -INV_S3, INV_S3, 9 / 120], [-INV_S3, -INV_S3, -INV_S3, 9 / 120],
+  ];
+
+  const evalDensityAtBohr = (px: number, py: number, pz: number): number => {
+    let activeCount = 0;
+    for (let si = 0; si < shells.length; si += 1) {
+      const sh = shells[si];
+      const dx = px - sh.cx;
+      const dy = py - sh.cy;
+      const dz = pz - sh.cz;
+      const r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > sh.maxR2) continue;
+      const off = sh.offset;
+      const nP = sh.alphas.length;
+      if (sh.type === 'S') {
+        let rad = 0;
+        for (let k = 0; k < nP; k += 1) rad += sh.coeffsS[k] * Math.exp(-sh.alphas[k] * r2);
+        aoVal[off] = rad;
+        activeIdx[activeCount++] = off;
+      } else if (sh.type === 'P') {
+        let rad = 0;
+        for (let k = 0; k < nP; k += 1) rad += sh.coeffsP[k] * Math.exp(-sh.alphas[k] * r2);
+        aoVal[off] = dx * rad;
+        aoVal[off + 1] = dy * rad;
+        aoVal[off + 2] = dz * rad;
+        activeIdx[activeCount++] = off;
+        activeIdx[activeCount++] = off + 1;
+        activeIdx[activeCount++] = off + 2;
+      } else if (sh.type === 'SP') {
+        let radS = 0;
+        let radP = 0;
+        for (let k = 0; k < nP; k += 1) {
+          const ex = Math.exp(-sh.alphas[k] * r2);
+          radS += sh.coeffsS[k] * ex;
+          radP += sh.coeffsP[k] * ex;
+        }
+        aoVal[off] = radS;
+        aoVal[off + 1] = dx * radP;
+        aoVal[off + 2] = dy * radP;
+        aoVal[off + 3] = dz * radP;
+        activeIdx[activeCount++] = off;
+        activeIdx[activeCount++] = off + 1;
+        activeIdx[activeCount++] = off + 2;
+        activeIdx[activeCount++] = off + 3;
+      }
+    }
+    if (activeCount === 0) return 0;
+    let rho = 0;
+    for (let m = 0; m < occMos.length; m += 1) {
+      const c = moCoeffs[m];
+      let psi = 0;
+      for (let a = 0; a < activeCount; a += 1) {
+        const idx = activeIdx[a];
+        psi += c[idx] * aoVal[idx];
+      }
+      rho += moOcc[m] * psi * psi;
+    }
+    return rho;
+  };
+
+  let totalCoreDelta = 0;
+  const nRad = 24;
+  for (let ai = 0; ai < coreAtoms.length; ai += 1) {
+    const ca = coreAtoms[ai];
+    if (ca.coreR <= 0) continue;
+    const rMaxBohr = ca.coreR * ANGSTROM_TO_BOHR;
+    const axB = ca.x * ANGSTROM_TO_BOHR;
+    const ayB = ca.y * ANGSTROM_TO_BOHR;
+    const azB = ca.z * ANGSTROM_TO_BOHR;
+
+    // 1. Exact local radial×spherical integral inside r <= rMaxBohr using cubic radial mapping r = R u^3
+    let exactCore = 0;
+    const du = 1 / nRad;
+    for (let ir = 0; ir < nRad; ir += 1) {
+      const u = (ir + 0.5) * du;
+      const u2 = u * u;
+      const r = rMaxBohr * u2 * u;
+      const dr = 3 * rMaxBohr * u2 * du;
+      const shellVol = 4 * Math.PI * r * r * dr;
+      let rhoAvg = 0;
+      for (let d = 0; d < SPH_DIRS.length; d += 1) {
+        const [ux, uy, uz, w] = SPH_DIRS[d];
+        rhoAvg += w * evalDensityAtBohr(axB + r * ux, ayB + r * uy, azB + r * uz);
+      }
+      exactCore += shellVol * rhoAvg;
+    }
+
+    // 2. Coarse Cartesian sum over core voxels belonging to atom ai
+    let gridCore = 0;
+    for (let ix = 0; ix < nx; ix += 1) {
+      const px = origin[0] + ix * ax[0];
+      if (Math.abs(px - ca.x) > ca.coreR) continue;
+      const offX = ix * strideX;
+      for (let iy = 0; iy < ny; iy += 1) {
+        const py = origin[1] + iy * ay[1];
+        if (Math.abs(py - ca.y) > ca.coreR) continue;
+        const offXY = offX + iy * strideY;
+        for (let iz = 0; iz < nz; iz += 1) {
+          const pz = origin[2] + iz * az[2];
+          const dx = px - ca.x;
+          const dy = py - ca.y;
+          const dz = pz - ca.z;
+          if (dx * dx + dy * dy + dz * dz <= ca.coreR2) {
+            const idx = offXY + iz;
+            if (classified.basins[idx] === ELF_BASIN_CORE) {
+              gridCore += rhoData[idx] * dV;
+            }
+          }
+        }
+      }
+    }
+
+    const delta = exactCore - gridCore;
+    if (Number.isFinite(delta) && Math.abs(delta) < 12) {
+      totalCoreDelta += delta;
+      // Update matching individual core basin descriptor
+      if (summary.basins) {
+        let bestB = -1;
+        let bestD2 = Infinity;
+        for (let bi = 0; bi < summary.basins.length; bi += 1) {
+          const b = summary.basins[bi];
+          if (b.kind !== 'core') continue;
+          const ddx = b.peakPos[0] - ca.x;
+          const ddy = b.peakPos[1] - ca.y;
+          const ddz = b.peakPos[2] - ca.z;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestB = bi;
+          }
+        }
+        if (bestB >= 0) {
+          summary.basins[bestB].electrons = Math.max(0, summary.basins[bestB].electrons + delta);
+        }
+      }
+    }
+  }
+
+  summary.core.electrons = Math.max(0, summary.core.electrons + totalCoreDelta);
+  summary.totalElectrons = Math.max(0, summary.totalElectrons + totalCoreDelta);
   cube.elfBasinSummary = summary;
   return cube;
 }

@@ -11,6 +11,7 @@ import {
 } from '../export/chartSvg';
 import { downloadSvg } from '../export/dataExport';
 import { t } from '../i18n';
+import { NumericSlider } from './NumericSlider';
 import type { EnergyUnit, Lang } from '../types';
 
 interface ChartExportModalProps {
@@ -369,34 +370,35 @@ export function ChartExportModal({
             <div className="ce-section">
               <div className="ce-section-title">{t(lang, 'chartExportSizeFormat')}</div>
               <div className="ce-two-col">
-                <label className="ce-slider-field">
-                  <div className="ce-field-head">
-                    <span>{t(lang, 'chartExportFontSize')}</span>
-                    <span className="mono-sm">{config.fontSize} px</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={17}
-                    step={1}
-                    value={config.fontSize}
-                    onChange={(e) => update({ fontSize: Number(e.target.value) })}
-                  />
-                </label>
-                <label className="ce-slider-field">
-                  <div className="ce-field-head">
-                    <span>{t(lang, 'chartExportLineWidth')}</span>
-                    <span className="mono-sm">{config.lineWidth.toFixed(1)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={1.2}
-                    max={3.6}
-                    step={0.2}
-                    value={config.lineWidth}
-                    onChange={(e) => update({ lineWidth: Number(e.target.value) })}
-                  />
-                </label>
+                <NumericSlider
+                  className="ce-slider-field"
+                  headClassName="ce-field-head"
+                  label={t(lang, 'chartExportFontSize')}
+                  value={config.fontSize}
+                  min={10}
+                  max={17}
+                  step={1}
+                  decimals={0}
+                  maxDecimals={1}
+                  suffix="px"
+                  inputMin={6}
+                  inputMax={48}
+                  onChange={(fontSize) => update({ fontSize })}
+                />
+                <NumericSlider
+                  className="ce-slider-field"
+                  headClassName="ce-field-head"
+                  label={t(lang, 'chartExportLineWidth')}
+                  value={config.lineWidth}
+                  min={1.2}
+                  max={3.6}
+                  step={0.2}
+                  decimals={1}
+                  maxDecimals={2}
+                  inputMin={0.2}
+                  inputMax={10}
+                  onChange={(lineWidth) => update({ lineWidth })}
+                />
               </div>
 
               <div className="ce-two-col">

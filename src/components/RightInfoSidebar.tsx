@@ -28,6 +28,7 @@ import {
 } from '../chemistry/stereochemistry';
 import { convertEnergy, energyUnitLabel, formatEnergy, formatHartree, HARTREE_TO_EV } from '../chemistry/units';
 import { t, type TranslationKey } from '../i18n';
+import { NumericSlider } from './NumericSlider';
 import type { Atom, Bond, ChemDataset, EnergyUnit, EspDisplayMode, Lang, Measurement, RenderSettings } from '../types';
 
 const RELATION_LABEL_KEYS: Record<IsomerRelation, TranslationKey> = {
@@ -766,35 +767,33 @@ export function RightInfoSidebar({
                   </div>
                 )}
 
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{t(lang, 'modeAmp')}</span>
-                    <span className="mono-sm">{settings.modeAmplitude.toFixed(1)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.3}
-                    max={2.4}
-                    step={0.1}
-                    value={settings.modeAmplitude}
-                    onChange={(e) => onChangeSettings({ modeAmplitude: Number(e.target.value) })}
-                  />
-                </div>
+                <NumericSlider
+                  label={t(lang, 'modeAmp')}
+                  value={settings.modeAmplitude}
+                  min={0.3}
+                  max={2.4}
+                  step={0.1}
+                  decimals={1}
+                  maxDecimals={2}
+                  suffix="×"
+                  inputMin={0.05}
+                  inputMax={10}
+                  onChange={(modeAmplitude) => onChangeSettings({ modeAmplitude })}
+                />
 
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{t(lang, 'modeSpeed')}</span>
-                    <span className="mono-sm">{settings.modeSpeed.toFixed(1)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.3}
-                    max={2.5}
-                    step={0.1}
-                    value={settings.modeSpeed}
-                    onChange={(e) => onChangeSettings({ modeSpeed: Number(e.target.value) })}
-                  />
-                </div>
+                <NumericSlider
+                  label={t(lang, 'modeSpeed')}
+                  value={settings.modeSpeed}
+                  min={0.3}
+                  max={2.5}
+                  step={0.1}
+                  decimals={1}
+                  maxDecimals={2}
+                  suffix="×"
+                  inputMin={0.05}
+                  inputMax={10}
+                  onChange={(modeSpeed) => onChangeSettings({ modeSpeed })}
+                />
 
                 <div className="item-list">
                   {modes.map((m, idx) => {

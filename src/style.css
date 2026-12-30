@@ -703,7 +703,26 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .text-ok { color: var(--ok) !important; }
 
 .slider-field { display: grid; gap: 0.2rem; }
-.slider-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: var(--muted); }
+.slider-head { display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; font-size: 0.82rem; color: var(--muted); }
+.slider-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+.slider-num-input {
+  width: 4.4rem;
+  padding: 0.1rem 0.34rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: right;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.slider-num-input:hover { border-color: var(--accent); }
+.slider-num-input:focus { outline: none; border-color: var(--accent); background: var(--side); }
+.slider-num-suffix { color: var(--muted); user-select: none; }
 .slider-field input[type='range'],
 .settings-card input[type='range'] { width: 100%; accent-color: var(--accent); cursor: pointer; margin: 0; }
 
@@ -1226,12 +1245,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   gap: 0.15rem;
   padding: 0.28rem;
   border-radius: 8px;
-  background: rgba(25, 29, 41, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-}
-.vp-light .viewport-toolbar {
-  background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(15, 23, 42, 0.16);
+  background: color-mix(in srgb, var(--side) 94%, transparent);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(8px);
 }
 .viewport-toolbar button {
   height: 1.75rem;
@@ -1240,15 +1257,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #d6dce8;
+  color: var(--ink);
   font-size: 0.78rem;
   font-weight: 700;
   display: grid;
   place-items: center;
 }
-.vp-light .viewport-toolbar button { color: #334155; }
-.viewport-toolbar button:hover { background: rgba(255, 255, 255, 0.12); }
-.vp-light .viewport-toolbar button:hover { background: rgba(15, 23, 42, 0.08); }
+.viewport-toolbar button:hover { background: var(--soft); }
 .viewport-toolbar button.active { background: var(--accent); color: #ffffff; }
 .viewport-toolbar button.vp-optimize-btn {
   display: inline-flex;
@@ -1258,7 +1273,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: #ffffff;
   background: var(--accent);
 }
-.vp-light .viewport-toolbar button.vp-optimize-btn { color: #ffffff; background: var(--accent); }
 .viewport-toolbar button.vp-optimize-btn:hover { filter: brightness(1.08); background: var(--accent); }
 .mini-btn-accent {
   border-color: var(--accent) !important;
@@ -1269,8 +1283,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--accent) !important;
   color: #ffffff !important;
 }
-.vt-sep { width: 1px; height: 1rem; background: rgba(255, 255, 255, 0.16); margin: 0 0.2rem; }
-.vp-light .vt-sep { background: rgba(15, 23, 42, 0.14); }
+.vt-sep { width: 1px; height: 1rem; background: var(--line); margin: 0 0.2rem; }
 
 .viewport-hint {
   position: absolute;
@@ -1457,7 +1470,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .drawer-body { height: 11.2rem; padding: 0.15rem 0.85rem 0.5rem; border-top: 1px solid var(--line); }
 
-.chart-svg { width: 100%; height: 100%; display: block; }
+.chart-svg { width: 100%; height: 100%; max-height: 100%; display: block; }
 .chart-grid { stroke: var(--line); stroke-dasharray: 3 3; stroke-width: 1; }
 .chart-axis { stroke: var(--muted); stroke-opacity: 0.45; stroke-width: 1; }
 .chart-line { stroke: var(--accent); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
@@ -2452,15 +2465,18 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .drawer-body {
   height: 196px;
-  padding: 0.35rem 0.75rem 0.4rem;
+  padding: 0.35rem 0.75rem 0.45rem;
   background: var(--bg);
+  overflow: hidden;
 }
 .chart-stage {
   position: relative;
   width: 100%;
   height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 .chart-readout {
   display: flex;
@@ -2471,6 +2487,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 0.74rem;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
+  flex: none;
 }
 .chart-hint {
   color: var(--muted);
@@ -2479,7 +2496,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .chart-svg {
   width: 100%;
-  flex: 1;
+  height: 0;
+  flex: 1 1 0;
   min-height: 0;
   display: block;
 }

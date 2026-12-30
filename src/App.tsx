@@ -364,11 +364,11 @@ export default function App() {
     const bg =
       effectiveTheme === 'dark'
         ? `color-mix(in srgb, ${palette.side} 72%, #000)`
-        : `color-mix(in srgb, ${palette.soft} 85%, #fff)`;
+        : `color-mix(in srgb, ${palette.soft} 85%, ${palette.side})`;
     const surface =
       effectiveTheme === 'dark'
         ? `color-mix(in srgb, ${palette.side} 55%, ${palette.soft})`
-        : `color-mix(in srgb, ${palette.side} 60%, ${palette.soft})`;
+        : `color-mix(in srgb, ${palette.side} 35%, #ffffff)`;
 
     root.style.setProperty('--accent', palette.accent);
     root.style.setProperty('--accent-soft', `color-mix(in srgb, ${palette.accent} 18%, transparent)`);
