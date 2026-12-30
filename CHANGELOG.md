@@ -4,6 +4,18 @@ All notable changes to **Eigenblick** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-30
+
+### Added
+- Exact GTO electrostatic potential (ESP) integrals, FCHK 15G reordering, and TheoDORE TD-DFT/Löwdin bridge.
+
+### Fixed
+- Fixed case-sensitive GitHub Pages URL (`Eigenblick`) in documentation.
+- Updated README screenshots, GIF, and feature descriptions.
+
+### Packaging
+- Desktop release workflow builds and attaches Linux (`.AppImage`, `.deb`) and Windows (NSIS setup `.exe` and portable `.exe`) binaries.
+
 ## [1.0.0] - 2026-12-28
 
 First stable release of **Eigenblick** — local-first 3D molecular visualizer, builder, and computational chemistry analyzer for the web and native desktop (Linux & Windows).
