@@ -233,7 +233,7 @@ function createWindow() {
     ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
     minWidth: 960,
     minHeight: 620,
-    title: 'Eigenblick — Quantum chemistry at a glance',
+    title: 'Eigenblick — Molecular visualization at a glance',
     backgroundColor: '#12151e',
     autoHideMenuBar: true,
     show: false,

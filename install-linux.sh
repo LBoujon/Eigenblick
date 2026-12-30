@@ -40,7 +40,7 @@ chmod +x "$BIN_DIR/eigenblick"
 cat > "$DESKTOP_DIR/eigenblick.desktop" <<EOF
 [Desktop Entry]
 Name=Eigenblick
-Comment=Química cuántica de un vistazo — Visor 3D y analizador computacional local
+Comment=Visualización molecular de un vistazo — Visor 3D y analizador computacional local
 Exec=$BIN_DIR/eigenblick %U
 Icon=eigenblick
 Terminal=false

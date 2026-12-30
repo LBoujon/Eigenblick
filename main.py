@@ -143,7 +143,7 @@ def launch_desktop() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Eigenblick — Quantum chemistry at a glance")
+    parser = argparse.ArgumentParser(description="Eigenblick — Molecular visualization at a glance")
     parser.add_argument("--screenshot", metavar="FILE.PNG", help="Render the app, save a PNG screenshot, and exit.")
     args = parser.parse_args()
 

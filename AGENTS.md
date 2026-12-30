@@ -1,7 +1,7 @@
 # AGENTS.md — Eigenblick
 
 ## Identidad y filosofía
-- **Nombre**: **Eigenblick** (*"Quantum chemistry at a glance"* / *"Química cuántica de un vistazo"*).
+- **Nombre**: **Eigenblick** (*"Molecular visualization at a glance"* / *"Visualización molecular de un vistazo"*).
 - **Stack**: React 18 + TypeScript estricto + Vite 6 + Three.js + Electron (`electron/main.cjs`).
 - **Privacidad**: 100% local / offline-first, cero telemetría, cero peticiones de red automáticas.
 - **Idioma**: Responde siempre de forma concisa en **español**. Mantén **paridad completa ES/EN** en `src/i18n.ts`.

@@ -2,7 +2,7 @@ import type { Lang } from './types';
 
 export const TRANSLATIONS = {
   en: {
-    tagline: 'Quantum chemistry at a glance',
+    tagline: 'Molecular visualization at a glance',
     openFile: 'Open',
     newDoc: 'New',
     newMoleculeName: 'New Molecule',
@@ -631,7 +631,7 @@ export const TRANSLATIONS = {
     pwaInstallIosHint: 'On Safari iOS: tap Share → Add to Home Screen.',
   },
   es: {
-    tagline: 'Química cuántica de un vistazo',
+    tagline: 'Visualización molecular de un vistazo',
     openFile: 'Abrir',
     newDoc: 'Nuevo',
     newMoleculeName: 'Nueva molécula',
