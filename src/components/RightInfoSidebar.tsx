@@ -481,7 +481,7 @@ export function RightInfoSidebar({
                     const text = formatAnalyticsClipboard(summary.formula ?? '', analytics, lang);
                     void navigator.clipboard?.writeText(text).then(() => {
                       onNotify?.(t(lang, 'analyticsCopiedToast'));
-                    });
+                    }).catch(() => {});
                   }}
                 >
                   <Copy size={12} />

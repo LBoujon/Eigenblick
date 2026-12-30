@@ -260,7 +260,7 @@ export function ReactionProfilePanel({
             onClick={() => {
               void navigator.clipboard?.writeText(svgMarkup).then(() => {
                 onNotify(t(lang, 'chartExportCopiedSvg'));
-              });
+              }).catch(() => {});
             }}
           >
             <Copy size={12} />
