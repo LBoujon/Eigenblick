@@ -2827,13 +2827,15 @@ END
 });
 
 test('individual ELF basins table descriptors and TheoDORE TD-DFT fragment analysis (LE vs CT)', () => {
-  // 1. Individual ELF basins on H2O demo
+  // 1. Individual ELF basins on H2O demo (TopMod/Multiwfn super-attractor merging + synaptic notation)
   const water = createWaterElfDemo();
-  const basins = water.cube?.elfBasinSummary?.basins ?? [];
-  assert.ok(basins.length >= 3, `Expected >= 3 individual basins (core + lone + bond), got ${basins.length}`);
-  assert.ok(basins.some((b) => b.kind === 'core' && b.label.startsWith('C')));
-  assert.ok(basins.some((b) => b.kind === 'lone' && b.label.startsWith('V')));
-  assert.ok(basins.some((b) => b.kind === 'bond' && b.label.startsWith('B')));
+  const sum = water.cube?.elfBasinSummary;
+  const basins = sum?.basins ?? [];
+  assert.equal(basins.length, 5, `Expected 5 merged H2O basins (1 core + 2 lone + 2 O-H bond), got ${basins.length}`);
+  assert.ok(sum && Math.abs(sum.totalElectrons - 10) < 0.2, `Expected ~10 e-, got ${sum?.totalElectrons}`);
+  assert.ok(basins.some((b) => b.kind === 'core' && /^C\([A-Z][a-z]?\d+\)$/.test(b.label)));
+  assert.ok(basins.some((b) => b.kind === 'lone' && /^V\([A-Z][a-z]?\d+\)$/.test(b.label)));
+  assert.ok(basins.some((b) => b.kind === 'bond' && /^V\([A-Z][a-z]?\d+,[A-Z][a-z]?\d+\)$/.test(b.label)));
   for (const b of basins) {
     assert.ok(b.electrons > 0 && b.volumeAng3 >= 0 && b.peakElf >= 0 && b.peakElf <= 1.0001);
   }

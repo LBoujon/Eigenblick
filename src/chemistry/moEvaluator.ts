@@ -1142,6 +1142,57 @@ export function integrateElfBasinPopulations(
  * Computes individual ELF basin descriptors (class, label, integrated electron count,
  * volume in Å³, peak η, and attractor position) for the ELF basin table.
  */
+function buildSynapticLabel(
+  kind: 'core' | 'lone' | 'bond',
+  pos: Vec3,
+  atoms: Atom[],
+  bonds: SimpleBondSegment[],
+  atomPairs: Array<[number, number]>,
+): string {
+  const atomTag = (idx: number) => `${atoms[idx].element}${idx + 1}`;
+  if (kind === 'core' || kind === 'lone') {
+    let bestA = 0;
+    let bestD2 = Infinity;
+    for (let a = 0; a < atoms.length; a += 1) {
+      if (getElement(atoms[a].element).z <= 1) continue;
+      const dx = pos[0] - atoms[a].x;
+      const dy = pos[1] - atoms[a].y;
+      const dz = pos[2] - atoms[a].z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestA = a;
+      }
+    }
+    return kind === 'core' ? `C(${atomTag(bestA)})` : `V(${atomTag(bestA)})`;
+  }
+
+  // Disynaptic bond basin: find closest bond segment
+  let bestB = -1;
+  let bestDist2 = Infinity;
+  for (let b = 0; b < bonds.length; b += 1) {
+    const seg = bonds[b];
+    const rx = pos[0] - seg.ax;
+    const ry = pos[1] - seg.ay;
+    const rz = pos[2] - seg.az;
+    const tRaw = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
+    const t = Math.max(0, Math.min(1, tRaw));
+    const qx = rx - t * seg.vx;
+    const qy = ry - t * seg.vy;
+    const qz = rz - t * seg.vz;
+    const d2 = qx * qx + qy * qy + qz * qz;
+    if (d2 < bestDist2) {
+      bestDist2 = d2;
+      bestB = b;
+    }
+  }
+  if (bestB >= 0 && atomPairs[bestB]) {
+    const [i, j] = atomPairs[bestB];
+    return `V(${atomTag(i)},${atomTag(j)})`;
+  }
+  return 'V(bond)';
+}
+
 function buildIndividualElfBasins(
   atoms: Atom[],
   cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
@@ -1154,6 +1205,20 @@ function buildIndividualElfBasins(
   const strideY = nz;
   const dV_bohr3 = cubeVoxelVolumeBohr3(cube);
   const dV_ang3 = dV_bohr3 * (BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM);
+
+  const { bonds } = buildBondSegments(atoms);
+  const covRadii = atoms.map((a) => getElement(a.element).covalentRadius);
+  const atomPairs: Array<[number, number]> = [];
+  for (let i = 0; i < atoms.length; i += 1) {
+    for (let j = i + 1; j < atoms.length; j += 1) {
+      const dx = atoms[j].x - atoms[i].x;
+      const dy = atoms[j].y - atoms[i].y;
+      const dz = atoms[j].z - atoms[i].z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const maxD = (covRadii[i] + covRadii[j]) * 1.24;
+      if (d2 > 0.16 && d2 <= maxD * maxD) atomPairs.push([i, j]);
+    }
+  }
 
   type Acc = {
     kind: 'core' | 'lone' | 'bond';
@@ -1223,11 +1288,8 @@ function buildIndividualElfBasins(
   }
 
   const results: ElfIndividualBasin[] = [];
-  let coreN = 0;
-  let loneN = 0;
-  let bondN = 0;
   const sorted = Array.from(map.entries())
-    .filter(([, acc]) => acc.electrons >= 0.1 || acc.peakElf >= 0.65)
+    .filter(([, acc]) => acc.electrons >= 0.08 || acc.peakElf >= 0.65)
     .sort((a, b) => {
       const order = { core: 0, lone: 1, bond: 2 };
       if (order[a[1].kind] !== order[b[1].kind]) return order[a[1].kind] - order[b[1].kind];
@@ -1235,17 +1297,7 @@ function buildIndividualElfBasins(
     });
 
   for (const [, acc] of sorted) {
-    let label = '';
-    if (acc.kind === 'core') {
-      coreN += 1;
-      label = `C${coreN}`;
-    } else if (acc.kind === 'lone') {
-      loneN += 1;
-      label = `V${loneN}`;
-    } else {
-      bondN += 1;
-      label = `B${bondN}`;
-    }
+    const label = buildSynapticLabel(acc.kind, acc.peakPos, atoms, bonds, atomPairs);
     results.push({
       id: results.length + 1,
       kind: acc.kind,
@@ -1426,10 +1478,114 @@ function classifyElfBasinsWithCounts(
     out[idx] = cls;
   }
 
+  // Step 3b: TopMod / Multiwfn saddle-connected super-attractor merging.
+  // Collapse discrete grid sub-maxima belonging to the same physical valence basin
+  // (e.g., lone-pair torus around F/O/N or shallow discretization ripples on aromatic bonds).
+  const rootPos = new Map<number, Vec3>();
+  for (const root of attractorClass.keys()) {
+    const rix = Math.floor(root / strideX);
+    const rem = root - rix * strideX;
+    const riy = Math.floor(rem / strideY);
+    const riz = rem - riy * strideY;
+    rootPos.set(root, [
+      origin[0] + rix * ax[0] + riy * ay[0] + riz * az[0],
+      origin[1] + rix * ax[1] + riy * ay[1] + riz * az[1],
+      origin[2] + rix * ax[2] + riy * ay[2] + riz * az[2],
+    ]);
+  }
+
+  // Track maximum boundary saddle ELF between every pair of adjacent same-class roots
+  const saddleMax = new Map<string, number>();
+  const faceNbrs: Array<[number, number, number]> = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let ix = 0; ix < nx; ix += 1) {
+    const offX = ix * strideX;
+    for (let iy = 0; iy < ny; iy += 1) {
+      const offXY = offX + iy * strideY;
+      for (let iz = 0; iz < nz; iz += 1) {
+        const idx = offXY + iz;
+        const rA = parent[idx];
+        if (rA < 0) continue;
+        const cA = out[idx];
+        const vA = data[idx];
+        if (vA < 0.35) continue;
+        for (let f = 0; f < 3; f += 1) {
+          const jx = ix + faceNbrs[f][0];
+          const jy = iy + faceNbrs[f][1];
+          const jz = iz + faceNbrs[f][2];
+          if (jx >= nx || jy >= ny || jz >= nz) continue;
+          const nbIdx = jx * strideX + jy * strideY + jz;
+          const rB = parent[nbIdx];
+          if (rB < 0 || rB === rA) continue;
+          if (out[nbIdx] !== cA) continue;
+          const saddle = vA < data[nbIdx] ? vA : data[nbIdx];
+          const lo = rA < rB ? rA : rB;
+          const hi = rA < rB ? rB : rA;
+          const key = `${lo}:${hi}`;
+          const prev = saddleMax.get(key);
+          if (prev === undefined || saddle > prev) saddleMax.set(key, saddle);
+        }
+      }
+    }
+  }
+
+  // Union-find merging: strongest attractor always becomes the canonical representative
+  const uf = new Map<number, number>();
+  for (const r of attractorClass.keys()) uf.set(r, r);
+  const findUf = (x: number): number => {
+    let cur = x;
+    while (uf.get(cur) !== cur) cur = uf.get(cur)!;
+    let p = x;
+    while (uf.get(p) !== cur) {
+      const next = uf.get(p)!;
+      uf.set(p, cur);
+      p = next;
+    }
+    return cur;
+  };
+
+  const mergeDistAng = Math.max(0.36, 2.35 * gridStepAng);
+  const mergeDist2 = mergeDistAng * mergeDistAng;
+  for (const [key, saddle] of saddleMax.entries()) {
+    const sep = key.indexOf(':');
+    const r1 = parseInt(key.slice(0, sep), 10);
+    const r2 = parseInt(key.slice(sep + 1), 10);
+    const u1 = findUf(r1);
+    const u2 = findUf(r2);
+    if (u1 === u2) continue;
+    const minPeak = Math.min(data[u1], data[u2]);
+    const p1 = rootPos.get(u1)!;
+    const p2 = rootPos.get(u2)!;
+    const dx = p1[0] - p2[0];
+    const dy = p1[1] - p2[1];
+    const dz = p1[2] - p2[2];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    // Merge if saddle is shallow (<= 0.045 below weaker peak) OR adjacent sub-maxima
+    // within mergeDist sharing a high ridge (<= 0.09 below weaker peak).
+    if (saddle >= minPeak - 0.045 || (d2 <= mergeDist2 && saddle >= minPeak - 0.09)) {
+      if (data[u1] >= data[u2]) uf.set(u2, u1);
+      else uf.set(u1, u2);
+    }
+  }
+
+  // Remap all valence voxels to their canonical merged super-attractor root
+  const mergedRoots = new Set<number>();
+  for (let idx = 0; idx < total; idx += 1) {
+    const r = parent[idx];
+    if (r < 0) continue;
+    const canon = findUf(r);
+    parent[idx] = canon;
+    mergedRoots.add(canon);
+  }
+
   let loneAttractors = 0;
   let bondAttractors = 0;
-  for (const [root, cls] of attractorClass.entries()) {
+  for (const root of mergedRoots) {
     if (data[root] < 0.5) continue;
+    const cls = attractorClass.get(root);
     if (cls === ELF_BASIN_LONE) loneAttractors += 1;
     else if (cls === ELF_BASIN_BOND) bondAttractors += 1;
   }
