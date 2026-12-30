@@ -15,6 +15,9 @@ type PendingEntry = {
 
 let workerInstance: Worker | null = null;
 let workerDisabled = false;
+let espWorkerInstance: Worker | null = null;
+let espWorkerDisabled = false;
+let espPending: { id: number; resolve: (v: CubeVolume) => void; reject: (e: unknown) => void } | null = null;
 let nextRequestId = 1;
 const pending = new Map<number, PendingEntry>();
 
@@ -138,22 +141,66 @@ export async function runMoInWorker(
   }).catch(() => evaluateMoGrid(basis, atoms, moIndex, gridSize));
 }
 
+function getEspWorker(): Worker | null {
+  if (espWorkerDisabled || typeof Worker === 'undefined') return null;
+  if (espWorkerInstance) return espWorkerInstance;
+  try {
+    const w = new Worker(new URL('./computeWorker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = (ev: MessageEvent<ComputeWorkerResponse>) => {
+      const msg = ev.data;
+      if (!espPending || espPending.id !== msg.id) return;
+      const entry = espPending;
+      espPending = null;
+      if (msg.ok) {
+        entry.resolve(msg.result as CubeVolume);
+      } else {
+        entry.reject(new Error(msg.error));
+      }
+    };
+    w.onerror = (ev) => {
+      const err = new Error(ev.message || 'ESP compute worker failed');
+      if (espPending) {
+        espPending.reject(err);
+        espPending = null;
+      }
+      espWorkerInstance = null;
+      espWorkerDisabled = true;
+    };
+    espWorkerInstance = w;
+    return w;
+  } catch {
+    espWorkerDisabled = true;
+    return null;
+  }
+}
+
 export async function runEspExactInWorker(
   basis: OrbitalBasis,
   atoms: Atom[],
   gridSize = 26,
 ): Promise<CubeVolume> {
-  const w = getWorker();
+  // Abort any in-flight exact ESP job so CPU is freed immediately for the latest request
+  if (espPending && espWorkerInstance) {
+    const stale = espPending;
+    espPending = null;
+    espWorkerInstance.terminate();
+    espWorkerInstance = null;
+    stale.reject(new Error('ESP_SUPERSEDED'));
+  }
+
+  const w = getEspWorker();
   if (!w) {
     return evaluateEspOnExactDensityGrid(basis, atoms, gridSize);
   }
   const id = nextRequestId++;
   const req: ComputeWorkerRequest = { id, type: 'esp-exact', basis, atoms, gridSize };
   return new Promise<CubeVolume>((resolve, reject) => {
-    pending.set(id, {
-      resolve: resolve as (v: unknown) => void,
-      reject,
-    });
+    espPending = { id, resolve, reject };
     w.postMessage(req);
-  }).catch(() => evaluateEspOnExactDensityGrid(basis, atoms, gridSize));
+  }).catch((err) => {
+    if (err instanceof Error && err.message === 'ESP_SUPERSEDED') {
+      throw err;
+    }
+    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize);
+  });
 }

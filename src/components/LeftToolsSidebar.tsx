@@ -31,11 +31,11 @@ import {
 } from '../chemistry/fragments';
 import type { ValenceWarning } from '../chemistry/uffOptimizer';
 import { t } from '../i18n';
+import { OutputPresetsGrid } from './OutputPresetsGrid';
+import type { CustomOutputPreset } from '../renderer/customOutputPresets';
 import {
   CANVAS_BG_ORDER,
   CANVAS_BGS,
-  OUTPUT_PRESET_ORDER,
-  OUTPUT_PRESETS,
   PRESET_ORDER,
   RENDER_PRESETS,
   resolveCanvasBgHex,
@@ -90,6 +90,11 @@ interface LeftToolsSidebarProps {
   onSelectOutputPreset: (op: OutputPresetId) => void;
   onSelectCanvasBg: (bg: CanvasBgId, customHex?: string) => void;
   onSelectPreset: (p: RenderPresetId) => void;
+  customPresets: CustomOutputPreset[];
+  activeCustomPresetId: string | null;
+  onSaveCustomPreset: (name: string) => void;
+  onApplyCustomPreset: (id: string) => void;
+  onDeleteCustomPreset: (id: string) => void;
   onCollapse: () => void;
   collapseShortcut?: string;
   dipoleDebye?: number;
@@ -137,6 +142,11 @@ export function LeftToolsSidebar({
   onSelectOutputPreset,
   onSelectCanvasBg,
   onSelectPreset,
+  customPresets,
+  activeCustomPresetId,
+  onSaveCustomPreset,
+  onApplyCustomPreset,
+  onDeleteCustomPreset,
   onCollapse,
   collapseShortcut,
   dipoleDebye,
@@ -723,18 +733,17 @@ export function LeftToolsSidebar({
               </label>
 
               <div className="sub-label">{t(lang, 'outputPreset')}</div>
-              <div className="preset-grid">
-                {OUTPUT_PRESET_ORDER.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`preset-btn ${settings.outputPreset === id ? 'active' : ''}`}
-                    onClick={() => onSelectOutputPreset(id)}
-                  >
-                    {t(lang, OUTPUT_PRESETS[id].labelKey)}
-                  </button>
-                ))}
-              </div>
+              <OutputPresetsGrid
+                lang={lang}
+                gridClassName="preset-grid"
+                activeOutputPreset={settings.outputPreset}
+                onSelectOutputPreset={onSelectOutputPreset}
+                customPresets={customPresets}
+                activeCustomPresetId={activeCustomPresetId}
+                onSaveCustomPreset={onSaveCustomPreset}
+                onApplyCustomPreset={onApplyCustomPreset}
+                onDeleteCustomPreset={onDeleteCustomPreset}
+              />
             </div>
           )}
         </section>
@@ -766,20 +775,51 @@ export function LeftToolsSidebar({
               </div>
 
               {(RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).showBonds && (
-                <div className="slider-field">
-                  <div className="slider-head">
-                    <span>{t(lang, 'bondRadius')}</span>
-                    <span className="mono-sm">{settings.bondScale.toFixed(3)}</span>
+                <>
+                  <div className="slider-field">
+                    <div className="slider-head">
+                      <span>{t(lang, 'bondRadius')}</span>
+                      <span className="mono-sm">{settings.bondScale.toFixed(3)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.04}
+                      max={0.22}
+                      step={0.005}
+                      value={settings.bondScale}
+                      onChange={(e) => onChangeSettings({ bondScale: Number(e.target.value) })}
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0.04}
-                    max={0.22}
-                    step={0.005}
-                    value={settings.bondScale}
-                    onChange={(e) => onChangeSettings({ bondScale: Number(e.target.value) })}
-                  />
-                </div>
+                  {!(RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).splitBonds && (
+                    <div className="custom-bg-row">
+                      <span>{t(lang, 'bondColor')}</span>
+                      <input
+                        type="color"
+                        value={
+                          settings.bondColorOverride ||
+                          (RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).bondColorLight
+                        }
+                        onChange={(e) => onChangeSettings({ bondColorOverride: e.target.value })}
+                      />
+                      <span className="mono-sm">
+                        {(
+                          settings.bondColorOverride ||
+                          (RENDER_PRESETS[settings.preset] ?? RENDER_PRESETS['glossy-ball-stick']).bondColorLight
+                        ).toUpperCase()}
+                      </span>
+                      {settings.bondColorOverride && (
+                        <button
+                          type="button"
+                          className="bond-color-reset"
+                          title={t(lang, 'resetColors')}
+                          onClick={() => onChangeSettings({ bondColorOverride: null })}
+                        >
+                          <RotateCcw size={11} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               {settings.preset === 'paper-ink' && (

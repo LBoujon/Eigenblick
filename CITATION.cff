@@ -6,7 +6,7 @@ authors:
   - family-names: Boujon
     given-names: Lucas
     alias: LBoujon
-version: "1.1.2"
+version: "1.2.0"
 date-released: "2026-12-30"
 license: MIT
 repository-code: "https://github.com/LBoujon/eigenblick"

@@ -37,6 +37,52 @@ const WORKSPACE_FIXED_SHORTCUTS: FixedShortcutItem[] = [
   { keys: ['?'], labelKey: 'scOpenHelp' },
 ];
 
+interface QuickTipItem {
+  badgeEs: string;
+  badgeEn: string;
+  descEs: string;
+  descEn: string;
+}
+
+const PRO_WORKFLOW_TIPS: QuickTipItem[] = [
+  {
+    badgeEs: 'Arrastrar izq. / der.',
+    badgeEn: 'Left / Right drag',
+    descEs: 'Orbitar escena 3D / Desplazar cámara (Pan)',
+    descEn: 'Orbit 3D scene / Pan camera',
+  },
+  {
+    badgeEs: 'Rueda ratón',
+    badgeEn: 'Scroll wheel',
+    descEs: 'Zoom continuo hacia el centro de la molécula',
+    descEn: 'Smooth zoom toward the molecule center',
+  },
+  {
+    badgeEs: 'Clic en medida',
+    badgeEn: 'Click value',
+    descEs: 'Editar distancia (Å), ángulo o diedro (°) exacto',
+    descEn: 'Edit exact bond length (Å), angle or dihedral (°)',
+  },
+  {
+    badgeEs: 'Arrastrar archivo',
+    badgeEn: 'Drop file',
+    descEs: 'Analizar .log, .out, .fchk, .cube, .molden, .xyz, .cif',
+    descEn: 'Analyze .log, .out, .fchk, .cube, .molden, .xyz, .cif',
+  },
+  {
+    badgeEs: 'Doble clic pestaña',
+    badgeEn: 'Double-click tab',
+    descEs: 'Renombrar sesión · Clic medio o × cierra',
+    descEn: 'Rename session · Middle-click or × closes',
+  },
+  {
+    badgeEs: 'Alt+G · Alt+L',
+    badgeEn: 'Alt+G · Alt+L',
+    descEs: 'Constructor G16/ORCA · Alternar visor 3D / Log',
+    descEn: 'G16/ORCA input builder · Toggle 3D / Log view',
+  },
+];
+
 export function ShortcutsModal({
   open,
   onClose,
@@ -143,8 +189,13 @@ export function ShortcutsModal({
       >
         <div className="import-modal-head">
           <div className="shortcuts-title-wrap">
-            <Keyboard size={16} />
-            <h3>{t(lang, 'shortcutsTitle')}</h3>
+            <Keyboard size={17} className="accent-icon" />
+            <div>
+              <div className="cc-eyebrow">
+                {lang === 'es' ? 'MANUAL RÁPIDO · EIGENBLICK' : 'QUICK REFERENCE · EIGENBLICK'}
+              </div>
+              <h3>{lang === 'es' ? 'Atajos de teclado y trucos' : 'Keyboard shortcuts & tips'}</h3>
+            </div>
           </div>
           <div className="shortcuts-head-actions">
             <button
@@ -169,14 +220,6 @@ export function ShortcutsModal({
 
         <div className="shortcuts-grid">
           <div className="shortcuts-group">
-            <h4>{t(lang, 'scGroupWorkspace')}</h4>
-            <div className="shortcuts-list">
-              {WORKSPACE_FIXED_SHORTCUTS.map(renderFixedRow)}
-              {actionItems.map(renderCustomRow)}
-            </div>
-          </div>
-
-          <div className="shortcuts-group">
             <h4>{t(lang, 'scGroupBuild')}</h4>
             <div className="shortcuts-list">
               {buildItems.map(renderCustomRow)}
@@ -190,9 +233,34 @@ export function ShortcutsModal({
               {navItems.map(renderCustomRow)}
             </div>
           </div>
+
+          <div className="shortcuts-group">
+            <h4>{t(lang, 'scGroupWorkspace')}</h4>
+            <div className="shortcuts-list">
+              {WORKSPACE_FIXED_SHORTCUTS.map(renderFixedRow)}
+              {actionItems.map(renderCustomRow)}
+            </div>
+          </div>
+
+          <div className="shortcuts-group">
+            <h4>{lang === 'es' ? 'Ratón, análisis y flujo pro' : 'Mouse, analysis & pro tips'}</h4>
+            <div className="shortcuts-list">
+              {PRO_WORKFLOW_TIPS.map((tip) => (
+                <div key={tip.badgeEn} className="shortcut-row shortcut-tip-row">
+                  <kbd className="kbd-key">{lang === 'es' ? tip.badgeEs : tip.badgeEn}</kbd>
+                  <span className="shortcut-desc">{lang === 'es' ? tip.descEs : tip.descEn}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <p className="import-footnote">{t(lang, 'scRightClickNote')}</p>
+        <div className="shortcuts-footer">
+          <p className="import-footnote">{t(lang, 'scRightClickNote')}</p>
+          <button type="button" className="primary-btn" onClick={onClose}>
+            {lang === 'es' ? 'Entendido' : 'Got it'}
+          </button>
+        </div>
       </div>
     </div>
   );

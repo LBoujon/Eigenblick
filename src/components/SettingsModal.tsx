@@ -14,10 +14,11 @@ import {
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { t, type TranslationKey } from '../i18n';
+import { OutputPresetsGrid } from './OutputPresetsGrid';
+import type { CustomOutputPreset } from '../renderer/customOutputPresets';
 import {
   CANVAS_BG_ORDER,
   CANVAS_BGS,
-  OUTPUT_PRESET_ORDER,
   OUTPUT_PRESETS,
   PRESET_ORDER,
   RENDER_PRESETS,
@@ -98,6 +99,11 @@ interface SettingsModalProps {
   onSelectOutputPreset: (op: OutputPresetId) => void;
   onSelectCanvasBg: (bg: CanvasBgId, customHex?: string) => void;
   onSelectPreset: (p: RenderPresetId) => void;
+  customPresets: CustomOutputPreset[];
+  activeCustomPresetId: string | null;
+  onSaveCustomPreset: (name: string) => void;
+  onApplyCustomPreset: (id: string) => void;
+  onDeleteCustomPreset: (id: string) => void;
   projection: CameraProjection;
   onChangeProjection: (p: CameraProjection) => void;
   energyUnit: EnergyUnit;
@@ -128,6 +134,11 @@ export function SettingsModal({
   onSelectOutputPreset,
   onSelectCanvasBg,
   onSelectPreset,
+  customPresets,
+  activeCustomPresetId,
+  onSaveCustomPreset,
+  onApplyCustomPreset,
+  onDeleteCustomPreset,
   projection,
   onChangeProjection,
   energyUnit,
@@ -471,18 +482,17 @@ export function SettingsModal({
             <>
               <div className="settings-card">
                 <div className="settings-card-title">{t(lang, 'outputPreset')}</div>
-                <div className="preset-grid-3">
-                  {OUTPUT_PRESET_ORDER.map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`preset-btn ${settings.outputPreset === id ? 'active' : ''}`}
-                      onClick={() => onSelectOutputPreset(id)}
-                    >
-                      {t(lang, OUTPUT_PRESETS[id].labelKey)}
-                    </button>
-                  ))}
-                </div>
+                <OutputPresetsGrid
+                  lang={lang}
+                  gridClassName="preset-grid-3"
+                  activeOutputPreset={settings.outputPreset}
+                  onSelectOutputPreset={onSelectOutputPreset}
+                  customPresets={customPresets}
+                  activeCustomPresetId={activeCustomPresetId}
+                  onSaveCustomPreset={onSaveCustomPreset}
+                  onApplyCustomPreset={onApplyCustomPreset}
+                  onDeleteCustomPreset={onDeleteCustomPreset}
+                />
               </div>
 
               <div className="settings-card">

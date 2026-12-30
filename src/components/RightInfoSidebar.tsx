@@ -84,7 +84,7 @@ interface RightInfoSidebarProps {
   onToggleOverlayHeavyOnly?: (heavyOnly: boolean) => void;
   onChangeOverlayColor?: (color: string) => void;
   onSelectMo?: (moIndex: number, gridSize: number) => void;
-  onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode) => void;
+  onEvaluateEsp?: (gridSize: number, mode?: EspDisplayMode, forceRecompute?: boolean) => void;
   onEvaluateElf?: (gridSize: number, forceRecompute?: boolean) => void;
   onChangeEspMode?: (mode: EspDisplayMode, gridSize: number) => void;
   onDisplaceAlongMode?: (modeIdx: number, sign: 1 | -1) => void;
@@ -246,7 +246,7 @@ export function RightInfoSidebar({
   const [editingMeasId, setEditingMeasId] = useState<string | null>(null);
   const [editingMeasText, setEditingMeasText] = useState('');
   const [openWheelMeasId, setOpenWheelMeasId] = useState<string | null>(null);
-  const [moGridSize, setMoGridSize] = useState<number>(28);
+  const [moGridSize, setMoGridSize] = useState<number>(36);
   const [moSpinFilter, setMoSpinFilter] = useState<'all' | 'Alpha' | 'Beta'>('all');
   const [openSec, setOpenSec] = useState({
     summary: true,
@@ -868,11 +868,14 @@ export function RightInfoSidebar({
                         const next = Number(e.target.value);
                         setMoGridSize(next);
                         if (elfActive && onEvaluateElf) onEvaluateElf(next, true);
+                        else if (espActive && onEvaluateEsp) onEvaluateEsp(next, settings.espDisplayMode, true);
                       }}
                     >
                       <option value={22}>22³</option>
                       <option value={28}>28³</option>
                       <option value={36}>36³</option>
+                      <option value={48}>48³</option>
+                      <option value={64}>64³</option>
                     </select>
                   </label>
                 </div>
@@ -936,7 +939,7 @@ export function RightInfoSidebar({
                             <button
                               key={`${mo.index}-${mo.spin ?? 'A'}-${idx}`}
                               type="button"
-                              className={`list-row ${active ? 'active' : ''}`}
+                              className={`list-row mo-row ${active ? 'active' : ''}`}
                               onClick={() => onSelectMo(idx, moGridSize)}
                             >
                               <span className="row-idx" style={isFrontier ? { color: 'var(--accent)', fontWeight: 700 } : undefined}>

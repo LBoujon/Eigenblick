@@ -1459,12 +1459,13 @@ export class MoleculeScene {
     if (preset.material === 'glass') {
       return new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(colorHex),
-        roughness: 0.1,
+        roughness: 0.08,
         metalness: 0.02,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
+        clearcoatRoughness: 0.06,
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.64,
+        depthWrite: true,
       });
     }
     return new THREE.MeshPhysicalMaterial({
@@ -1495,7 +1496,9 @@ export class MoleculeScene {
 
     const preset = RENDER_PRESETS[this.settings.preset] ?? RENDER_PRESETS['glossy-ball-stick'];
     const outlineWidth = preset.id === 'paper-ink' ? Math.max(0, this.settings.outlineWidth) : 0;
-    const bondColor = this.isViewportLight() ? preset.bondColorLight : preset.bondColorDark;
+    const bondColor =
+      this.settings.bondColorOverride ||
+      (this.isViewportLight() ? preset.bondColorLight : preset.bondColorDark);
 
     const segs =
       this.settings.sphereQuality === 'low' ? [18, 14]
@@ -1694,7 +1697,6 @@ export class MoleculeScene {
       if (len < 1e-4) continue;
 
       const dirNorm = dir.clone().normalize();
-      const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
       const quat = new THREE.Quaternion().setFromUnitVectors(up, dirNorm);
 
       // Compute in-plane perpendicular axis for double/triple/aromatic bonds.
@@ -1764,43 +1766,73 @@ export class MoleculeScene {
         : baseSpacing;
       const rOut = r + bondOutline;
 
+      // In translucent glass mode, trim cylinders flush to the atom sphere surfaces
+      // so bonds do not visibly poke into the center of spheres or flicker when orbiting.
+      const isGlass = preset.material === 'glass';
+      const getAtomRadius = (atom: Atom): number => {
+        const info = getElement(atom.element);
+        return preset.useVdw
+          ? info.vdwRadius * this.settings.atomScale
+          : preset.uniformLicorice
+            ? this.settings.bondScale
+            : Math.max(0.18, info.covalentRadius * 0.86 + 0.18) * this.settings.atomScale;
+      };
+      const computeTrimmedSpan = (offsetScalar: number): { start: THREE.Vector3; end: THREE.Vector3; spanLen: number } => {
+        if (!isGlass) return { start: p1, end: p2, spanLen: len };
+        const rA = getAtomRadius(aa);
+        const rB = getAtomRadius(ab);
+        const trimA = rA > Math.abs(offsetScalar)
+          ? Math.sqrt(Math.max(0, rA * rA - offsetScalar * offsetScalar))
+          : 0;
+        const trimB = rB > Math.abs(offsetScalar)
+          ? Math.sqrt(Math.max(0, rB * rB - offsetScalar * offsetScalar))
+          : 0;
+        const start = p1.clone().addScaledVector(dirNorm, trimA);
+        const end = p2.clone().addScaledVector(dirNorm, -trimB);
+        return { start, end, spanLen: Math.max(0, len - trimA - trimB) };
+      };
+
       if (isAromatic) {
         const solidOffset = -0.5 * spacing;
         const dashOffset = 0.5 * spacing;
+        const { start: sStart, end: sEnd, spanLen: sLen } = computeTrimmedSpan(solidOffset);
+        const sMid = new THREE.Vector3().addVectors(sStart, sEnd).multiplyScalar(0.5);
         if (entry.split) {
-          const midA = new THREE.Vector3().lerpVectors(p1, p2, 0.25);
-          const midB = new THREE.Vector3().lerpVectors(p1, p2, 0.75);
-          const halfLen = len * 0.505;
+          const midA = new THREE.Vector3().lerpVectors(sStart, sEnd, 0.25);
+          const midB = new THREE.Vector3().lerpVectors(sStart, sEnd, 0.75);
+          const halfLen = sLen * (isGlass ? 0.5 : 0.505);
           for (let h = 0; h < 2; h += 1) {
             const pos = (h === 0 ? midA : midB).clone().addScaledVector(perp, solidOffset);
             const mesh = entry.meshes[h];
             if (mesh) {
+              mesh.visible = sLen > 0.01;
               mesh.position.copy(pos);
               mesh.quaternion.copy(quat);
-              mesh.scale.set(r, halfLen, r);
+              mesh.scale.set(r, Math.max(halfLen, 1e-4), r);
             }
             const outline = entry.outlines[h];
             if (outline) {
-              outline.visible = true;
+              outline.visible = sLen > 0.01;
               outline.position.copy(pos);
               outline.quaternion.copy(quat);
-              outline.scale.set(rOut, halfLen, rOut);
+              outline.scale.set(rOut, Math.max(halfLen, 1e-4), rOut);
             }
           }
         } else {
-          const pos = mid.clone().addScaledVector(perp, solidOffset);
+          const pos = sMid.clone().addScaledVector(perp, solidOffset);
           const mesh = entry.meshes[0];
           if (mesh) {
+            mesh.visible = sLen > 0.01;
             mesh.position.copy(pos);
             mesh.quaternion.copy(quat);
-            mesh.scale.set(r, len, r);
+            mesh.scale.set(r, Math.max(sLen, 1e-4), r);
           }
           const outline = entry.outlines[0];
           if (outline) {
-            outline.visible = true;
+            outline.visible = sLen > 0.01;
             outline.position.copy(pos);
             outline.quaternion.copy(quat);
-            outline.scale.set(rOut, len, rOut);
+            outline.scale.set(rOut, Math.max(sLen, 1e-4), rOut);
           }
         }
 
@@ -1829,44 +1861,49 @@ export class MoleculeScene {
           }
         }
       } else if (entry.split) {
-        const midA = new THREE.Vector3().lerpVectors(p1, p2, 0.25);
-        const midB = new THREE.Vector3().lerpVectors(p1, p2, 0.75);
-        const halfLen = len * 0.505;
         for (let k = 0; k < entry.order; k += 1) {
           const offsetScalar = entry.order === 1 ? 0 : (k - (entry.order - 1) / 2) * spacing;
+          const { start: sStart, end: sEnd, spanLen: sLen } = computeTrimmedSpan(offsetScalar);
+          const midA = new THREE.Vector3().lerpVectors(sStart, sEnd, 0.25);
+          const midB = new THREE.Vector3().lerpVectors(sStart, sEnd, 0.75);
+          const halfLen = sLen * (isGlass ? 0.5 : 0.505);
           for (let h = 0; h < 2; h += 1) {
             const idx = k * 2 + h;
             const pos = (h === 0 ? midA : midB).clone().addScaledVector(perp, offsetScalar);
             const mesh = entry.meshes[idx];
             if (mesh) {
+              mesh.visible = sLen > 0.01;
               mesh.position.copy(pos);
               mesh.quaternion.copy(quat);
-              mesh.scale.set(r, halfLen, r);
+              mesh.scale.set(r, Math.max(halfLen, 1e-4), r);
             }
             const outline = entry.outlines[idx];
             if (outline) {
-              outline.visible = true;
+              outline.visible = sLen > 0.01;
               outline.position.copy(pos);
               outline.quaternion.copy(quat);
-              outline.scale.set(rOut, halfLen, rOut);
+              outline.scale.set(rOut, Math.max(halfLen, 1e-4), rOut);
             }
           }
         }
       } else {
         for (let k = 0; k < entry.meshes.length; k += 1) {
           const offsetScalar = entry.order === 1 ? 0 : (k - (entry.order - 1) / 2) * spacing;
-          const pos = mid.clone().addScaledVector(perp, offsetScalar);
+          const { start: sStart, end: sEnd, spanLen: sLen } = computeTrimmedSpan(offsetScalar);
+          const sMid = new THREE.Vector3().addVectors(sStart, sEnd).multiplyScalar(0.5);
+          const pos = sMid.clone().addScaledVector(perp, offsetScalar);
           const mesh = entry.meshes[k];
+          mesh.visible = sLen > 0.01;
           mesh.position.copy(pos);
           mesh.quaternion.copy(quat);
-          mesh.scale.set(r, len, r);
+          mesh.scale.set(r, Math.max(sLen, 1e-4), r);
 
           const outline = entry.outlines[k];
           if (outline) {
-            outline.visible = true;
+            outline.visible = sLen > 0.01;
             outline.position.copy(pos);
             outline.quaternion.copy(quat);
-            outline.scale.set(rOut, len, rOut);
+            outline.scale.set(rOut, Math.max(sLen, 1e-4), rOut);
           }
         }
       }

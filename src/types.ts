@@ -19,8 +19,7 @@ export type OutputPresetId =
   | 'dark-presentation'
   | 'poster'
   | 'thesis'
-  | 'classic-studio'
-  | 'orbitals';
+  | 'classic-studio';
 export type CanvasBgId =
   | 'dark'
   | 'charcoal'
@@ -307,6 +306,7 @@ export interface RenderSettings {
   modeSpeed: number;
   customColors: Record<string, string>;
   canvasBgOverride: string | null;
+  bondColorOverride?: string | null;
   showAxes: boolean;
   showGrid: boolean;
   showPartialBonds: boolean;

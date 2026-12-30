@@ -799,6 +799,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   text-align: left;
   font-size: 0.82rem;
 }
+.list-row.mo-row {
+  grid-template-columns: minmax(4.8rem, auto) 1fr auto;
+  gap: 0.5rem;
+}
+.list-row.mo-row .row-idx { white-space: nowrap; }
+.list-row.mo-row .row-sub { white-space: nowrap; }
 .list-row:hover { background: var(--soft); }
 .list-row.active {
   background: var(--accent-soft);
@@ -836,6 +842,117 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 .preset-btn:hover { color: var(--ink); border-color: var(--muted); }
 .preset-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+.custom-preset-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1.25rem 0 0.5rem;
+}
+.custom-preset-trigger-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1;
+}
+.custom-preset-caret {
+  position: absolute;
+  right: 0.4rem;
+  top: calc(50% + 1.5px);
+  flex-shrink: 0;
+  transform: translateY(-50%);
+  transition: transform 0.15s ease;
+}
+.custom-preset-caret.open {
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.custom-preset-panel {
+  margin-top: 0.35rem;
+  padding: 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.custom-preset-save { display: flex; gap: 0.3rem; }
+.custom-preset-save input {
+  flex: 1;
+  min-width: 0;
+  height: 1.75rem;
+  padding: 0 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--side);
+  color: var(--ink);
+  font-size: 0.76rem;
+}
+.custom-preset-save button {
+  height: 1.75rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.custom-preset-empty { font-size: 0.74rem; color: var(--muted); padding: 0.15rem 0.1rem; }
+.custom-preset-list { display: flex; flex-direction: column; gap: 0.25rem; }
+.custom-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 0.1rem 0.2rem;
+}
+.custom-preset-row.active { border-color: var(--accent); background: var(--accent-soft); }
+.custom-preset-apply {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: none;
+  border: none;
+  color: var(--ink);
+  font-size: 0.76rem;
+  font-weight: 500;
+  padding: 0.2rem 0.25rem;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.custom-preset-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted);
+  padding: 0.2rem;
+  border-radius: 4px;
+}
+.custom-preset-del:hover { color: #e11d48; }
+.bond-color-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  padding: 0.18rem;
+  margin-left: auto;
+}
+.bond-color-reset:hover { color: var(--ink); border-color: var(--muted); }
 
 .bg-btn {
   display: inline-flex;
@@ -2641,25 +2758,51 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 
 /* ── Keyboard Shortcuts Modal ────────────────────────────────────── */
 .shortcuts-modal {
-  width: min(44rem, 94vw);
+  width: min(50rem, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
   padding: 1.15rem 1.3rem;
   border-radius: 13px;
   background: var(--side);
   border: 1px solid var(--line);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.44);
   display: grid;
-  gap: 0.95rem;
+  gap: 0.85rem;
 }
 .shortcuts-title-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 0.48rem;
+  gap: 0.55rem;
   color: var(--ink);
 }
 .shortcuts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12.2rem, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.85rem;
+}
+@media (max-width: 720px) {
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.shortcuts-tip-row {
+  align-items: baseline;
+}
+.shortcut-tip-row {
+  justify-content: flex-start;
+  gap: 0.6rem;
+}
+.shortcut-tip-row .shortcut-desc {
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+.shortcuts-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding-top: 0.25rem;
 }
 .shortcuts-group {
   padding: 0.72rem 0.8rem;

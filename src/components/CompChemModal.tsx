@@ -8,8 +8,12 @@ import {
   ORCA_ONLY_METHODS,
   SOLVENTS,
   buildCompChemInput,
+  buildDefaultFragmentStates,
+  computeElectronCheck,
+  detect3DFragments,
   isMethodSupportedByEngine,
   type Engine,
+  type FragmentChargeMult,
   type IrcDirection,
   type JobType,
   type MetalBasis,
@@ -22,6 +26,24 @@ import { t } from '../i18n';
 import type { Atom, Lang, Measurement } from '../types';
 
 type PreviewTab = 'gaussian' | 'orca' | 'xyz' | 'zmatrix';
+
+const CC_PREFS_KEY = 'eigenblick-compchem-prefs-v1';
+
+interface SavedCompChemPrefs {
+  engine?: Engine;
+  functional?: string;
+  basis?: string;
+  nprocs?: number;
+  memGb?: number;
+}
+
+function loadCompChemPrefs(): SavedCompChemPrefs {
+  try {
+    const raw = localStorage.getItem(CC_PREFS_KEY);
+    if (raw) return JSON.parse(raw) as SavedCompChemPrefs;
+  } catch { /* ignore */ }
+  return {};
+}
 
 interface CompChemModalProps {
   open: boolean;
@@ -48,10 +70,11 @@ export function CompChemModal({
   measurements = [],
   onNotify,
 }: CompChemModalProps) {
-  const [activeTab, setActiveTab] = useState<PreviewTab>('gaussian');
+  const savedPrefs = useMemo(loadCompChemPrefs, []);
+  const [activeTab, setActiveTab] = useState<PreviewTab>(savedPrefs.engine ?? 'gaussian');
   const [jobType, setJobType] = useState<JobType>('opt_freq');
-  const [functional, setFunctional] = useState('wB97X-D');
-  const [basis, setBasis] = useState('def2-TZVP');
+  const [functional, setFunctional] = useState(savedPrefs.functional ?? 'wB97X-D');
+  const [basis, setBasis] = useState(savedPrefs.basis ?? 'def2-TZVP');
   const [dispersion, setDispersion] = useState(true);
   const [counterpoise, setCounterpoise] = useState(false);
   const [solventModel, setSolventModel] = useState<SolventModel>('none');
@@ -64,8 +87,8 @@ export function CompChemModal({
   const [wantSoc, setWantSoc] = useState(false);
   const [charge, setCharge] = useState(defaultCharge);
   const [mult, setMult] = useState(defaultMult);
-  const [nprocs, setNprocs] = useState(8);
-  const [memGb, setMemGb] = useState(16);
+  const [nprocs, setNprocs] = useState(savedPrefs.nprocs ?? 8);
+  const [memGb, setMemGb] = useState(savedPrefs.memGb ?? 16);
   const [customText, setCustomText] = useState<string | null>(null);
 
   // Progressive-disclosure advanced computational options
@@ -82,6 +105,55 @@ export function CompChemModal({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const engine: Engine = activeTab === 'orca' ? 'orca' : 'gaussian';
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CC_PREFS_KEY, JSON.stringify({ engine, functional, basis, nprocs, memGb }));
+    } catch { /* ignore */ }
+  }, [engine, functional, basis, nprocs, memGb]);
+
+  const fragIds = useMemo(() => detect3DFragments(atoms), [atoms]);
+  const detectedFragCount = useMemo(() => Math.max(1, ...fragIds), [fragIds]);
+  const nFrags = Math.max(2, detectedFragCount);
+  const fragAtomCounts = useMemo(() => {
+    const assignFrag = (idx: number) =>
+      detectedFragCount >= 2 ? fragIds[idx] : (idx < Math.ceil(atoms.length / 2) ? 1 : 2);
+    return Array.from({ length: nFrags }, (_, fIdx) =>
+      atoms.filter((_, idx) => assignFrag(idx) === fIdx + 1).length
+    );
+  }, [atoms, fragIds, detectedFragCount, nFrags]);
+
+  const [fragmentStates, setFragmentStates] = useState<FragmentChargeMult[]>(() =>
+    buildDefaultFragmentStates(atoms, fragIds)
+  );
+
+  useEffect(() => {
+    setFragmentStates(buildDefaultFragmentStates(atoms, fragIds));
+  }, [atoms, fragIds]);
+
+  const updateFragmentState = (idx: number, patch: Partial<FragmentChargeMult>) => {
+    setFragmentStates((prev) => {
+      const next = prev.map((f, i) => {
+        if (i !== idx) return f;
+        const nextCharge = patch.charge !== undefined ? patch.charge : f.charge;
+        let nextMult = patch.mult !== undefined ? Math.max(1, patch.mult) : f.mult;
+        if (patch.charge !== undefined && patch.mult === undefined) {
+          const assignFrag = (aIdx: number) =>
+            detectedFragCount >= 2 ? fragIds[aIdx] : (aIdx < Math.ceil(atoms.length / 2) ? 1 : 2);
+          const fAtoms = atoms.filter((_, aIdx) => assignFrag(aIdx) === i + 1);
+          nextMult = computeElectronCheck(fAtoms, nextCharge, 1).suggestedMult;
+        }
+        return { charge: nextCharge, mult: nextMult };
+      });
+      if (patch.charge !== undefined) {
+        const totalQ = next.reduce((s, f) => s + f.charge, 0);
+        setCharge(totalQ);
+        setMult(computeElectronCheck(atoms, totalQ, 1).suggestedMult);
+      }
+      return next;
+    });
+    setCustomText(null);
+  };
 
   useEffect(() => {
     setCharge(defaultCharge);
@@ -129,6 +201,7 @@ export function CompChemModal({
         basis,
         dispersion: dispersion && !NO_DISP_METHODS.has(functional),
         counterpoise,
+        fragmentStates,
         solventModel,
         solventIdx,
         nstates,
@@ -160,6 +233,7 @@ export function CompChemModal({
       basis,
       dispersion,
       counterpoise,
+      fragmentStates,
       solventModel,
       solventIdx,
       nstates,
@@ -477,7 +551,9 @@ export function CompChemModal({
                 </label>
                 <label className="pop-check">
                   <input type="checkbox" checked={counterpoise} onChange={(e) => { setCounterpoise(e.target.checked); setCustomText(null); }} />
-                  <span>Counterpoise BSSE</span>
+                  <span>
+                    Counterpoise BSSE{detectedFragCount >= 2 ? ` (${detectedFragCount} ${lang === 'es' ? 'frag.' : 'frags'})` : ''}
+                  </span>
                 </label>
 
                 {/* Shown only if frozen atoms exist in the 3D scene */}
@@ -542,6 +618,45 @@ export function CompChemModal({
                       {METAL_BASIS_SETS.map((mb) => <option key={mb} value={mb}>{mb}</option>)}
                     </select>
                   </label>
+                </div>
+              )}
+
+              {/* Per-fragment charge & multiplicity editor when Counterpoise is checked */}
+              {counterpoise && (
+                <div className="cc-advanced-box">
+                  <div className="settings-card-title" style={{ marginBottom: 6 }}>
+                    {lang === 'es'
+                      ? `Carga y multiplicidad por fragmento (Counterpoise BSSE · ${nFrags} fragmentos)`
+                      : `Per-fragment charge & multiplicity (Counterpoise BSSE · ${nFrags} fragments)`}
+                  </div>
+                  <div className="cc-grid-2">
+                    {fragmentStates.slice(0, nFrags).map((fState, idx) => (
+                      <div key={idx} className="cc-grid-2">
+                        <label className="cc-field">
+                          <span>
+                            {lang === 'es'
+                              ? `Frag. ${idx + 1} (${fragAtomCounts[idx]} át.) Carga`
+                              : `Frag. ${idx + 1} (${fragAtomCounts[idx]} at.) Charge`}
+                          </span>
+                          <input
+                            type="number"
+                            value={fState.charge}
+                            onChange={(e) => updateFragmentState(idx, { charge: Number(e.target.value) || 0 })}
+                          />
+                        </label>
+                        <label className="cc-field">
+                          <span>{t(lang, 'ccMult')}</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={11}
+                            value={fState.mult}
+                            onChange={(e) => updateFragmentState(idx, { mult: Math.max(1, Number(e.target.value) || 1) })}
+                          />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

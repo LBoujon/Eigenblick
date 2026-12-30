@@ -1,0 +1,23 @@
+{
+  "name": "Eigenblick — Molecular visualization at a glance",
+  "short_name": "Eigenblick",
+  "description": "Local 3D molecular visualizer, builder, and Gaussian/ORCA computational chemistry output analyzer.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#12151e",
+  "theme_color": "#818cf8",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

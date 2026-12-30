@@ -4,6 +4,15 @@ All notable changes to **Eigenblick** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **ESP & ELF surface rendering upgrades**: smoother isosurface mesh generation (`marchingCubes.ts`), improved `MoleculeScene` rendering, and worker compute client updates.
+- **Custom output presets**: new `OutputPresetsGrid` and `customOutputPresets` manager for saving, applying, and deleting user-defined figure/style presets.
+- **CompChem input builder parity**: `localStorage` preference persistence (engine, method, basis, CPUs, RAM) and interactive per-fragment charge/multiplicity editor for Counterpoise BSSE.
+- **Quick Reference help dialog**: Radicraft-style 2×2 cheatsheet & editable shortcuts modal with mouse, analysis, and pro workflow tips.
+- **Minimal PWA manifest**: added `public/manifest.webmanifest` and local icons so web installation works offline without external assets.
+
 ## [1.1.2] - 2026-12-30
 
 ### Fixed

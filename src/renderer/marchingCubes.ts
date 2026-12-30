@@ -327,10 +327,169 @@ export function extractIsosurfaceMesh(
     }
   }
 
+  const positions = new Float32Array(posOut);
+  const normals = new Float32Array(normOut);
+  const colors = hasVertexColors ? new Float32Array(colorOut) : undefined;
+  const vertexCount = posOut.length / 3;
+
+  // Apply gentle volume-preserving Taubin smoothing to remove Kuhn Marching Tetrahedra
+  // diagonal staircase artifacts without altering scalar/ESP values or colors.
+  if (vertexCount >= 9 && vertexCount <= 360000) {
+    smoothIsosurfaceMesh(positions, normals, vertexCount, 2);
+  }
+
   return {
-    positions: new Float32Array(posOut),
-    normals: new Float32Array(normOut),
-    colors: hasVertexColors ? new Float32Array(colorOut) : undefined,
-    vertexCount: posOut.length / 3,
+    positions,
+    normals,
+    colors,
+    vertexCount,
   };
+}
+
+/**
+ * Volume-preserving Taubin smoothing (lambda = 0.5, mu = -0.53) on welded vertices
+ * of a Marching Tetrahedra triangle soup. Removes diagonal faceting while preserving
+ * overall isosurface volume and keeping vertex colors untouched.
+ */
+function smoothIsosurfaceMesh(
+  positions: Float32Array,
+  normals: Float32Array,
+  vertexCount: number,
+  iterations: number,
+): void {
+  const triCount = Math.floor(vertexCount / 3);
+  if (triCount < 3) return;
+
+  // Weld coincident vertices via quantized spatial hash (0.0001 A tolerance)
+  const keyMap = new Map<string, number>();
+  const vertToUnique = new Int32Array(vertexCount);
+  const uPos: number[] = [];
+  const uOrigNorm: number[] = [];
+
+  for (let i = 0; i < vertexCount; i += 1) {
+    const x = positions[i * 3];
+    const y = positions[i * 3 + 1];
+    const z = positions[i * 3 + 2];
+    const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+    let uid = keyMap.get(key);
+    if (uid === undefined) {
+      uid = uPos.length / 3;
+      keyMap.set(key, uid);
+      uPos.push(x, y, z);
+      uOrigNorm.push(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]);
+    } else {
+      uOrigNorm[uid * 3] += normals[i * 3];
+      uOrigNorm[uid * 3 + 1] += normals[i * 3 + 1];
+      uOrigNorm[uid * 3 + 2] += normals[i * 3 + 2];
+    }
+    vertToUnique[i] = uid;
+  }
+
+  const uCount = uPos.length / 3;
+  if (uCount < 4) return;
+
+  // Build unique 1-ring neighbor lists
+  const adjSets: Array<Set<number>> = Array.from({ length: uCount }, () => new Set<number>());
+  for (let t = 0; t < triCount; t += 1) {
+    const a = vertToUnique[t * 3];
+    const b = vertToUnique[t * 3 + 1];
+    const c = vertToUnique[t * 3 + 2];
+    if (a !== b) { adjSets[a].add(b); adjSets[b].add(a); }
+    if (b !== c) { adjSets[b].add(c); adjSets[c].add(b); }
+    if (c !== a) { adjSets[c].add(a); adjSets[a].add(c); }
+  }
+  const adj: Int32Array[] = adjSets.map((s) => Int32Array.from(s));
+
+  const cur = new Float32Array(uPos);
+  const next = new Float32Array(uPos.length);
+
+  const laplacianStep = (weight: number) => {
+    for (let u = 0; u < uCount; u += 1) {
+      const nbrs = adj[u];
+      const deg = nbrs.length;
+      const b = u * 3;
+      if (deg === 0 || deg > 64) {
+        next[b] = cur[b];
+        next[b + 1] = cur[b + 1];
+        next[b + 2] = cur[b + 2];
+        continue;
+      }
+      let ax = 0;
+      let ay = 0;
+      let az = 0;
+      for (let k = 0; k < deg; k += 1) {
+        const nb = nbrs[k] * 3;
+        ax += cur[nb];
+        ay += cur[nb + 1];
+        az += cur[nb + 2];
+      }
+      const inv = 1 / deg;
+      next[b] = cur[b] + weight * (ax * inv - cur[b]);
+      next[b + 1] = cur[b + 1] + weight * (ay * inv - cur[b + 1]);
+      next[b + 2] = cur[b + 2] + weight * (az * inv - cur[b + 2]);
+    }
+    cur.set(next);
+  };
+
+  for (let it = 0; it < iterations; it += 1) {
+    laplacianStep(0.5);
+    laplacianStep(-0.53);
+  }
+
+  // Recompute smooth area-weighted vertex normals aligned with original outward gradient
+  const uNorm = new Float32Array(uCount * 3);
+  for (let t = 0; t < triCount; t += 1) {
+    const a = vertToUnique[t * 3];
+    const b = vertToUnique[t * 3 + 1];
+    const c = vertToUnique[t * 3 + 2];
+    if (a === b || b === c || c === a) continue;
+    const ax = cur[a * 3], ay = cur[a * 3 + 1], az = cur[a * 3 + 2];
+    const e1x = cur[b * 3] - ax, e1y = cur[b * 3 + 1] - ay, e1z = cur[b * 3 + 2] - az;
+    const e2x = cur[c * 3] - ax, e2y = cur[c * 3 + 1] - ay, e2z = cur[c * 3 + 2] - az;
+    // Cross product magnitude equals 2x triangle area
+    const fx = e1y * e2z - e1z * e2y;
+    const fy = e1z * e2x - e1x * e2z;
+    const fz = e1x * e2y - e1y * e2x;
+    uNorm[a * 3] += fx; uNorm[a * 3 + 1] += fy; uNorm[a * 3 + 2] += fz;
+    uNorm[b * 3] += fx; uNorm[b * 3 + 1] += fy; uNorm[b * 3 + 2] += fz;
+    uNorm[c * 3] += fx; uNorm[c * 3 + 1] += fy; uNorm[c * 3 + 2] += fz;
+  }
+
+  for (let u = 0; u < uCount; u += 1) {
+    const b = u * 3;
+    let nx = uNorm[b];
+    let ny = uNorm[b + 1];
+    let nz = uNorm[b + 2];
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 1e-8) {
+      nx /= len; ny /= len; nz /= len;
+      const dot = nx * uOrigNorm[b] + ny * uOrigNorm[b + 1] + nz * uOrigNorm[b + 2];
+      if (dot < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      uNorm[b] = nx; uNorm[b + 1] = ny; uNorm[b + 2] = nz;
+    } else {
+      const olen = Math.sqrt(
+        uOrigNorm[b] * uOrigNorm[b] +
+        uOrigNorm[b + 1] * uOrigNorm[b + 1] +
+        uOrigNorm[b + 2] * uOrigNorm[b + 2],
+      );
+      if (olen > 1e-8) {
+        uNorm[b] = uOrigNorm[b] / olen;
+        uNorm[b + 1] = uOrigNorm[b + 1] / olen;
+        uNorm[b + 2] = uOrigNorm[b + 2] / olen;
+      } else {
+        uNorm[b] = 0; uNorm[b + 1] = 1; uNorm[b + 2] = 0;
+      }
+    }
+  }
+
+  // Scatter smoothed positions and normals back to triangle soup
+  for (let i = 0; i < vertexCount; i += 1) {
+    const uid = vertToUnique[i];
+    positions[i * 3] = cur[uid * 3];
+    positions[i * 3 + 1] = cur[uid * 3 + 1];
+    positions[i * 3 + 2] = cur[uid * 3 + 2];
+    normals[i * 3] = uNorm[uid * 3];
+    normals[i * 3 + 1] = uNorm[uid * 3 + 1];
+    normals[i * 3 + 2] = uNorm[uid * 3 + 2];
+  }
 }

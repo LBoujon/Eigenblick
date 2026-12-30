@@ -52,10 +52,10 @@ export interface OutputPresetConfig {
     | 'outDarkPresentation'
     | 'outPoster'
     | 'outThesis'
-    | 'outClassicStudio'
-    | 'outOrbitals';
+    | 'outClassicStudio';
   canvasBgId: Exclude<CanvasBgId, 'custom'>;
   renderPreset: RenderPresetId;
+  bondColorOverride?: string;
   atomScale: number;
   bondScale: number;
   outlineWidth: number;
@@ -98,7 +98,7 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
   presentation: {
     id: 'presentation',
     labelKey: 'outPresentation',
-    canvasBgId: 'lavender-blue',
+    canvasBgId: 'white',
     renderPreset: 'glossy-ball-stick',
     atomScale: 0.48,
     bondScale: 0.12,
@@ -126,13 +126,13 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
   poster: {
     id: 'poster',
     labelKey: 'outPoster',
-    canvasBgId: 'warm-paper',
-    renderPreset: 'ceramic',
-    atomScale: 0.50,
-    bondScale: 0.12,
+    canvasBgId: 'white',
+    renderPreset: 'glossy-ball-stick',
+    atomScale: 0.49,
+    bondScale: 0.125,
     outlineWidth: 0,
-    ambientIntensity: 0.62,
-    lightIntensity: 1.18,
+    ambientIntensity: 0.58,
+    lightIntensity: 1.2,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 4,
@@ -141,12 +141,12 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     id: 'thesis',
     labelKey: 'outThesis',
     canvasBgId: 'white',
-    renderPreset: 'matte-studio',
+    renderPreset: 'split-ball-stick',
     atomScale: 0.43,
-    bondScale: 0.095,
+    bondScale: 0.1,
     outlineWidth: 0,
-    ambientIntensity: 0.66,
-    lightIntensity: 1.02,
+    ambientIntensity: 0.56,
+    lightIntensity: 1.12,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
@@ -155,29 +155,16 @@ export const OUTPUT_PRESETS: Record<OutputPresetId, OutputPresetConfig> = {
     id: 'classic-studio',
     labelKey: 'outClassicStudio',
     canvasBgId: 'lavender-blue',
-    renderPreset: 'split-ball-stick',
+    renderPreset: 'glossy-ball-stick',
+    bondColorOverride: '#e6e8ef',
     atomScale: 0.43,
-    bondScale: 0.118,
+    bondScale: 0.05,
     outlineWidth: 0,
     ambientIntensity: 0.64,
     lightIntensity: 1.12,
     showLabels: false,
     sphereQuality: 'high',
     recommendedPngScale: 3,
-  },
-  orbitals: {
-    id: 'orbitals',
-    labelKey: 'outOrbitals',
-    canvasBgId: 'deep-teal',
-    renderPreset: 'glossy-ball-stick',
-    atomScale: 0.36,
-    bondScale: 0.085,
-    outlineWidth: 0,
-    ambientIntensity: 0.58,
-    lightIntensity: 1.22,
-    showLabels: false,
-    sphereQuality: 'high',
-    recommendedPngScale: 4,
   },
 };
 
@@ -189,7 +176,6 @@ export const OUTPUT_PRESET_ORDER: OutputPresetId[] = [
   'poster',
   'thesis',
   'classic-studio',
-  'orbitals',
 ];
 
 export const CANVAS_BGS: Record<Exclude<CanvasBgId, 'custom'>, CanvasBgConfig> = {
@@ -327,6 +313,7 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     defaultBondScale: 0.145,
     defaultOutlineWidth: 0,
     showBonds: true,
+    splitBonds: true,
     useVdw: false,
     uniformLicorice: true,
     palette: 'cpk',
@@ -341,6 +328,7 @@ export const RENDER_PRESETS: Record<RenderPresetId, PresetConfig> = {
     defaultBondScale: 0.055,
     defaultOutlineWidth: 0,
     showBonds: true,
+    splitBonds: true,
     useVdw: false,
     uniformLicorice: true,
     palette: 'cpk',
@@ -368,10 +356,10 @@ export const PRESET_ORDER: RenderPresetId[] = [
   'paper-ink',
   'matte-studio',
   'glossy-ball-stick',
-  'split-ball-stick',
+  'glass',
   'ceramic',
   'metallic',
-  'glass',
+  'split-ball-stick',
   'licorice',
   'wireframe',
   'spacefill',

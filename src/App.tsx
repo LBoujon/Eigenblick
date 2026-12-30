@@ -92,6 +92,12 @@ import {
   type ProjectDoc,
   type ProjectMeta,
 } from './projects';
+import {
+  loadCustomOutputPresets,
+  saveCustomOutputPresets,
+  snapshotRenderSettings,
+  type CustomOutputPreset,
+} from './renderer/customOutputPresets';
 import { CANVAS_BGS, OUTPUT_PRESETS, RENDER_PRESETS } from './renderer/presets';
 import {
   getResolvedPalette,
@@ -288,6 +294,8 @@ export default function App() {
   const [bondStartAtom, setBondStartAtom] = useState<number | null>(null);
   const [undoStack, setUndoStack] = useState<{ atoms: Atom[]; customBonds: Bond[] | null }[]>(initialDocs[0].undo);
   const [redoStack, setRedoStack] = useState<{ atoms: Atom[]; customBonds: Bond[] | null }[]>(initialDocs[0].redo);
+  const [customOutputPresets, setCustomOutputPresets] = useState<CustomOutputPreset[]>(() => loadCustomOutputPresets());
+  const [activeCustomPresetId, setActiveCustomPresetId] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<RenderSettings>(() => {
     const rawOp = saved.outputPreset as string | undefined;
@@ -1000,11 +1008,13 @@ export default function App() {
   // while still letting the user customize background or atom style freely afterwards.
   const handleSelectOutputPreset = useCallback((opId: OutputPresetId) => {
     const cfg = OUTPUT_PRESETS[opId];
+    setActiveCustomPresetId(null);
     setSettings((prev) => ({
       ...prev,
       outputPreset: opId,
       canvasBgId: cfg.canvasBgId,
       canvasBgOverride: null,
+      bondColorOverride: cfg.bondColorOverride ?? null,
       preset: cfg.renderPreset,
       atomScale: cfg.atomScale,
       bondScale: cfg.bondScale,
@@ -1016,8 +1026,49 @@ export default function App() {
     }));
   }, []);
 
+  const handleSaveCustomPreset = useCallback(
+    (name: string) => {
+      const trimmed = name.trim() || `${lang === 'es' ? 'Estilo' : 'Preset'} ${customOutputPresets.length + 1}`;
+      const item: CustomOutputPreset = {
+        id: `cp-${Date.now().toString(36)}`,
+        name: trimmed,
+        snapshot: snapshotRenderSettings(settings),
+      };
+      const next = [...customOutputPresets, item];
+      setCustomOutputPresets(next);
+      saveCustomOutputPresets(next);
+      setActiveCustomPresetId(item.id);
+    },
+    [customOutputPresets, lang, settings]
+  );
+
+  const handleApplyCustomPreset = useCallback(
+    (id: string) => {
+      const found = customOutputPresets.find((cp) => cp.id === id);
+      if (!found) return;
+      setSettings((prev) => ({
+        ...prev,
+        ...found.snapshot,
+        bondColorOverride: found.snapshot.bondColorOverride ?? null,
+      }));
+      setActiveCustomPresetId(found.id);
+    },
+    [customOutputPresets]
+  );
+
+  const handleDeleteCustomPreset = useCallback(
+    (id: string) => {
+      const next = customOutputPresets.filter((p) => p.id !== id);
+      setCustomOutputPresets(next);
+      saveCustomOutputPresets(next);
+      setActiveCustomPresetId((curr) => (curr === id ? null : curr));
+    },
+    [customOutputPresets]
+  );
+
   // Independent: Canvas background color
   const handleSelectCanvasBg = useCallback((bgId: CanvasBgId, customHex?: string) => {
+    setActiveCustomPresetId(null);
     setSettings((prev) => ({
       ...prev,
       canvasBgId: bgId,
@@ -1028,9 +1079,11 @@ export default function App() {
   // Independent: Atom rendering style (does NOT overwrite canvas background or document preset)
   const handleSelectPreset = useCallback((presetId: RenderPresetId) => {
     const cfg = RENDER_PRESETS[presetId];
+    setActiveCustomPresetId(null);
     setSettings((prev) => ({
       ...prev,
       preset: presetId,
+      bondColorOverride: null,
       atomScale: cfg.defaultAtomScale,
       bondScale: cfg.defaultBondScale,
       outlineWidth: cfg.defaultOutlineWidth,
@@ -1038,6 +1091,7 @@ export default function App() {
   }, []);
 
   const handleChangeSettings = useCallback((patch: Partial<RenderSettings>) => {
+    setActiveCustomPresetId(null);
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -1709,6 +1763,13 @@ export default function App() {
       try {
         if (mode === 'mapped') {
           const useExactRho = Boolean(dataset.orbitalBasis && dataset.orbitalBasis.mos.length > 0);
+          if (useExactRho) {
+            showToast(
+              lang === 'es'
+                ? `Calculando ESP cuántico (${gridSize}³)…`
+                : `Computing exact QM ESP (${gridSize}³)…`
+            );
+          }
           const cube = useExactRho
             ? await runEspExactInWorker(dataset.orbitalBasis!, atoms, gridSize)
             : evaluateEspMappedGrid(atoms, gridSize);
@@ -1732,6 +1793,7 @@ export default function App() {
         }
         showToast(t(lang, 'espReadyToast'));
       } catch (err) {
+        if (err instanceof Error && err.message === 'ESP_SUPERSEDED') return;
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
@@ -1759,7 +1821,7 @@ export default function App() {
   );
 
   const handleEvaluateEsp = useCallback(
-    (gridSize: number, modeOverride?: EspDisplayMode) => {
+    (gridSize: number, modeOverride?: EspDisplayMode, forceRecompute = false) => {
       const mode = modeOverride ?? settings.espDisplayMode;
       const isShowingEsp =
         settings.showIso &&
@@ -1769,7 +1831,7 @@ export default function App() {
       const matchesMode =
         (mode === 'mapped' && dataset.cube?.kind === 'esp-mapped') ||
         (mode === 'lobes' && dataset.cube?.kind === 'esp-lobes');
-      if (isShowingEsp && matchesMode) {
+      if (!forceRecompute && isShowingEsp && matchesMode) {
         handleChangeSettings({ showIso: false });
         return;
       }
@@ -2101,6 +2163,11 @@ export default function App() {
                 onSelectOutputPreset={handleSelectOutputPreset}
                 onSelectCanvasBg={handleSelectCanvasBg}
                 onSelectPreset={handleSelectPreset}
+                customPresets={customOutputPresets}
+                activeCustomPresetId={activeCustomPresetId}
+                onSaveCustomPreset={handleSaveCustomPreset}
+                onApplyCustomPreset={handleApplyCustomPreset}
+                onDeleteCustomPreset={handleDeleteCustomPreset}
                 onCollapse={() => setLeftOpen(false)}
                 collapseShortcut={formatShortcutKey(shortcuts.toggleLeftPanel)}
                 dipoleDebye={dataset.summary.dipoleDebye}
@@ -2376,6 +2443,11 @@ export default function App() {
         onSelectOutputPreset={handleSelectOutputPreset}
         onSelectCanvasBg={handleSelectCanvasBg}
         onSelectPreset={handleSelectPreset}
+        customPresets={customOutputPresets}
+        activeCustomPresetId={activeCustomPresetId}
+        onSaveCustomPreset={handleSaveCustomPreset}
+        onApplyCustomPreset={handleApplyCustomPreset}
+        onDeleteCustomPreset={handleDeleteCustomPreset}
         projection={projection}
         onChangeProjection={setProjection}
         energyUnit={energyUnit}
