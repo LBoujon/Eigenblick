@@ -4,6 +4,11 @@ All notable changes to **Eigenblick** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+- Made the `test` npm script cross-platform (`esbuild` instead of `./node_modules/.bin/esbuild`) so Windows CI builds and attaches the NSIS setup `.exe` and portable `.exe`.
+
 ## [1.1.1] - 2026-12-30
 
 ### Added
