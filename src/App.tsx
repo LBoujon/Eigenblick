@@ -20,6 +20,7 @@ import {
 import {
   alignPrincipalAxes,
   displaceAlongMode,
+  formatMolV2000,
   formatXyz,
   invertEnantiomer,
   rotateFragmentAroundBond,
@@ -907,20 +908,27 @@ export default function App() {
     [handleOpenFile, addProjectTab, showToast, lang]
   );
 
-  // Receive geometry handed off from Radicraft via URL hash (#open-xyz=<base64url>)
+  // Receive geometry handed off from Radicraft via URL hash (#open-mol= or #open-xyz=<base64url>)
   useEffect(() => {
     const hash = window.location.hash || '';
-    if (!hash.startsWith('#open-xyz=')) return;
+    const isMol = hash.startsWith('#open-mol=');
+    const isXyz = hash.startsWith('#open-xyz=');
+    if (!isMol && !isXyz) return;
     try {
-      const b64url = hash.slice('#open-xyz='.length);
+      const b64url = hash.slice(isMol ? '#open-mol='.length : '#open-xyz='.length);
       const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
       const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
       const bin = atob(b64 + pad);
       const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
-      const xyzText = new TextDecoder().decode(bytes);
-      const parsed = parseQuantumFile('from_radicraft.xyz', xyzText);
-      parsed.rawText = xyzText;
-      openDocInWorkspace(docFromDataset(parsed, 0));
+      const content = new TextDecoder().decode(bytes);
+      const fname = isMol ? 'from_radicraft.mol' : 'from_radicraft.xyz';
+      const parsed = parseQuantumFile(fname, content);
+      parsed.rawText = content;
+      const doc = docFromDataset(parsed, 0);
+      if (parsed.frames[0]?.bonds && parsed.frames[0].bonds.length > 0) {
+        doc.customBonds = parsed.frames[0].bonds;
+      }
+      openDocInWorkspace(doc);
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
       showToast(lang === 'es' ? 'Geometría recibida desde Radicraft' : 'Geometry received from Radicraft');
     } catch {
@@ -1763,15 +1771,16 @@ export default function App() {
 
   const handleOpenInRadicraft = useCallback(() => {
     if (atoms.length === 0) return;
-    const xyz = formatXyz(atoms, dataset.name || 'Eigenblick');
-    const bytes = new TextEncoder().encode(xyz);
+    const bonds = customBonds ?? inferBonds(atoms);
+    const mol = formatMolV2000(atoms, bonds, dataset.name || 'Eigenblick');
+    const bytes = new TextEncoder().encode(mol);
     let bin = '';
     for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
     const b64url = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-    const targetUrl = `https://lboujon.github.io/Radicraft/#open-xyz=${b64url}`;
+    const targetUrl = `https://lboujon.github.io/Radicraft/#open-mol=${b64url}`;
     window.open(targetUrl, '_blank', 'noopener,noreferrer');
     showToast(lang === 'es' ? 'Abriendo molécula en Radicraft…' : 'Opening molecule in Radicraft…');
-  }, [atoms, dataset.name, lang, showToast]);
+  }, [atoms, customBonds, dataset.name, lang, showToast]);
 
   const handleCopyPng = useCallback(
     async (opts: ExportOptions) => {
@@ -1908,7 +1917,7 @@ export default function App() {
     async (file: File) => {
       try {
         const text = await file.text();
-        const parsed = parseQuantumFile(text, file.name);
+        const parsed = parseQuantumFile(file.name, text);
         if (!parsed.orbitalBasis || parsed.orbitalBasis.mos.length === 0) {
           throw new Error('No orbital basis or MO coefficients found in file.');
         }

@@ -239,6 +239,41 @@ export function formatXyz(atoms: Atom[], title = 'Eigenblick geometry'): string 
   return `${lines.join('\n')}\n`;
 }
 
+/** Formats 3D atoms and explicit bonds (with formal charges) as an MDL V2000 .mol file. */
+export function formatMolV2000(atoms: Atom[], bonds: Bond[], title = 'Eigenblick'): string {
+  const cleanTitle = (title || 'Eigenblick').replace(/[\r\n]+/g, ' ').slice(0, 80);
+  const nAtoms = Math.min(999, atoms.length);
+  const validBonds = bonds.filter((b) => b.a < nAtoms && b.b < nAtoms && b.a !== b.b).slice(0, 999);
+  const lines: string[] = [
+    cleanTitle,
+    '  Eigenblick          3D',
+    '',
+    `${String(nAtoms).padStart(3)}${String(validBonds.length).padStart(3)}  0  0  0  0  0  0  0  0999 V2000`,
+  ];
+  const charges: Array<{ idx: number; chg: number }> = [];
+  for (let i = 0; i < nAtoms; i += 1) {
+    const a = atoms[i];
+    const x = a.x.toFixed(4).padStart(10);
+    const y = a.y.toFixed(4).padStart(10);
+    const z = a.z.toFixed(4).padStart(10);
+    const el = a.element.slice(0, 3).padEnd(3);
+    lines.push(`${x}${y}${z} ${el} 0  0  0  0  0  0  0  0  0  0  0  0`);
+    const chg = typeof a.charge === 'number' && Number.isInteger(a.charge) && a.charge !== 0 ? a.charge : 0;
+    if (chg !== 0) charges.push({ idx: i + 1, chg });
+  }
+  for (const b of validBonds) {
+    const order = b.order === 2 ? 2 : b.order === 3 ? 3 : b.order === 1.5 ? 4 : 1;
+    lines.push(`${String(b.a + 1).padStart(3)}${String(b.b + 1).padStart(3)}${String(order).padStart(3)}  0  0  0  0`);
+  }
+  for (let i = 0; i < charges.length; i += 8) {
+    const chunk = charges.slice(i, i + 8);
+    const pairs = chunk.map((c) => ` ${String(c.idx).padStart(3)} ${String(c.chg).padStart(3)}`).join('');
+    lines.push(`M  CHG${String(chunk.length).padStart(3)}${pairs}`);
+  }
+  lines.push('M  END');
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Generates an internal-coordinate Z-Matrix (distance, angle, dihedral) from 3D Cartesian atoms.
  */

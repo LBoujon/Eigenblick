@@ -24,6 +24,9 @@
     "directories": {
       "output": "release"
     },
+    "protocols": [
+      { "name": "Eigenblick", "schemes": ["eigenblick"] }
+    ],
     "fileAssociations": [
       { "ext": "xyz", "name": "XYZ Molecular Coordinates", "role": "Editor" },
       { "ext": "cube", "name": "Gaussian Cube Volume", "role": "Viewer" },
