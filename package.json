@@ -1,7 +1,7 @@
 {
   "name": "eigenblick",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "description": "Eigenblick — Molecular visualization at a glance. Local 3D visualizer and computational output analyzer.",
   "homepage": "https://github.com/LBoujon/eigenblick",
