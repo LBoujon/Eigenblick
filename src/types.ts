@@ -34,10 +34,10 @@ export type ToolMode = 'orbit' | 'pan' | 'select' | 'move' | 'add' | 'bond' | 'd
 export type BondToolKind = 'single' | 'double' | 'triple' | 'partial' | 'remove';
 export type CameraProjection = 'perspective' | 'orthographic';
 export type EnergyUnit = 'kcal' | 'kj' | 'hartree' | 'ev';
-export type DrawerTab = 'pes' | 'ir' | 'uv' | 'nmr' | 'mo';
+export type DrawerTab = 'pes' | 'ir' | 'uv' | 'mo';
 export type EspDisplayMode = 'mapped' | 'lobes';
 export type ElfColorMode = 'basins' | 'solid';
-export type ElfSliceAxis = 'xy' | 'xz' | 'yz';
+export type ElfSliceAxis = 'xy' | 'xz' | 'yz' | 'atoms';
 export type ElfSlicePalette = 'rainbow' | 'viridis' | 'grayscale';
 
 export interface ElfBasinStats {
@@ -50,13 +50,21 @@ export interface ElfIndividualBasin {
   kind: 'core' | 'lone' | 'bond';
   label: string;
   electrons: number;
+  /** Isosurface sub-volume where η >= 0.7 (in Å³). */
   volumeAng3: number;
+  /** Integrated discrete basin volume over assigned voxels truncated at η >= 0.03 (in Å³). */
+  basinVolumeAng3?: number;
   peakElf: number;
   peakPos: Vec3;
 }
 
 export interface ElfBasinSummary {
+  /** Total density integral over the entire Cartesian box (incl. η < 0.03 exterior tail). */
   totalElectrons: number;
+  /** Sum of electrons assigned to Core + Lone + Bond basins (η >= 0.03). */
+  assignedElectrons?: number;
+  /** Unassigned exterior density integral where η < 0.03. */
+  unassignedElectrons?: number;
   core: ElfBasinStats;
   lone: ElfBasinStats;
   bond: ElfBasinStats;
@@ -72,6 +80,7 @@ export interface Atom {
   y: number;
   z: number;
   charge?: number; // Mulliken / partial charge
+  effectiveZ?: number; // Effective nuclear charge (Z_eff < Z when ECP/pseudopotential is used)
 }
 
 export interface Bond {
@@ -103,16 +112,17 @@ export interface ExcitedState {
   wavelengthNm: number;
   oscillatorStrength: number;
   label?: string;
-  /** Parsed TD-DFT single-excitation MO pairs (0-based MO indices, weight |c|^2, and optional signed amplitude c). */
-  transitions?: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>;
+  /** Parsed TD-DFT transition MO pairs (0-based MO indices, weight |c|^2, combined signed amplitude c = X + Y, optional de-excitation amplitude Y, and optional UHF/UKS spin channel). */
+  transitions?: Array<{
+    holeMoIdx: number;
+    particleMoIdx: number;
+    weight: number;
+    coeff?: number;
+    deexcitationCoeff?: number;
+    spin?: 'Alpha' | 'Beta';
+  }>;
 }
 
-export interface NmrShielding {
-  atomIndex: number; // 0-based
-  element: string;
-  isotropicPpm: number;
-  anisotropyPpm?: number;
-}
 
 export interface CubeVolume {
   title: string;
@@ -133,6 +143,8 @@ export interface CubeVolume {
   espColorRange?: [number, number];
   /** Provenance of the electrostatic potential V(r): true GTO 1e QM integrals vs point-charge approximations. */
   espSource?: 'qm-exact' | 'point-charges' | 'pauling-estimated';
+  /** Adaptive electron density band [rhoMin, rhoMax] where exact QM ESP was evaluated on the grid. */
+  espBandRange?: [number, number];
   /** Optional ELF synaptic basin classification per voxel (0=none, 1=core, 2=lone pair, 3=bond). */
   elfBasinData?: Uint8Array;
   /** Whether ELF basin labels came from automatic heuristic classification or an external basin .cube file. */
@@ -251,14 +263,20 @@ export interface ChemDataset {
       state: number;
       energyEv: number;
       oscillatorStrength: number;
-      pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>;
+      pairs: Array<{
+        holeMoIdx: number;
+        particleMoIdx: number;
+        weight: number;
+        coeff?: number;
+        deexcitationCoeff?: number;
+        spin?: 'Alpha' | 'Beta';
+      }>;
     }>;
   };
   rawText?: string;
   frames: Frame[];
   modes: VibrationalMode[];
   excitedStates: ExcitedState[];
-  nmrShieldings?: NmrShielding[];
   convergence?: OptimizationStep[];
   cube?: CubeVolume;
   orbitalBasis?: OrbitalBasis;
@@ -301,6 +319,7 @@ export interface RenderSettings {
   elfSliceAxis: ElfSliceAxis;
   elfSliceOffset: number;
   elfSlicePalette?: ElfSlicePalette;
+  elfSliceAtoms?: [number, number, number];
   showModeVectors: boolean;
   modeAmplitude: number;
   modeSpeed: number;

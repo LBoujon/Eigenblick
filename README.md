@@ -63,7 +63,7 @@ A background **UFF geometry optimizer** helps turn a rough sketch into a sensibl
 
 ### Computational chemistry
 
-Open a Gaussian (`.log`, `.fchk`) or ORCA 5/6 (`.out`) output to check whether the calculation converged and explore its energies, orbitals, vibrations, IR, GIAO NMR and TD-DFT UV-Vis spectra. You can compare conformers by Boltzmann weight, build multi-pathway reaction energy profiles, and run **TheoDORE-style** fragment charge-transfer (Ω matrix) analysis on excited states.
+Open a Gaussian (`.log`, `.fchk`) or ORCA 5/6 (`.out`) output to check whether the calculation converged and explore its energies, orbitals, vibrations, IR and TD-DFT UV-Vis spectra. You can compare conformers by Boltzmann weight, build multi-pathway reaction energy profiles, and run **TheoDORE-style** fragment charge-transfer (Ω matrix) analysis on excited states.
 
 The charts and tables generated from your logs can be customized and exported in the format you need. Charts can be saved as SVG, PNG or CSV, and tables as Excel, LaTeX or CSV. Supporting Information can be exported in Markdown or LaTeX.
 

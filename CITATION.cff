@@ -23,5 +23,5 @@ keywords:
 abstract: >-
   Eigenblick is a local-first web and desktop application for 3D molecular visualization,
   valence-aware 3D structure building, Gaussian and ORCA input generation, and interactive
-  quantum chemistry log analysis (IR, UV-Vis, GIAO NMR, IRC/optimization profiles,
+  quantum chemistry log analysis (IR, UV-Vis, IRC/optimization profiles,
   thermochemistry, Boltzmann populations, reaction energy diagrams, and publication-ready exports).

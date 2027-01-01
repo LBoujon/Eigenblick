@@ -133,7 +133,7 @@ export function ChartExportModal({
   const activeSizeId =
     SIZE_PRESETS.find((s) => s.width === config.width && s.height === config.height)?.id ?? 'wide';
 
-  const supportsArea = context.kind === 'pes' || context.kind === 'ir' || context.kind === 'uv' || context.kind === 'nmr';
+  const supportsArea = context.kind === 'pes' || context.kind === 'ir' || context.kind === 'uv';
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>

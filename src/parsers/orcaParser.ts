@@ -1,5 +1,5 @@
 import { computeFormula, normalizeSymbol } from '../chemistry/elements';
-import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, NmrShielding, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -9,8 +9,8 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const irByMode = new Map<number, number>();
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
-  const nmrShieldings: NmrShielding[] = [];
-  const orcaStateTransitions = new Map<number, Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }>>();
+  const orcaStateTransitions = new Map<number, NonNullable<ExcitedState['transitions']>>();
+  const orcaStateMeta = new Map<number, { energyEv: number; wavelengthNm: number; label?: string }>();
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -254,31 +254,113 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     }
 
     // ORCA TD-DFT/TDA state orbital transition compositions ("STATE  1: E= ...")
-    const orcaStateHeader = line.match(/^\s*STATE\s+(\d+):\s+E=\s+(-?\d+\.\d+)\s+au/);
+    const orcaStateHeader = line.match(
+      /^\s*STATE\s+(\d+):\s+E=\s+(-?\d+\.\d+)\s+au(?:\s+(-?\d+\.\d+)\s+eV)?(?:\s+(-?\d+\.\d+)\s+cm\*\*-1)?/,
+    );
     if (orcaStateHeader) {
       const stateNum = Number(orcaStateHeader[1]);
-      const pairs: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }> = [];
+      const energyAu = Number(orcaStateHeader[2]);
+      const energyEv =
+        orcaStateHeader[3] !== undefined && Number.isFinite(Number(orcaStateHeader[3]))
+          ? Number(orcaStateHeader[3])
+          : energyAu * 27.211386245988;
+      const wavelengthNm = energyEv > 1e-6 ? 1239.841984 / energyEv : 0;
+      const s2Match = line.match(/<S\*\*2>\s*=\s*(-?\d+\.\d+)/i);
+      const isTriplet = s2Match ? Number(s2Match[1]) > 1.2 : false;
+      if (Number.isFinite(energyEv)) {
+        orcaStateMeta.set(stateNum, {
+          energyEv,
+          wavelengthNm,
+          ...(isTriplet ? { label: `T${stateNum}` } : {}),
+        });
+      }
+      const pairMap = new Map<
+        string,
+        {
+          holeMoIdx: number;
+          particleMoIdx: number;
+          xWeight: number;
+          yWeight: number;
+          xCoeff?: number;
+          yCoeff?: number;
+          spin?: 'Alpha' | 'Beta';
+        }
+      >();
       let sj = i + 1;
-      while (sj < lines.length && sj < i + 24) {
+      while (sj < lines.length && sj < i + 32) {
         const sl = lines[sj].trim();
         if (!sl || /^STATE\s+\d+:/i.test(sl) || /^-{4,}/.test(sl)) break;
-        // ORCA format: "35a -> 36a  :     0.912345 (c= -0.95516750)"
-        const tm = sl.match(/^(\d+)[ab]?\s*->\s*(\d+)[ab]?\s*:\s*(-?\d+\.\d+)(?:\s*\(\s*c\s*=\s*(-?\d+\.\d+)\s*\))?/i);
+        // ORCA format: "35a -> 36a  :  0.912345 (c= -0.95516750)" or de-excitation "35a <- 36a  :  0.012345 (c= 0.11110800)"
+        const tm = sl.match(
+          /^(\d+)([ab]?)\s*(->|<-)\s*(\d+)([ab]?)\s*:\s*(-?\d+\.\d+)(?:\s*\(\s*c\s*=\s*(-?\d+\.\d+)\s*\))?/i,
+        );
         if (tm) {
-          const hole0 = Number(tm[1]);
-          const part0 = Number(tm[2]);
-          const weight = Math.abs(Number(tm[3]));
-          const signedCoeff = tm[4] !== undefined ? Number(tm[4]) : undefined;
-          if (Number.isInteger(hole0) && Number.isInteger(part0) && hole0 >= 0 && part0 >= 0 && weight > 0) {
-            pairs.push({
-              holeMoIdx: hole0,
-              particleMoIdx: part0,
-              weight,
-              ...(signedCoeff !== undefined && Number.isFinite(signedCoeff) ? { coeff: signedCoeff } : {}),
-            });
+          const left0 = Number(tm[1]);
+          const arrow = tm[3];
+          const right0 = Number(tm[4]);
+          const weight = Math.abs(Number(tm[6]));
+          const signedCoeff = tm[7] !== undefined ? Number(tm[7]) : undefined;
+          const spinChar = (tm[2] || tm[5]).toLowerCase();
+          const spin: 'Alpha' | 'Beta' | undefined =
+            spinChar === 'b' ? 'Beta' : spinChar === 'a' ? 'Alpha' : undefined;
+          if (Number.isInteger(left0) && Number.isInteger(right0) && left0 >= 0 && right0 >= 0 && weight > 0) {
+            const isDeexc = arrow === '<-';
+            const hole0 = isDeexc && left0 > right0 ? right0 : left0;
+            const part0 = isDeexc && left0 > right0 ? left0 : right0;
+            const key = `${spin ?? 'R'}:${hole0}:${part0}`;
+            let entry = pairMap.get(key);
+            if (!entry) {
+              entry = { holeMoIdx: hole0, particleMoIdx: part0, xWeight: 0, yWeight: 0, spin };
+              pairMap.set(key, entry);
+            }
+            if (isDeexc) {
+              entry.yWeight += weight;
+              if (signedCoeff !== undefined && Number.isFinite(signedCoeff)) {
+                entry.yCoeff = (entry.yCoeff ?? 0) + signedCoeff;
+              }
+            } else {
+              entry.xWeight += weight;
+              if (signedCoeff !== undefined && Number.isFinite(signedCoeff)) {
+                entry.xCoeff = (entry.xCoeff ?? 0) + signedCoeff;
+              }
+            }
           }
         }
         sj += 1;
+      }
+      const pairs: NonNullable<ExcitedState['transitions']> = [];
+      for (const entry of pairMap.values()) {
+        const hasY = entry.yWeight > 0 || (entry.yCoeff !== undefined && entry.yCoeff !== 0);
+        if (!hasY) {
+          pairs.push({
+            holeMoIdx: entry.holeMoIdx,
+            particleMoIdx: entry.particleMoIdx,
+            weight: entry.xWeight,
+            ...(entry.xCoeff !== undefined ? { coeff: entry.xCoeff } : {}),
+            ...(entry.spin ? { spin: entry.spin } : {}),
+          });
+        } else if (entry.xCoeff !== undefined || entry.yCoeff !== undefined) {
+          const xC = entry.xCoeff ?? Math.sqrt(Math.max(0, entry.xWeight));
+          const yC = entry.yCoeff ?? Math.sqrt(Math.max(0, entry.yWeight));
+          const combined = xC + yC;
+          if (Math.abs(combined) > 1e-12) {
+            pairs.push({
+              holeMoIdx: entry.holeMoIdx,
+              particleMoIdx: entry.particleMoIdx,
+              weight: combined * combined,
+              coeff: combined,
+              deexcitationCoeff: yC,
+              ...(entry.spin ? { spin: entry.spin } : {}),
+            });
+          }
+        } else {
+          pairs.push({
+            holeMoIdx: entry.holeMoIdx,
+            particleMoIdx: entry.particleMoIdx,
+            weight: entry.xWeight + entry.yWeight,
+            ...(entry.spin ? { spin: entry.spin } : {}),
+          });
+        }
       }
       if (pairs.length > 0) {
         orcaStateTransitions.set(stateNum, pairs);
@@ -346,49 +428,6 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
         break;
       }
     }
-
-    // ORCA NMR CHEMICAL SHIELDING SUMMARY (ppm)
-    if (line.includes('CHEMICAL SHIELDING SUMMARY (ppm)')) {
-      nmrShieldings.length = 0;
-      let nj = i + 1;
-      while (nj < lines.length && nj < i + 10) {
-        if (/^\s*Nucleus\s+Element\s+Isotropic/i.test(lines[nj])) {
-          nj += 1;
-          break;
-        }
-        nj += 1;
-      }
-      while (nj < lines.length) {
-        const nl = lines[nj].trim();
-        if (!nl) {
-          if (nmrShieldings.length > 0) break;
-          nj += 1;
-          continue;
-        }
-        if (/^-{4,}/.test(nl)) {
-          nj += 1;
-          continue;
-        }
-        const nm = nl.match(/^(\d+)\s+([A-Za-z]{1,2})\s+(-?\d+\.\d+)(?:\s+(-?\d+\.\d+))?/);
-        if (!nm) {
-          if (nmrShieldings.length > 0) break;
-          nj += 1;
-          continue;
-        }
-        const atomIdx0 = Number(nm[1]);
-        const iso = Number(nm[3]);
-        const aniso = nm[4] !== undefined ? Number(nm[4]) : undefined;
-        if (Number.isInteger(atomIdx0) && atomIdx0 >= 0 && Number.isFinite(iso)) {
-          nmrShieldings.push({
-            atomIndex: atomIdx0,
-            element: normalizeSymbol(nm[2]),
-            isotropicPpm: iso,
-            anisotropyPpm: aniso !== undefined && Number.isFinite(aniso) ? aniso : undefined,
-          });
-        }
-        nj += 1;
-      }
-    }
   }
 
   if (geoms.length === 0) {
@@ -422,6 +461,30 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       displacements,
     });
   });
+
+  // Retain parsed STATE n: blocks even when the absorption spectrum table is absent
+  // (e.g. spin-forbidden triplet calculations or truncated outputs).
+  if (orcaStateMeta.size > 0) {
+    const existingStates = new Set(excitedStates.map((es) => es.state));
+    const missingStates = Array.from(orcaStateMeta.keys())
+      .filter((s) => !existingStates.has(s))
+      .sort((a, b) => a - b);
+    for (const stateNum of missingStates) {
+      const meta = orcaStateMeta.get(stateNum)!;
+      const trs = orcaStateTransitions.get(stateNum);
+      excitedStates.push({
+        state: stateNum,
+        energyEv: meta.energyEv,
+        wavelengthNm: meta.wavelengthNm,
+        oscillatorStrength: 0,
+        ...(meta.label ? { label: meta.label } : {}),
+        ...(trs && trs.length > 0 ? { transitions: trs } : {}),
+      });
+    }
+    if (missingStates.length > 0) {
+      excitedStates.sort((a, b) => a.state - b.state);
+    }
+  }
 
   const lastAtoms = frames[frames.length - 1].atoms;
   const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
@@ -500,7 +563,6 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     frames,
     modes,
     excitedStates,
-    nmrShieldings: nmrShieldings.length > 0 ? nmrShieldings : undefined,
     convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,

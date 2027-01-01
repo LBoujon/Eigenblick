@@ -63,6 +63,7 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
   const totalEnergy = readScalarFloat(lines, 'Total Energy');
 
   const atomicNums = readArray(lines, 'Atomic numbers');
+  const nuclearCharges = readArray(lines, 'Nuclear charges');
   const cartCoords = readArray(lines, 'Current cartesian coordinates');
   const mulliken = readArray(lines, 'Mulliken Charges');
 
@@ -72,12 +73,19 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
 
   const atoms: Atom[] = [];
   for (let i = 0; i < nAtoms; i += 1) {
+    const zInt = Math.trunc(atomicNums[i]);
+    const nucQ = nuclearCharges.length > i ? nuclearCharges[i] : undefined;
+    const effectiveZ =
+      nucQ !== undefined && Number.isFinite(nucQ) && nucQ >= 0 && nucQ < zInt - 1e-3
+        ? nucQ
+        : undefined;
     atoms.push({
-      element: getElement(Math.trunc(atomicNums[i])).symbol,
+      element: getElement(zInt).symbol,
       x: cartCoords[i * 3] * BOHR_TO_ANGSTROM,
       y: cartCoords[i * 3 + 1] * BOHR_TO_ANGSTROM,
       z: cartCoords[i * 3 + 2] * BOHR_TO_ANGSTROM,
       charge: mulliken.length > i ? mulliken[i] : undefined,
+      ...(effectiveZ !== undefined ? { effectiveZ } : {}),
     });
   }
 

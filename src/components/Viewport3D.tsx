@@ -37,6 +37,7 @@ import type {
   GifExportMode,
   Lang,
   Measurement,
+  OrbitalBasis,
   ProjectedLabel,
   RenderSettings,
   ToolMode,
@@ -70,6 +71,7 @@ interface Viewport3DProps {
   overlayColor?: string;
   dipoleVector?: Vec3;
   cube: CubeVolume | null;
+  orbitalBasis?: OrbitalBasis;
   fitKey: string;
   settings: RenderSettings;
   toolMode: ToolMode;
@@ -117,6 +119,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     overlayColor = '#06b6d4',
     dipoleVector,
     cube,
+    orbitalBasis,
     fitKey,
     settings,
     toolMode,
@@ -162,6 +165,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const [dragOver, setDragOver] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<SceneContextMenuInfo | null>(null);
   const [cameraSlots, setCameraSlots] = useState<Array<CameraPose | null>>([null, null, null]);
+  const [liveEspRange, setLiveEspRange] = useState<[number, number] | null>(null);
   const lastFitKeyRef = useRef('');
 
   const callbacksRef = useRef({ onAtomClick, onAtomsMoveEnd, onAddAtomEmpty, onBoxSelectEnd });
@@ -193,6 +197,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       onProjectedLabels: (next) => setLabels(next),
       onContextMenu: (info) => setCtxMenu(info),
       onCameraStart: () => setCtxMenu(null),
+      onEspRangeChange: (range) => setLiveEspRange(range),
     });
     sceneRef.current = scene;
     return () => {
@@ -238,6 +243,11 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   }, [toolMode]);
 
   useEffect(() => {
+    sceneRef.current?.setOrbitalBasis(orbitalBasis ?? null);
+  }, [orbitalBasis]);
+
+  useEffect(() => {
+    setLiveEspRange(null);
     sceneRef.current?.setCube(cube);
   }, [cube]);
 
@@ -753,7 +763,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
         </div>
       )}
 
-      {settings.showIso && cube?.espColorRange && (
+      {cube && settings.showIso && (liveEspRange ?? cube.espColorRange) && (
         <div className="esp-colorbar" aria-label={t(lang, 'espLegendLabel')}>
           <div className="esp-colorbar-head">
             <span>{t(lang, 'espLegendLabel')}</span>
@@ -761,9 +771,9 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
           </div>
           <div className="esp-colorbar-bar" />
           <div className="esp-colorbar-ticks mono-sm">
-            <span>{cube.espColorRange[0].toFixed(3)}</span>
+            <span>{(liveEspRange ?? cube.espColorRange!)[0].toFixed(3)}</span>
             <span>0.000</span>
-            <span>+{cube.espColorRange[1].toFixed(3)}</span>
+            <span>+{(liveEspRange ?? cube.espColorRange!)[1].toFixed(3)}</span>
           </div>
           <div className="esp-colorbar-note">
             {cube.espSource === 'qm-exact' || cube.title.includes('exact QM')

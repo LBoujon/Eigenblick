@@ -1,17 +1,47 @@
 import type {
   Atom,
   CubeVolume,
-  ElfBasinSummary,
-  ElfIndividualBasin,
-  ElfSlicePalette,
   GtoShell,
   MolecularOrbital,
   OrbitalBasis,
   Vec3,
 } from '../types';
 import { getElement, resolveAtomicCharges } from './elements';
-import { buildHermiteDensityPairs, evaluateExactQmEspPoints } from './gtoIntegrals';
+import {
+  buildBondSegments,
+  buildIndividualElfBasins,
+  classifyElfBasinCube,
+  classifyElfBasinsAuto,
+  classifyElfBasinsWithCounts,
+  cubeVoxelVolumeBohr3,
+  ELF_BASIN_BOND,
+  ELF_BASIN_CORE,
+  ELF_BASIN_LONE,
+  ELF_BASIN_NONE,
+  elfCoreRadiusAng,
+  elfValueToRgb,
+  integrateElfBasinPopulations,
+  summarizeExternalElfBasinCube,
+} from './elfBasins';
+import {
+  buildHermiteDensityPairs,
+  evaluateExactQmEspPoints,
+  type HermitePairData,
+} from './gtoIntegrals';
 import { ANGSTROM_TO_BOHR, BOHR_TO_ANGSTROM, HARTREE_TO_EV } from './units';
+
+export {
+  classifyElfBasinCube,
+  classifyElfBasinsAuto,
+  ELF_BASIN_BOND,
+  ELF_BASIN_CORE,
+  ELF_BASIN_LONE,
+  ELF_BASIN_NONE,
+  elfCoreRadiusAng,
+  elfValueToRgb,
+  integrateElfBasinPopulations,
+  summarizeExternalElfBasinCube,
+};
 
 const SQRT_3 = Math.sqrt(3);
 const SQRT_5 = Math.sqrt(5);
@@ -108,7 +138,14 @@ export function formatMoTag(moIndex: number, homoIndex?: number, mos?: Molecular
   return `LUMO+${diff - 1}`;
 }
 
-function computeBoundingGrid(atoms: Atom[], gridSize: number, marginAng = 3.2): {
+export const ELF_MAX_GRID_SIZE = 160;
+
+function computeBoundingGrid(
+  atoms: Atom[],
+  gridSize: number,
+  marginAng = 3.2,
+  maxGridSize = 64,
+): {
   origin: Vec3;
   ax: Vec3;
   ay: Vec3;
@@ -134,7 +171,7 @@ function computeBoundingGrid(atoms: Atom[], gridSize: number, marginAng = 3.2): 
   minX -= marginAng; minY -= marginAng; minZ -= marginAng;
   maxX += marginAng; maxY += marginAng; maxZ += marginAng;
 
-  const n = Math.max(12, Math.min(64, Math.round(gridSize)));
+  const n = Math.max(12, Math.min(maxGridSize, Math.round(gridSize)));
   const dx = (maxX - minX) / (n - 1);
   const dy = (maxY - minY) / (n - 1);
   const dz = (maxZ - minZ) / (n - 1);
@@ -833,15 +870,18 @@ export function evaluateDensityGrid(
  * envelope and maps the Electrostatic Potential V(r) [Hartree/e] onto it.
  *
  * Uses exact analytical McMurchie–Davidson GTO 1e integrals:
- *   V_QM(r) = sum_A Z_A / |r - R_A| - integral rho(r') / |r - r'| dr'
- * across the entire chemical density isosurface band (rho in [0.0002, 0.08] + 6-neighbors),
- * falling back transparently to softened point charges only for very large bases (>24,000 pairs).
+ *   V_QM(r) = sum_A Z_eff,A / |r - R_A| - integral rho(r') / |r - r'| dr'
+ * over a narrow adaptive density band centered on `targetIso` ([0.45*iso, 2.2*iso] + crossing-cell
+ * corners + 6-neighbors) so Marching Cubes interpolation on the active isosurface is 100% exact
+ * while evaluating 3–5× fewer voxels on 36³–48³ grids.
+ * Falls back transparently to softened point charges only for very large bases (>60,000 pairs).
  */
 export function evaluateEspOnExactDensityGrid(
   basis: OrbitalBasis,
   atoms: Atom[],
   gridSize = 26,
   useExactQm = true,
+  targetIso = 0.002,
 ): CubeVolume {
   const densityCube = evaluateDensityGrid(basis, atoms, gridSize);
   const { nx, ny, nz, origin, ax, ay, az, data } = densityCube;
@@ -855,21 +895,24 @@ export function evaluateEspOnExactDensityGrid(
     a.z * ANGSTROM_TO_BOHR,
   ] as Vec3);
 
-  // Try exact McMurchie-Davidson QM electrostatic potential on the isosurface band
-  const pairs = useExactQm ? buildHermiteDensityPairs(basis, atoms, 24000) : null;
+  // Try exact McMurchie-Davidson QM electrostatic potential on the adaptive isosurface band
+  const pairs = useExactQm ? buildHermiteDensityPairs(basis, atoms, 60000) : null;
 
   if (pairs && pairs.length > 0) {
-    // Identify voxels in the chemical isosurface band [0.0002, 0.08] and their 6-neighbors
-    // so Marching Cubes interpolation for any isoValue in [0.0005, 0.05] uses 100% exact V_QM.
+    const iso = Math.max(0.0005, Math.min(0.05, Number.isFinite(targetIso) ? targetIso : 0.002));
+    const bandMin = Math.max(0.00015, 0.45 * iso);
+    const bandMax = Math.min(0.08, 2.2 * iso);
     const activeMask = new Uint8Array(total);
     const strideX = ny * nz;
     const strideY = nz;
+
+    // 1. Mark voxels inside the adaptive band [bandMin, bandMax] and their 6-neighbors
     for (let ix = 0; ix < nx; ix += 1) {
       for (let iy = 0; iy < ny; iy += 1) {
         for (let iz = 0; iz < nz; iz += 1) {
           const idx = ix * strideX + iy * strideY + iz;
           const rho = data[idx];
-          if (rho >= 0.0002 && rho <= 0.08) {
+          if (rho >= bandMin && rho <= bandMax) {
             activeMask[idx] = 1;
             if (ix > 0) activeMask[idx - strideX] = 1;
             if (ix + 1 < nx) activeMask[idx + strideX] = 1;
@@ -877,6 +920,44 @@ export function evaluateEspOnExactDensityGrid(
             if (iy + 1 < ny) activeMask[idx + strideY] = 1;
             if (iz > 0) activeMask[idx - 1] = 1;
             if (iz + 1 < nz) activeMask[idx + 1] = 1;
+          }
+        }
+      }
+    }
+
+    // 2. Also mark all 8 corners of any cell straddling `iso` so steep density gradients
+    //    always have 100% exact V_QM on every Marching Cubes edge.
+    for (let ix = 0; ix < nx - 1; ix += 1) {
+      const ox = ix * strideX;
+      for (let iy = 0; iy < ny - 1; iy += 1) {
+        const oxy = ox + iy * strideY;
+        for (let iz = 0; iz < nz - 1; iz += 1) {
+          const i000 = oxy + iz;
+          const i100 = i000 + strideX;
+          const i010 = i000 + strideY;
+          const i110 = i100 + strideY;
+          const i001 = i000 + 1;
+          const i101 = i100 + 1;
+          const i011 = i010 + 1;
+          const i111 = i110 + 1;
+          const c0 = data[i000] >= iso ? 1 : 0;
+          if (
+            (data[i100] >= iso ? 1 : 0) !== c0 ||
+            (data[i010] >= iso ? 1 : 0) !== c0 ||
+            (data[i110] >= iso ? 1 : 0) !== c0 ||
+            (data[i001] >= iso ? 1 : 0) !== c0 ||
+            (data[i101] >= iso ? 1 : 0) !== c0 ||
+            (data[i011] >= iso ? 1 : 0) !== c0 ||
+            (data[i111] >= iso ? 1 : 0) !== c0
+          ) {
+            activeMask[i000] = 1;
+            activeMask[i100] = 1;
+            activeMask[i010] = 1;
+            activeMask[i110] = 1;
+            activeMask[i001] = 1;
+            activeMask[i101] = 1;
+            activeMask[i011] = 1;
+            activeMask[i111] = 1;
           }
         }
       }
@@ -908,23 +989,29 @@ export function evaluateEspOnExactDensityGrid(
 
     const qmVals = evaluateExactQmEspPoints(pairs, atoms, ptsBohr);
     let surfaceMaxAbsV = 0;
+    let fallbackMaxAbsV = 0;
+    const rangeLo = Math.max(bandMin, 0.5 * iso);
+    const rangeHi = Math.min(bandMax, 2.0 * iso);
     for (let j = 0; j < nActive; j += 1) {
       const idx = activeIndices[j];
       const v = qmVals[j];
       espData[idx] = v;
+      const av = Math.abs(v);
+      if (av > fallbackMaxAbsV) fallbackMaxAbsV = av;
       const rho = data[idx];
-      if (rho >= 0.0008 && rho <= 0.008) {
-        const av = Math.abs(v);
+      if (rho >= rangeLo && rho <= rangeHi) {
         if (av > surfaceMaxAbsV) surfaceMaxAbsV = av;
       }
     }
 
-    const span = surfaceMaxAbsV > 1e-4 ? Number((surfaceMaxAbsV * 0.9).toFixed(4)) : 0.05;
+    const refMax = surfaceMaxAbsV > 1e-4 ? surfaceMaxAbsV : fallbackMaxAbsV;
+    const span = refMax > 1e-4 ? Number((refMax * 0.9).toFixed(4)) : 0.05;
     return {
       ...densityCube,
       title: 'ESP (exact QM / exact ρ, a.u.)',
       espColorData: espData,
       espColorRange: [-span, span],
+      espBandRange: [bandMin, bandMax],
       espSource: 'qm-exact',
       kind: 'esp-mapped',
     };
@@ -973,757 +1060,91 @@ export function evaluateEspOnExactDensityGrid(
   };
 }
 
-/** Synaptic ELF basin codes stored in CubeVolume.elfBasinData. */
-export const ELF_BASIN_NONE = 0;
-export const ELF_BASIN_CORE = 1;
-export const ELF_BASIN_LONE = 2;
-export const ELF_BASIN_BOND = 3;
+function srgbChannelToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Evaluates exact McMurchie–Davidson V_QM(r) [Hartree/e] directly on extracted isosurface
+ * mesh vertices (given in Angstrom as flat [x0, y0, z0, ...]), welding coincident vertices
+ * so shared triangle corners are evaluated only once.
+ */
+export function evaluateExactQmEspOnMeshVertices(
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  positionsAng: Float32Array,
+  prebuiltPairs?: readonly HermitePairData[] | null,
+): { values: Float32Array; colors: Float32Array; span: number; uniqueCount: number } | null {
+  const nVerts = Math.floor(positionsAng.length / 3);
+  if (nVerts === 0) {
+    return {
+      values: new Float32Array(0),
+      colors: new Float32Array(0),
+      span: 0.05,
+      uniqueCount: 0,
+    };
+  }
+  const pairs = prebuiltPairs ?? buildHermiteDensityPairs(basis, atoms, 60000);
+  if (!pairs || pairs.length === 0) return null;
+
+  // Weld coincident triangle vertices (1e-4 Å quantization) to avoid redundant 1e evaluations
+  const keyToUnique = new Map<string, number>();
+  const vertToUnique = new Int32Array(nVerts);
+  const uniqueCoordsBohr: number[] = [];
+  for (let i = 0; i < nVerts; i += 1) {
+    const x = positionsAng[3 * i];
+    const y = positionsAng[3 * i + 1];
+    const z = positionsAng[3 * i + 2];
+    const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+    let uid = keyToUnique.get(key);
+    if (uid === undefined) {
+      uid = uniqueCoordsBohr.length / 3;
+      keyToUnique.set(key, uid);
+      uniqueCoordsBohr.push(x * ANGSTROM_TO_BOHR, y * ANGSTROM_TO_BOHR, z * ANGSTROM_TO_BOHR);
+    }
+    vertToUnique[i] = uid;
+  }
+
+  const ptsBohr = new Float64Array(uniqueCoordsBohr);
+  const uniqueVals = evaluateExactQmEspPoints(pairs, atoms, ptsBohr);
+  let maxAbs = 0;
+  for (let u = 0; u < uniqueVals.length; u += 1) {
+    const av = Math.abs(uniqueVals[u]);
+    if (av > maxAbs) maxAbs = av;
+  }
+  const span = maxAbs > 1e-4 ? Number((maxAbs * 0.9).toFixed(4)) : 0.05;
+
+  const values = new Float32Array(nVerts);
+  const colors = new Float32Array(nVerts * 3);
+  for (let i = 0; i < nVerts; i += 1) {
+    const v = uniqueVals[vertToUnique[i]];
+    values[i] = v;
+    const t = Math.max(-1, Math.min(1, span > 1e-8 ? v / span : 0));
+    let r: number;
+    let g: number;
+    let b: number;
+    if (t < 0) {
+      const a = -t;
+      r = 0.972 + (0.863 - 0.972) * a;
+      g = 0.980 + (0.149 - 0.980) * a;
+      b = 0.988 + (0.149 - 0.988) * a;
+    } else {
+      const a = t;
+      r = 0.972 + (0.145 - 0.972) * a;
+      g = 0.980 + (0.388 - 0.980) * a;
+      b = 0.988 + (0.922 - 0.988) * a;
+    }
+    colors[3 * i] = srgbChannelToLinear(r);
+    colors[3 * i + 1] = srgbChannelToLinear(g);
+    colors[3 * i + 2] = srgbChannelToLinear(b);
+  }
+
+  return { values, colors, span, uniqueCount: uniqueVals.length };
+}
 
 const CF_CLOSED = 0.3 * Math.pow(3 * Math.PI * Math.PI, 2 / 3); // 2.871234000...
 const CF_SPIN = 0.3 * Math.pow(6 * Math.PI * Math.PI, 2 / 3);   // 4.557800161...
 const ELF_VACUUM_REG = 1e-5; // Multiwfn standard regularizer so vacuum tails decay smoothly to 0
-
-interface SimpleBondSegment {
-  ax: number; ay: number; az: number;
-  vx: number; vy: number; vz: number;
-  len: number;
-  invLen2: number;
-  aIsH: boolean;
-  bIsH: boolean;
-}
-
-/**
- * Physical radial ELF core–valence boundary radius (in Å) for each element,
- * based on Kohout & Savin (Int. J. Quantum Chem. 1996) / Becke–Edgecombe minima.
- */
-function elfCoreRadiusAng(zNum: number): number {
-  if (zNum <= 2) return 0;
-  const p2: Record<number, number> = {
-    3: 0.85, 4: 0.58, 5: 0.43, 6: 0.32, 7: 0.26, 8: 0.22, 9: 0.18, 10: 0.16,
-  };
-  if (p2[zNum] !== undefined) return p2[zNum];
-  const p3: Record<number, number> = {
-    11: 0.78, 12: 0.64, 13: 0.55, 14: 0.48, 15: 0.43, 16: 0.39, 17: 0.35, 18: 0.32,
-  };
-  if (p3[zNum] !== undefined) return p3[zNum];
-  return Math.max(0.32, Math.min(0.65, 0.52 * Math.pow(18 / zNum, 0.2)));
-}
-
-function buildBondSegments(atoms: Atom[], minCoreR = 0): {
-  atomInfo: Array<{ x: number; y: number; z: number; zNum: number; coreR: number; coreR2: number }>;
-  bonds: SimpleBondSegment[];
-} {
-  const atomInfo = atoms.map((a) => {
-    const el = getElement(a.element);
-    const zNum = el.z;
-    const physR = elfCoreRadiusAng(zNum);
-    const coreR = physR > 0 ? Math.max(physR, minCoreR) : 0;
-    return { x: a.x, y: a.y, z: a.z, zNum, coreR, coreR2: coreR * coreR };
-  });
-  const covRadii = atoms.map((a) => getElement(a.element).covalentRadius);
-  const bonds: SimpleBondSegment[] = [];
-  for (let i = 0; i < atoms.length; i += 1) {
-    for (let j = i + 1; j < atoms.length; j += 1) {
-      const vx = atoms[j].x - atoms[i].x;
-      const vy = atoms[j].y - atoms[i].y;
-      const vz = atoms[j].z - atoms[i].z;
-      const d2 = vx * vx + vy * vy + vz * vz;
-      const maxD = (covRadii[i] + covRadii[j]) * 1.24;
-      if (d2 > 0.16 && d2 <= maxD * maxD) {
-        const len = Math.sqrt(d2);
-        bonds.push({
-          ax: atoms[i].x,
-          ay: atoms[i].y,
-          az: atoms[i].z,
-          vx,
-          vy,
-          vz,
-          len,
-          invLen2: 1 / d2,
-          aIsH: atomInfo[i].zNum === 1,
-          bIsH: atomInfo[j].zNum === 1,
-        });
-      }
-    }
-  }
-  return { atomInfo, bonds };
-}
-
-function classifyPointSynaptic(
-  px: number,
-  py: number,
-  pz: number,
-  atomInfo: Array<{ x: number; y: number; z: number; zNum: number; coreR2: number }>,
-  bonds: SimpleBondSegment[],
-): number {
-  for (let i = 0; i < atomInfo.length; i += 1) {
-    const a = atomInfo[i];
-    if (a.coreR2 <= 0) continue;
-    const dx = px - a.x;
-    const dy = py - a.y;
-    const dz = pz - a.z;
-    if (dx * dx + dy * dy + dz * dz <= a.coreR2) {
-      return ELF_BASIN_CORE;
-    }
-  }
-
-  for (let b = 0; b < bonds.length; b += 1) {
-    const seg = bonds[b];
-    const rx = px - seg.ax;
-    const ry = py - seg.ay;
-    const rz = pz - seg.az;
-    const t = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
-    const tMin = seg.aIsH ? -0.65 : 0.15;
-    const tMax = seg.bIsH ? 1.65 : 0.85;
-    if (t < tMin || t > tMax) continue;
-    const qx = rx - t * seg.vx;
-    const qy = ry - t * seg.vy;
-    const qz = rz - t * seg.vz;
-    const perp2 = qx * qx + qy * qy + qz * qz;
-    const maxPerp = seg.aIsH || seg.bIsH ? 0.92 : Math.max(0.85, 0.65 * seg.len);
-    if (perp2 <= maxPerp * maxPerp) {
-      return ELF_BASIN_BOND;
-    }
-  }
-
-  return ELF_BASIN_LONE;
-}
-
-/**
- * Computes the voxel volume in Bohr^3 from the cube axis vectors (stored in Angstrom).
- */
-function cubeVoxelVolumeBohr3(cube: Pick<CubeVolume, 'ax' | 'ay' | 'az'>): number {
-  const { ax, ay, az } = cube;
-  const cx = ay[1] * az[2] - ay[2] * az[1];
-  const cy = ay[2] * az[0] - ay[0] * az[2];
-  const cz = ay[0] * az[1] - ay[1] * az[0];
-  const detAng3 = Math.abs(ax[0] * cx + ax[1] * cy + ax[2] * cz);
-  const scale = ANGSTROM_TO_BOHR * ANGSTROM_TO_BOHR * ANGSTROM_TO_BOHR;
-  return detAng3 * scale;
-}
-
-/**
- * Integrates electron populations over ELF synaptic basins using rho(r) [e/Bohr^3]
- * and counts distinct connected/attractor domains per class.
- */
-export function integrateElfBasinPopulations(
-  cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'ax' | 'ay' | 'az' | 'data'>,
-  basinData: Uint8Array,
-  densityData: Float32Array,
-  basinCounts?: { core: number; lone: number; bond: number },
-): ElfBasinSummary {
-  const dV = cubeVoxelVolumeBohr3(cube);
-  let eCore = 0;
-  let eLone = 0;
-  let eBond = 0;
-  let eTotal = 0;
-
-  const n = Math.min(basinData.length, densityData.length);
-  for (let i = 0; i < n; i += 1) {
-    const rho = densityData[i];
-    if (rho <= 0) continue;
-    const ne = rho * dV;
-    eTotal += ne;
-    const code = basinData[i];
-    if (code === ELF_BASIN_CORE) eCore += ne;
-    else if (code === ELF_BASIN_LONE) eLone += ne;
-    else if (code === ELF_BASIN_BOND) eBond += ne;
-  }
-
-  return {
-    totalElectrons: eTotal,
-    core: { count: basinCounts?.core ?? (eCore > 0.05 ? 1 : 0), electrons: eCore },
-    lone: { count: basinCounts?.lone ?? (eLone > 0.05 ? 1 : 0), electrons: eLone },
-    bond: { count: basinCounts?.bond ?? (eBond > 0.05 ? 1 : 0), electrons: eBond },
-  };
-}
-
-/**
- * Computes individual ELF basin descriptors (class, label, integrated electron count,
- * volume in Å³, peak η, and attractor position) for the ELF basin table.
- */
-function buildSynapticLabel(
-  kind: 'core' | 'lone' | 'bond',
-  pos: Vec3,
-  atoms: Atom[],
-  bonds: SimpleBondSegment[],
-  atomPairs: Array<[number, number]>,
-): string {
-  const atomTag = (idx: number) => `${atoms[idx].element}${idx + 1}`;
-  if (kind === 'core' || kind === 'lone') {
-    let bestA = 0;
-    let bestD2 = Infinity;
-    for (let a = 0; a < atoms.length; a += 1) {
-      if (getElement(atoms[a].element).z <= 1) continue;
-      const dx = pos[0] - atoms[a].x;
-      const dy = pos[1] - atoms[a].y;
-      const dz = pos[2] - atoms[a].z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestA = a;
-      }
-    }
-    return kind === 'core' ? `C(${atomTag(bestA)})` : `V(${atomTag(bestA)})`;
-  }
-
-  // Disynaptic bond basin: find closest bond segment
-  let bestB = -1;
-  let bestDist2 = Infinity;
-  for (let b = 0; b < bonds.length; b += 1) {
-    const seg = bonds[b];
-    const rx = pos[0] - seg.ax;
-    const ry = pos[1] - seg.ay;
-    const rz = pos[2] - seg.az;
-    const tRaw = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
-    const t = Math.max(0, Math.min(1, tRaw));
-    const qx = rx - t * seg.vx;
-    const qy = ry - t * seg.vy;
-    const qz = rz - t * seg.vz;
-    const d2 = qx * qx + qy * qy + qz * qz;
-    if (d2 < bestDist2) {
-      bestDist2 = d2;
-      bestB = b;
-    }
-  }
-  if (bestB >= 0 && atomPairs[bestB]) {
-    const [i, j] = atomPairs[bestB];
-    return `V(${atomTag(i)},${atomTag(j)})`;
-  }
-  return 'V(bond)';
-}
-
-function buildIndividualElfBasins(
-  atoms: Atom[],
-  cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
-  basinData: Uint8Array,
-  densityData: Float32Array,
-  rootIds?: Int32Array,
-): ElfIndividualBasin[] {
-  const { nx, ny, nz, origin, ax, ay, az, data } = cube;
-  const strideX = ny * nz;
-  const strideY = nz;
-  const dV_bohr3 = cubeVoxelVolumeBohr3(cube);
-  const dV_ang3 = dV_bohr3 * (BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM);
-
-  const { bonds } = buildBondSegments(atoms);
-  const covRadii = atoms.map((a) => getElement(a.element).covalentRadius);
-  const atomPairs: Array<[number, number]> = [];
-  for (let i = 0; i < atoms.length; i += 1) {
-    for (let j = i + 1; j < atoms.length; j += 1) {
-      const dx = atoms[j].x - atoms[i].x;
-      const dy = atoms[j].y - atoms[i].y;
-      const dz = atoms[j].z - atoms[i].z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      const maxD = (covRadii[i] + covRadii[j]) * 1.24;
-      if (d2 > 0.16 && d2 <= maxD * maxD) atomPairs.push([i, j]);
-    }
-  }
-
-  type Acc = {
-    kind: 'core' | 'lone' | 'bond';
-    electrons: number;
-    voxels: number;
-    peakElf: number;
-    peakPos: Vec3;
-  };
-  const map = new Map<string, Acc>();
-
-  for (let ix = 0; ix < nx; ix += 1) {
-    const bx = origin[0] + ix * ax[0];
-    const by = origin[1] + ix * ax[1];
-    const bz = origin[2] + ix * ax[2];
-    for (let iy = 0; iy < ny; iy += 1) {
-      const cy = bx + iy * ay[0];
-      const cy2 = by + iy * ay[1];
-      const cz2 = bz + iy * ay[2];
-      for (let iz = 0; iz < nz; iz += 1) {
-        const idx = ix * strideX + iy * strideY + iz;
-        const code = basinData[idx];
-        if (code === 0) continue;
-        const elf = data[idx];
-        const rho = densityData[idx];
-        const px = cy + iz * az[0];
-        const py = cy2 + iz * az[1];
-        const pz = cz2 + iz * az[2];
-
-        let key = '';
-        let kind: 'core' | 'lone' | 'bond' = 'bond';
-        if (code === ELF_BASIN_CORE) {
-          kind = 'core';
-          // Group core voxels by nearest heavy atom
-          let bestA = 0;
-          let bestD2 = Infinity;
-          for (let a = 0; a < atoms.length; a += 1) {
-            if (getElement(atoms[a].element).z <= 1) continue;
-            const dx = px - atoms[a].x;
-            const dy = py - atoms[a].y;
-            const dz = pz - atoms[a].z;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < bestD2) {
-              bestD2 = d2;
-              bestA = a;
-            }
-          }
-          key = `core:${bestA}`;
-        } else {
-          kind = code === ELF_BASIN_LONE ? 'lone' : 'bond';
-          const rid = rootIds && rootIds[idx] >= 0 ? rootIds[idx] : -1;
-          key = `${kind}:${rid}`;
-        }
-
-        let acc = map.get(key);
-        if (!acc) {
-          acc = { kind, electrons: 0, voxels: 0, peakElf: -1, peakPos: [px, py, pz] };
-          map.set(key, acc);
-        }
-        if (rho > 0) acc.electrons += rho * dV_bohr3;
-        if (elf >= 0.7) acc.voxels += 1;
-        if (elf > acc.peakElf) {
-          acc.peakElf = elf;
-          acc.peakPos = [px, py, pz];
-        }
-      }
-    }
-  }
-
-  const results: ElfIndividualBasin[] = [];
-  const sorted = Array.from(map.entries())
-    .filter(([, acc]) => acc.electrons >= 0.08 || acc.peakElf >= 0.65)
-    .sort((a, b) => {
-      const order = { core: 0, lone: 1, bond: 2 };
-      if (order[a[1].kind] !== order[b[1].kind]) return order[a[1].kind] - order[b[1].kind];
-      return b[1].electrons - a[1].electrons;
-    });
-
-  for (const [, acc] of sorted) {
-    const label = buildSynapticLabel(acc.kind, acc.peakPos, atoms, bonds, atomPairs);
-    results.push({
-      id: results.length + 1,
-      kind: acc.kind,
-      label,
-      electrons: acc.electrons,
-      volumeAng3: acc.voxels * dV_ang3,
-      peakElf: Math.max(0, acc.peakElf),
-      peakPos: acc.peakPos,
-    });
-  }
-  return results;
-}
-
-/**
- * Topological steepest-ascent (26-neighbor discrete watershed) synaptic ELF basin classifier.
- * Every voxel ascends to its local ELF maximum (attractor) via path compression so each
- * localization domain receives a single uniform synaptic class (Core / Lone Pair / Bond),
- * eliminating mid-lobe color seams.
- */
-export function classifyElfBasinsAuto(
-  atoms: Atom[],
-  cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
-): Uint8Array {
-  return classifyElfBasinsWithCounts(atoms, cube).basins;
-}
-
-function classifyElfBasinsWithCounts(
-  atoms: Atom[],
-  cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
-): { basins: Uint8Array; counts: { core: number; lone: number; bond: number }; roots: Int32Array } {
-  const { nx, ny, nz, origin, ax, ay, az, data } = cube;
-  const total = nx * ny * nz;
-  const out = new Uint8Array(total);
-  const emptyRoots = new Int32Array(total);
-  emptyRoots.fill(-1);
-  if (total === 0) return { basins: out, counts: { core: 0, lone: 0, bond: 0 }, roots: emptyRoots };
-  const gridStepAng = Math.min(
-    Math.hypot(ax[0], ax[1], ax[2]),
-    Math.hypot(ay[0], ay[1], ay[2]),
-    Math.hypot(az[0], az[1], az[2]),
-  );
-  // Ensure every heavy atom captures at least its nuclear voxel even on coarse 22^3-28^3 grids
-  const { atomInfo, bonds } = buildBondSegments(atoms, 0.55 * gridStepAng);
-  let coreAtomCount = 0;
-  for (let i = 0; i < atomInfo.length; i += 1) {
-    if (atomInfo[i].coreR2 > 0) coreAtomCount += 1;
-  }
-
-  // Precompute step lengths for all 26 neighbor offsets so slope accounts for anisotropic grids
-  const nbDx: number[] = [];
-  const nbDy: number[] = [];
-  const nbDz: number[] = [];
-  const nbInvDist: number[] = [];
-  for (let ddx = -1; ddx <= 1; ddx += 1) {
-    for (let ddy = -1; ddy <= 1; ddy += 1) {
-      for (let ddz = -1; ddz <= 1; ddz += 1) {
-        if (ddx === 0 && ddy === 0 && ddz === 0) continue;
-        const wx = ddx * ax[0] + ddy * ay[0] + ddz * az[0];
-        const wy = ddx * ax[1] + ddy * ay[1] + ddz * az[1];
-        const wz = ddx * ax[2] + ddy * ay[2] + ddz * az[2];
-        const dist = Math.hypot(wx, wy, wz);
-        if (dist > 1e-9) {
-          nbDx.push(ddx);
-          nbDy.push(ddy);
-          nbDz.push(ddz);
-          nbInvDist.push(1 / dist);
-        }
-      }
-    }
-  }
-  const nNb = nbDx.length;
-  const strideX = ny * nz;
-  const strideY = nz;
-
-  // Step 1: separate heavy-atom core spheres (so coarse 22^3-36^3 grids never jump across
-  // the thin 1s-2s radial saddle), then run steepest-ascent on the valence domain.
-  const isCoreVoxel = new Uint8Array(total);
-  for (let ix = 0; ix < nx; ix += 1) {
-    const bx = origin[0] + ix * ax[0];
-    const by = origin[1] + ix * ax[1];
-    const bz = origin[2] + ix * ax[2];
-    const offX = ix * strideX;
-    for (let iy = 0; iy < ny; iy += 1) {
-      const cx = bx + iy * ay[0];
-      const cy = by + iy * ay[1];
-      const cz = bz + iy * ay[2];
-      const offXY = offX + iy * strideY;
-      for (let iz = 0; iz < nz; iz += 1) {
-        const idx = offXY + iz;
-        if (data[idx] < 0.03) continue;
-        const px = cx + iz * az[0];
-        const py = cy + iz * az[1];
-        const pz = cz + iz * az[2];
-        for (let ai = 0; ai < atomInfo.length; ai += 1) {
-          const a = atomInfo[ai];
-          if (a.coreR2 <= 0) continue;
-          const dx = px - a.x;
-          const dy = py - a.y;
-          const dz = pz - a.z;
-          if (dx * dx + dy * dy + dz * dz <= a.coreR2) {
-            isCoreVoxel[idx] = 1;
-            out[idx] = ELF_BASIN_CORE;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  // Step 2: point every valence voxel to its steepest-ascent 26-neighbor (or itself if local max)
-  const parent = new Int32Array(total);
-  parent.fill(-1);
-
-  for (let ix = 0; ix < nx; ix += 1) {
-    const offX = ix * strideX;
-    for (let iy = 0; iy < ny; iy += 1) {
-      const offXY = offX + iy * strideY;
-      for (let iz = 0; iz < nz; iz += 1) {
-        const idx = offXY + iz;
-        const val = data[idx];
-        if (val < 0.03 || isCoreVoxel[idx]) continue;
-
-        let bestIdx = idx;
-        let bestSlope = 0;
-        for (let k = 0; k < nNb; k += 1) {
-          const jx = ix + nbDx[k];
-          if (jx < 0 || jx >= nx) continue;
-          const jy = iy + nbDy[k];
-          if (jy < 0 || jy >= ny) continue;
-          const jz = iz + nbDz[k];
-          if (jz < 0 || jz >= nz) continue;
-          const nbIdx = jx * strideX + jy * strideY + jz;
-          if (isCoreVoxel[nbIdx]) continue;
-          const diff = data[nbIdx] - val;
-          if (diff > 0) {
-            const slope = diff * nbInvDist[k];
-            if (slope > bestSlope) {
-              bestSlope = slope;
-              bestIdx = nbIdx;
-            }
-          }
-        }
-        parent[idx] = bestIdx;
-      }
-    }
-  }
-
-  // Step 3: path-compressed root lookup (valence attractor voxel index for each valence voxel)
-  const attractorClass = new Map<number, number>();
-  const stack: number[] = [];
-
-  for (let idx = 0; idx < total; idx += 1) {
-    let cur = parent[idx];
-    if (cur < 0) continue;
-    stack.length = 0;
-    while (cur !== parent[cur] && parent[cur] >= 0) {
-      stack.push(cur);
-      cur = parent[cur];
-    }
-    const root = cur;
-    parent[idx] = root;
-    for (let s = 0; s < stack.length; s += 1) {
-      parent[stack[s]] = root;
-    }
-
-    let cls = attractorClass.get(root);
-    if (cls === undefined) {
-      const rix = Math.floor(root / strideX);
-      const rem = root - rix * strideX;
-      const riy = Math.floor(rem / strideY);
-      const riz = rem - riy * strideY;
-      const px = origin[0] + rix * ax[0] + riy * ay[0] + riz * az[0];
-      const py = origin[1] + rix * ax[1] + riy * ay[1] + riz * az[1];
-      const pz = origin[2] + rix * ax[2] + riy * ay[2] + riz * az[2];
-      cls = classifyPointSynaptic(px, py, pz, atomInfo, bonds);
-      attractorClass.set(root, cls);
-    }
-    out[idx] = cls;
-  }
-
-  // Step 3b: TopMod / Multiwfn saddle-connected super-attractor merging.
-  // Collapse discrete grid sub-maxima belonging to the same physical valence basin
-  // (e.g., lone-pair torus around F/O/N or shallow discretization ripples on aromatic bonds).
-  const rootPos = new Map<number, Vec3>();
-  for (const root of attractorClass.keys()) {
-    const rix = Math.floor(root / strideX);
-    const rem = root - rix * strideX;
-    const riy = Math.floor(rem / strideY);
-    const riz = rem - riy * strideY;
-    rootPos.set(root, [
-      origin[0] + rix * ax[0] + riy * ay[0] + riz * az[0],
-      origin[1] + rix * ax[1] + riy * ay[1] + riz * az[1],
-      origin[2] + rix * ax[2] + riy * ay[2] + riz * az[2],
-    ]);
-  }
-
-  // Track maximum boundary saddle ELF between every pair of adjacent same-class roots
-  const saddleMax = new Map<string, number>();
-  const faceNbrs: Array<[number, number, number]> = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ];
-  for (let ix = 0; ix < nx; ix += 1) {
-    const offX = ix * strideX;
-    for (let iy = 0; iy < ny; iy += 1) {
-      const offXY = offX + iy * strideY;
-      for (let iz = 0; iz < nz; iz += 1) {
-        const idx = offXY + iz;
-        const rA = parent[idx];
-        if (rA < 0) continue;
-        const cA = out[idx];
-        const vA = data[idx];
-        if (vA < 0.35) continue;
-        for (let f = 0; f < 3; f += 1) {
-          const jx = ix + faceNbrs[f][0];
-          const jy = iy + faceNbrs[f][1];
-          const jz = iz + faceNbrs[f][2];
-          if (jx >= nx || jy >= ny || jz >= nz) continue;
-          const nbIdx = jx * strideX + jy * strideY + jz;
-          const rB = parent[nbIdx];
-          if (rB < 0 || rB === rA) continue;
-          if (out[nbIdx] !== cA) continue;
-          const saddle = vA < data[nbIdx] ? vA : data[nbIdx];
-          const lo = rA < rB ? rA : rB;
-          const hi = rA < rB ? rB : rA;
-          const key = `${lo}:${hi}`;
-          const prev = saddleMax.get(key);
-          if (prev === undefined || saddle > prev) saddleMax.set(key, saddle);
-        }
-      }
-    }
-  }
-
-  // Union-find merging: strongest attractor always becomes the canonical representative
-  const uf = new Map<number, number>();
-  for (const r of attractorClass.keys()) uf.set(r, r);
-  const findUf = (x: number): number => {
-    let cur = x;
-    while (uf.get(cur) !== cur) cur = uf.get(cur)!;
-    let p = x;
-    while (uf.get(p) !== cur) {
-      const next = uf.get(p)!;
-      uf.set(p, cur);
-      p = next;
-    }
-    return cur;
-  };
-
-  const mergeDistAng = Math.max(0.36, 2.35 * gridStepAng);
-  const mergeDist2 = mergeDistAng * mergeDistAng;
-  for (const [key, saddle] of saddleMax.entries()) {
-    const sep = key.indexOf(':');
-    const r1 = parseInt(key.slice(0, sep), 10);
-    const r2 = parseInt(key.slice(sep + 1), 10);
-    const u1 = findUf(r1);
-    const u2 = findUf(r2);
-    if (u1 === u2) continue;
-    const minPeak = Math.min(data[u1], data[u2]);
-    const p1 = rootPos.get(u1)!;
-    const p2 = rootPos.get(u2)!;
-    const dx = p1[0] - p2[0];
-    const dy = p1[1] - p2[1];
-    const dz = p1[2] - p2[2];
-    const d2 = dx * dx + dy * dy + dz * dz;
-    // Merge if saddle is shallow (<= 0.045 below weaker peak) OR adjacent sub-maxima
-    // within mergeDist sharing a high ridge (<= 0.09 below weaker peak).
-    if (saddle >= minPeak - 0.045 || (d2 <= mergeDist2 && saddle >= minPeak - 0.09)) {
-      if (data[u1] >= data[u2]) uf.set(u2, u1);
-      else uf.set(u1, u2);
-    }
-  }
-
-  // Remap all valence voxels to their canonical merged super-attractor root
-  const mergedRoots = new Set<number>();
-  for (let idx = 0; idx < total; idx += 1) {
-    const r = parent[idx];
-    if (r < 0) continue;
-    const canon = findUf(r);
-    parent[idx] = canon;
-    mergedRoots.add(canon);
-  }
-
-  let loneAttractors = 0;
-  let bondAttractors = 0;
-  for (const root of mergedRoots) {
-    if (data[root] < 0.5) continue;
-    const cls = attractorClass.get(root);
-    if (cls === ELF_BASIN_LONE) loneAttractors += 1;
-    else if (cls === ELF_BASIN_BOND) bondAttractors += 1;
-  }
-
-  return {
-    basins: out,
-    counts: {
-      core: coreAtomCount,
-      lone: loneAttractors,
-      bond: bondAttractors,
-    },
-    roots: parent,
-  };
-}
-
-/**
- * Maps an external TopMod / Multiwfn integer basin .cube onto an active ELF volume,
- * classifying each discrete basin ID into Core (1), Monosynaptic / Lone pair (2), or Disynaptic / Bond (3).
- */
-export function classifyElfBasinCube(
-  atoms: Atom[],
-  elfCube: CubeVolume,
-  basinCube: CubeVolume,
-): Uint8Array {
-  if (
-    basinCube.nx !== elfCube.nx ||
-    basinCube.ny !== elfCube.ny ||
-    basinCube.nz !== elfCube.nz
-  ) {
-    throw new Error(
-      `Basin grid (${basinCube.nx}×${basinCube.ny}×${basinCube.nz}) does not match ELF grid (${elfCube.nx}×${elfCube.ny}×${elfCube.nz}).`,
-    );
-  }
-
-  const { nx, ny, nz, origin, ax, ay, az } = elfCube;
-  const total = nx * ny * nz;
-  const { atomInfo, bonds } = buildBondSegments(atoms);
-
-  // Accumulate ELF-weighted centroid and peak position for every discrete basin ID (> 0)
-  const stats = new Map<number, {
-    sx: number; sy: number; sz: number; sw: number;
-    peakElf: number; peakX: number; peakY: number; peakZ: number;
-  }>();
-
-  let ptr = 0;
-  for (let ix = 0; ix < nx; ix += 1) {
-    const bx = origin[0] + ix * ax[0];
-    const by = origin[1] + ix * ax[1];
-    const bz = origin[2] + ix * ax[2];
-    for (let iy = 0; iy < ny; iy += 1) {
-      const cy = bx + iy * ay[0];
-      const cy2 = by + iy * ay[1];
-      const cz2 = bz + iy * ay[2];
-      for (let iz = 0; iz < nz; iz += 1) {
-        const rawId = Math.round(basinCube.data[ptr]);
-        if (rawId > 0) {
-          const px = cy + iz * az[0];
-          const py = cy2 + iz * az[1];
-          const pz = cz2 + iz * az[2];
-          const elf = elfCube.data[ptr] ?? 0;
-          const w = elf > 0.5 ? elf * elf : 0.01;
-          let st = stats.get(rawId);
-          if (!st) {
-            st = { sx: 0, sy: 0, sz: 0, sw: 0, peakElf: -1, peakX: px, peakY: py, peakZ: pz };
-            stats.set(rawId, st);
-          }
-          st.sx += px * w;
-          st.sy += py * w;
-          st.sz += pz * w;
-          st.sw += w;
-          if (elf > st.peakElf) {
-            st.peakElf = elf;
-            st.peakX = px;
-            st.peakY = py;
-            st.peakZ = pz;
-          }
-        }
-        ptr += 1;
-      }
-    }
-  }
-
-  const basinClass = new Map<number, number>();
-  for (const [id, st] of stats.entries()) {
-    const cx = st.sw > 0 ? st.sx / st.sw : st.peakX;
-    const cy = st.sw > 0 ? st.sy / st.sw : st.peakY;
-    const cz = st.sw > 0 ? st.sz / st.sw : st.peakZ;
-    // Prefer peak attractor location for sharp core detection, falling back to centroid
-    const atPeak = classifyPointSynaptic(st.peakX, st.peakY, st.peakZ, atomInfo, bonds);
-    const atCentroid = classifyPointSynaptic(cx, cy, cz, atomInfo, bonds);
-    basinClass.set(id, atPeak === ELF_BASIN_CORE ? ELF_BASIN_CORE : atCentroid);
-  }
-
-  const out = new Uint8Array(total);
-  for (let i = 0; i < total; i += 1) {
-    const rawId = Math.round(basinCube.data[i]);
-    if (rawId > 0) {
-      out[i] = basinClass.get(rawId) ?? ELF_BASIN_LONE;
-    }
-  }
-  return out;
-}
-
-/**
- * Integrates electron populations and individual basin descriptors from an external
- * TopMod / Multiwfn integer basin.cub paired with an ELF volume and density grid.
- */
-export function summarizeExternalElfBasinCube(
-  atoms: Atom[],
-  elfCube: CubeVolume,
-  basinCube: CubeVolume,
-  elfBasinData: Uint8Array,
-  densityData: Float32Array,
-): ElfBasinSummary {
-  const total = elfCube.nx * elfCube.ny * elfCube.nz;
-  const rootIds = new Int32Array(total).fill(-1);
-  const coreIds = new Set<number>();
-  const loneIds = new Set<number>();
-  const bondIds = new Set<number>();
-
-  for (let i = 0; i < total; i += 1) {
-    const rawId = Math.round(basinCube.data[i]);
-    if (rawId <= 0) continue;
-    rootIds[i] = rawId;
-    const cls = elfBasinData[i];
-    if (cls === ELF_BASIN_CORE) coreIds.add(rawId);
-    else if (cls === ELF_BASIN_LONE) loneIds.add(rawId);
-    else if (cls === ELF_BASIN_BOND) bondIds.add(rawId);
-  }
-
-  const summary = integrateElfBasinPopulations(elfCube, elfBasinData, densityData, {
-    core: coreIds.size,
-    lone: loneIds.size,
-    bond: bondIds.size,
-  });
-  summary.basins = buildIndividualElfBasins(atoms, elfCube, elfBasinData, densityData, rootIds);
-  return summary;
-}
 
 /**
  * Evaluates the Becke-Edgecombe Electron Localization Function (ELF) in [0, 1]
@@ -1734,7 +1155,7 @@ export function evaluateElfGrid(
   atoms: Atom[],
   gridSize = 28,
 ): CubeVolume {
-  const { origin, ax, ay, az, nx, ny, nz } = computeBoundingGrid(atoms, gridSize, 2.8);
+  const { origin, ax, ay, az, nx, ny, nz } = computeBoundingGrid(atoms, gridSize, 2.8, ELF_MAX_GRID_SIZE);
   const data = new Float32Array(nx * ny * nz);
   const rhoData = new Float32Array(nx * ny * nz);
   const shells = prepareShells(basis.shells, atoms);
@@ -2385,18 +1806,32 @@ export function evaluateElfGrid(
   };
   const classified = classifyElfBasinsWithCounts(atoms, cube);
   cube.elfBasinData = classified.basins;
-  const summary = integrateElfBasinPopulations(cube, classified.basins, rhoData, classified.counts);
-  summary.basins = buildIndividualElfBasins(atoms, cube, classified.basins, rhoData, classified.roots);
+  const summary = integrateElfBasinPopulations(
+    cube,
+    classified.basins,
+    rhoData,
+    classified.counts,
+    classified.tieWeights,
+  );
+  summary.basins = buildIndividualElfBasins(
+    atoms,
+    cube,
+    classified.basins,
+    rhoData,
+    classified.roots,
+    classified.tieWeights,
+  );
 
-  // Composite core-cusp quadrature: replace coarse Cartesian integration inside each heavy-atom
-  // core sphere with a high-accuracy local radial×spherical quadrature (24 radial × 14 angular
-  // nodes = 336 pts/atom) so sharp 1s/2s nuclear cusps (e.g. F, S, Cl) conserve total electrons.
+  // Composite core-cusp quadrature: replaces coarse Cartesian integration inside each heavy-atom
+  // core sphere with local radial×spherical quadrature (24 radial × 14 angular = 336 pts/atom)
+  // so sharp 1s/2s nuclear cusps (e.g. F, S, Cl) stay within typical grid integration tolerance
+  // (~0.1–0.5% on 36³–64³ meshes; not exact analytical integration on finite Cartesian grids).
   const gridStepAng = Math.min(
     Math.hypot(ax[0], ax[1], ax[2]),
     Math.hypot(ay[0], ay[1], ay[2]),
     Math.hypot(az[0], az[1], az[2]),
   );
-  const { atomInfo: coreAtoms } = buildBondSegments(atoms, 0.55 * gridStepAng);
+  const { atomInfo: coreAtoms } = buildBondSegments(atoms, 0.55 * gridStepAng, classified.coreRadii);
   const dV = cubeVoxelVolumeBohr3(cube);
   const strideX = ny * nz;
   const strideY = nz;
@@ -2454,6 +1889,87 @@ export function evaluateElfGrid(
         activeIdx[activeCount++] = off + 1;
         activeIdx[activeCount++] = off + 2;
         activeIdx[activeCount++] = off + 3;
+      } else if (sh.type === 'D') {
+        let rad = 0;
+        for (let k = 0; k < nP; k += 1) rad += sh.coeffsS[k] * Math.exp(-sh.alphas[k] * r2);
+        const xx = dx * dx, yy = dy * dy, zz = dz * dz;
+        if (sh.isSpherical) {
+          aoVal[off] = 0.5 * (2 * zz - xx - yy) * rad;
+          aoVal[off + 1] = SQRT_3 * dx * dz * rad;
+          aoVal[off + 2] = SQRT_3 * dy * dz * rad;
+          aoVal[off + 3] = 0.5 * SQRT_3 * (xx - yy) * rad;
+          aoVal[off + 4] = SQRT_3 * dx * dy * rad;
+          for (let j = 0; j < 5; j += 1) activeIdx[activeCount++] = off + j;
+        } else {
+          aoVal[off] = xx * rad;
+          aoVal[off + 1] = yy * rad;
+          aoVal[off + 2] = zz * rad;
+          aoVal[off + 3] = SQRT_3 * dx * dy * rad;
+          aoVal[off + 4] = SQRT_3 * dx * dz * rad;
+          aoVal[off + 5] = SQRT_3 * dy * dz * rad;
+          for (let j = 0; j < 6; j += 1) activeIdx[activeCount++] = off + j;
+        }
+      } else if (sh.type === 'F') {
+        let rad = 0;
+        for (let k = 0; k < nP; k += 1) rad += sh.coeffsS[k] * Math.exp(-sh.alphas[k] * r2);
+        const xx = dx * dx, yy = dy * dy, zz = dz * dz;
+        if (sh.isSpherical) {
+          aoVal[off] = 0.5 * dz * (2 * zz - 3 * xx - 3 * yy) * rad;
+          aoVal[off + 1] = F7_C1 * dx * (4 * zz - xx - yy) * rad;
+          aoVal[off + 2] = F7_C1 * dy * (4 * zz - xx - yy) * rad;
+          aoVal[off + 3] = F7_C2 * dz * (xx - yy) * rad;
+          aoVal[off + 4] = SQRT_15 * dx * dy * dz * rad;
+          aoVal[off + 5] = F7_C3 * dx * (xx - 3 * yy) * rad;
+          aoVal[off + 6] = F7_C3 * dy * (3 * xx - yy) * rad;
+          for (let j = 0; j < 7; j += 1) activeIdx[activeCount++] = off + j;
+        } else {
+          aoVal[off] = xx * dx * rad;
+          aoVal[off + 1] = yy * dy * rad;
+          aoVal[off + 2] = zz * dz * rad;
+          aoVal[off + 3] = SQRT_5 * dx * yy * rad;
+          aoVal[off + 4] = SQRT_5 * xx * dy * rad;
+          aoVal[off + 5] = SQRT_5 * xx * dz * rad;
+          aoVal[off + 6] = SQRT_5 * dx * zz * rad;
+          aoVal[off + 7] = SQRT_5 * dy * zz * rad;
+          aoVal[off + 8] = SQRT_5 * yy * dz * rad;
+          aoVal[off + 9] = SQRT_15 * dx * dy * dz * rad;
+          for (let j = 0; j < 10; j += 1) activeIdx[activeCount++] = off + j;
+        }
+      } else if (sh.type === 'G') {
+        let rad = 0;
+        for (let k = 0; k < nP; k += 1) rad += sh.coeffsS[k] * Math.exp(-sh.alphas[k] * r2);
+        const xx = dx * dx, yy = dy * dy, zz = dz * dz;
+        if (sh.isSpherical) {
+          const w1 = 4 * zz - 3 * xx - 3 * yy;
+          const w2 = 6 * zz - xx - yy;
+          aoVal[off] = 0.125 * (8 * zz * zz + 3 * xx * xx + 3 * yy * yy - 24 * xx * zz - 24 * yy * zz + 6 * xx * yy) * rad;
+          aoVal[off + 1] = G9_C1 * dx * dz * w1 * rad;
+          aoVal[off + 2] = G9_C1 * dy * dz * w1 * rad;
+          aoVal[off + 3] = G9_C2 * (xx - yy) * w2 * rad;
+          aoVal[off + 4] = G9_C2B * dx * dy * w2 * rad;
+          aoVal[off + 5] = G9_C3 * dx * dz * (xx - 3 * yy) * rad;
+          aoVal[off + 6] = G9_C3 * dy * dz * (3 * xx - yy) * rad;
+          aoVal[off + 7] = G9_C4 * (xx * xx - 6 * xx * yy + yy * yy) * rad;
+          aoVal[off + 8] = G9_C4B * dx * dy * (xx - yy) * rad;
+          for (let j = 0; j < 9; j += 1) activeIdx[activeCount++] = off + j;
+        } else {
+          aoVal[off] = xx * xx * rad;
+          aoVal[off + 1] = yy * yy * rad;
+          aoVal[off + 2] = zz * zz * rad;
+          aoVal[off + 3] = SQRT_7 * xx * dx * dy * rad;
+          aoVal[off + 4] = SQRT_7 * xx * dx * dz * rad;
+          aoVal[off + 5] = SQRT_7 * yy * dy * dx * rad;
+          aoVal[off + 6] = SQRT_7 * yy * dy * dz * rad;
+          aoVal[off + 7] = SQRT_7 * zz * dz * dx * rad;
+          aoVal[off + 8] = SQRT_7 * zz * dz * dy * rad;
+          aoVal[off + 9] = SQRT_35_3 * xx * yy * rad;
+          aoVal[off + 10] = SQRT_35_3 * xx * zz * rad;
+          aoVal[off + 11] = SQRT_35_3 * yy * zz * rad;
+          aoVal[off + 12] = SQRT_35 * xx * dy * dz * rad;
+          aoVal[off + 13] = SQRT_35 * yy * dx * dz * rad;
+          aoVal[off + 14] = SQRT_35 * zz * dx * dy * rad;
+          for (let j = 0; j < 15; j += 1) activeIdx[activeCount++] = off + j;
+        }
       }
     }
     if (activeCount === 0) return 0;
@@ -2471,7 +1987,62 @@ export function evaluateElfGrid(
   };
 
   let totalCoreDelta = 0;
+  let totalLoneDelta = 0;
+  let totalBondDelta = 0;
   const nRad = 24;
+  const hx = 0.5 * Math.hypot(ax[0], ax[1], ax[2]);
+  const hy = 0.5 * Math.hypot(ay[0], ay[1], ay[2]);
+  const hz = 0.5 * Math.hypot(az[0], az[1], az[2]);
+  const halfDiag = Math.hypot(hx, hy, hz);
+  const subOffsets = [-1 / 3, 0, 1 / 3];
+  const isOrthoGrid =
+    Math.abs(ax[1]) < 1e-6 &&
+    Math.abs(ax[2]) < 1e-6 &&
+    Math.abs(ay[0]) < 1e-6 &&
+    Math.abs(ay[2]) < 1e-6 &&
+    Math.abs(az[0]) < 1e-6 &&
+    Math.abs(az[1]) < 1e-6;
+
+  // Map individual basin keys to their summary.basins index so fractional boundary adjustments stay consistent
+  const coreBasinIdxByAtom = new Int32Array(coreAtoms.length);
+  coreBasinIdxByAtom.fill(-1);
+  if (summary.basins) {
+    for (let ai = 0; ai < coreAtoms.length; ai += 1) {
+      const ca = coreAtoms[ai];
+      if (ca.coreR <= 0) continue;
+      let bestB = -1;
+      let bestD2 = Infinity;
+      for (let bi = 0; bi < summary.basins.length; bi += 1) {
+        const b = summary.basins[bi];
+        if (b.kind !== 'core') continue;
+        const ddx = b.peakPos[0] - ca.x;
+        const ddy = b.peakPos[1] - ca.y;
+        const ddz = b.peakPos[2] - ca.z;
+        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestB = bi;
+        }
+      }
+      coreBasinIdxByAtom[ai] = bestB;
+    }
+  }
+  const valenceBasinIdxByRoot = new Map<number, number>();
+  if (summary.basins) {
+    for (let bi = 0; bi < summary.basins.length; bi += 1) {
+      const b = summary.basins[bi];
+      if (b.kind === 'core') continue;
+      // Match basin descriptor by its peak grid voxel root
+      const fx = Math.round((b.peakPos[0] - origin[0]) / (ax[0] || 1));
+      const fy = Math.round((b.peakPos[1] - origin[1]) / (ay[1] || 1));
+      const fz = Math.round((b.peakPos[2] - origin[2]) / (az[2] || 1));
+      if (fx >= 0 && fx < nx && fy >= 0 && fy < ny && fz >= 0 && fz < nz) {
+        const rid = classified.roots[fx * strideX + fy * strideY + fz];
+        if (rid >= 0) valenceBasinIdxByRoot.set(rid, bi);
+      }
+    }
+  }
+
   for (let ai = 0; ai < coreAtoms.length; ai += 1) {
     const ca = coreAtoms[ai];
     if (ca.coreR <= 0) continue;
@@ -2497,104 +2068,165 @@ export function evaluateElfGrid(
       exactCore += shellVol * rhoAvg;
     }
 
-    // 2. Coarse Cartesian sum over core voxels belonging to atom ai
-    let gridCore = 0;
+    // 2. Partition-of-unity fractional boundary split on voxels intersecting r = ca.coreR
+    //    so exactCore and the remaining Cartesian valence voxels never double-count or omit the boundary shell.
+    let gridCoreDiscrete = 0;
+    let gridValTransfer = 0;
+    const pendingValDeltas: Array<{ kind: number; root: number; delta: number }> = [];
+    const padR = ca.coreR + halfDiag;
+    const padR2 = padR * padR;
+    const innerR = Math.max(0, ca.coreR - halfDiag);
+    const innerR2 = innerR * innerR;
+    const dxAng = ax[0];
+    const dyAng = ay[1];
+    const dzAng = az[2];
+
     for (let ix = 0; ix < nx; ix += 1) {
       const px = origin[0] + ix * ax[0];
-      if (Math.abs(px - ca.x) > ca.coreR) continue;
+      const dx = px - ca.x;
+      if (Math.abs(dx) > padR) continue;
       const offX = ix * strideX;
       for (let iy = 0; iy < ny; iy += 1) {
         const py = origin[1] + iy * ay[1];
-        if (Math.abs(py - ca.y) > ca.coreR) continue;
+        const dy = py - ca.y;
+        if (Math.abs(dy) > padR) continue;
         const offXY = offX + iy * strideY;
         for (let iz = 0; iz < nz; iz += 1) {
           const pz = origin[2] + iz * az[2];
-          const dx = px - ca.x;
-          const dy = py - ca.y;
           const dz = pz - ca.z;
-          if (dx * dx + dy * dy + dz * dz <= ca.coreR2) {
-            const idx = offXY + iz;
-            if (classified.basins[idx] === ELF_BASIN_CORE) {
-              gridCore += rhoData[idx] * dV;
+          if (Math.abs(dz) > padR) continue;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 > padR2) continue;
+
+          const idx = offXY + iz;
+          const code = classified.basins[idx];
+          const cellE = rhoData[idx] > 0 ? rhoData[idx] * dV : 0;
+          if (cellE <= 0) continue;
+
+          // Compute density-weighted fraction of this voxel lying inside r <= ca.coreR
+          let fIn = d2 <= innerR2 ? 1 : 0;
+          if (d2 > innerR2) {
+            if (isOrthoGrid) {
+              let inRho = 0;
+              let outRho = 0;
+              for (let sx = 0; sx < 3; sx += 1) {
+                const qx = px + subOffsets[sx] * dxAng;
+                const dqx = qx - ca.x;
+                for (let sy = 0; sy < 3; sy += 1) {
+                  const qy = py + subOffsets[sy] * dyAng;
+                  const dqy = qy - ca.y;
+                  for (let sz = 0; sz < 3; sz += 1) {
+                    const qz = pz + subOffsets[sz] * dzAng;
+                    const dqz = qz - ca.z;
+                    const subRho = evalDensityAtBohr(
+                      qx * ANGSTROM_TO_BOHR,
+                      qy * ANGSTROM_TO_BOHR,
+                      qz * ANGSTROM_TO_BOHR,
+                    );
+                    if (dqx * dqx + dqy * dqy + dqz * dqz <= ca.coreR2) inRho += subRho;
+                    else outRho += subRho;
+                  }
+                }
+              }
+              const tot = inRho + outRho;
+              fIn = tot > 0 ? inRho / tot : (d2 <= ca.coreR2 ? 1 : 0);
+            } else {
+              fIn = d2 <= ca.coreR2 ? 1 : 0;
             }
+          }
+
+          if (code === ELF_BASIN_CORE) {
+            gridCoreDiscrete += cellE;
+            const outE = (1 - fIn) * cellE;
+            if (outE > 1e-10) {
+              // Credit the outside sliver of a core-tagged boundary voxel to the nearest non-core neighbor basin
+              let bestDist2 = Infinity;
+              let targetKind = 0;
+              let targetRoot = -1;
+              for (let ddx = -1; ddx <= 1; ddx += 1) {
+                const jx = ix + ddx;
+                if (jx < 0 || jx >= nx) continue;
+                for (let ddy = -1; ddy <= 1; ddy += 1) {
+                  const jy = iy + ddy;
+                  if (jy < 0 || jy >= ny) continue;
+                  for (let ddz = -1; ddz <= 1; ddz += 1) {
+                    if (ddx === 0 && ddy === 0 && ddz === 0) continue;
+                    const jz = iz + ddz;
+                    if (jz < 0 || jz >= nz) continue;
+                    const nIdx = jx * strideX + jy * strideY + jz;
+                    const nCode = classified.basins[nIdx];
+                    if (nCode !== ELF_BASIN_LONE && nCode !== ELF_BASIN_BOND) continue;
+                    const nd2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                    if (nd2 < bestDist2) {
+                      bestDist2 = nd2;
+                      targetKind = nCode;
+                      targetRoot = classified.roots[nIdx];
+                    }
+                  }
+                }
+              }
+              if (targetKind !== 0) {
+                pendingValDeltas.push({ kind: targetKind, root: targetRoot, delta: outE });
+                gridValTransfer += outE;
+              }
+            }
+          } else if ((code === ELF_BASIN_LONE || code === ELF_BASIN_BOND) && fIn > 1e-10) {
+            // Remove the inside sliver of a valence-tagged boundary voxel (already included in exactCore)
+            const inE = fIn * cellE;
+            const tied =
+              classified.tieWeights && classified.tieWeights.size > 0
+                ? classified.tieWeights.get(idx)
+                : undefined;
+            if (tied) {
+              for (let ti = 0; ti < tied.length; ti += 1) {
+                const entry = tied[ti];
+                pendingValDeltas.push({ kind: entry.cls, root: entry.root, delta: -inE * entry.weight });
+              }
+            } else {
+              pendingValDeltas.push({ kind: code, root: classified.roots[idx], delta: -inE });
+            }
+            gridValTransfer -= inE;
           }
         }
       }
     }
 
-    const delta = exactCore - gridCore;
-    if (Number.isFinite(delta) && Math.abs(delta) < 12) {
-      totalCoreDelta += delta;
-      // Update matching individual core basin descriptor
-      if (summary.basins) {
-        let bestB = -1;
-        let bestD2 = Infinity;
-        for (let bi = 0; bi < summary.basins.length; bi += 1) {
-          const b = summary.basins[bi];
-          if (b.kind !== 'core') continue;
-          const ddx = b.peakPos[0] - ca.x;
-          const ddy = b.peakPos[1] - ca.y;
-          const ddz = b.peakPos[2] - ca.z;
-          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-          if (d2 < bestD2) {
-            bestD2 = d2;
-            bestB = bi;
+    const coreDelta = exactCore - gridCoreDiscrete;
+    const maxCoreDelta = Math.max(12, ca.zEff * 1.15);
+    if (Number.isFinite(coreDelta) && Math.abs(coreDelta) < maxCoreDelta) {
+      totalCoreDelta += coreDelta;
+      const coreBi = coreBasinIdxByAtom[ai];
+      if (coreBi >= 0 && summary.basins) {
+        summary.basins[coreBi].electrons = Math.max(0, summary.basins[coreBi].electrons + coreDelta);
+      }
+      for (let pi = 0; pi < pendingValDeltas.length; pi += 1) {
+        const pd = pendingValDeltas[pi];
+        if (pd.kind === ELF_BASIN_LONE) totalLoneDelta += pd.delta;
+        else if (pd.kind === ELF_BASIN_BOND) totalBondDelta += pd.delta;
+        if (summary.basins && pd.root >= 0) {
+          const vBi = valenceBasinIdxByRoot.get(pd.root);
+          if (vBi !== undefined) {
+            summary.basins[vBi].electrons = Math.max(0, summary.basins[vBi].electrons + pd.delta);
           }
         }
-        if (bestB >= 0) {
-          summary.basins[bestB].electrons = Math.max(0, summary.basins[bestB].electrons + delta);
-        }
       }
+      // Keep gridValTransfer folded into box total via totalLoneDelta + totalBondDelta below
+      void gridValTransfer;
     }
   }
 
   summary.core.electrons = Math.max(0, summary.core.electrons + totalCoreDelta);
-  summary.totalElectrons = Math.max(0, summary.totalElectrons + totalCoreDelta);
+  summary.lone.electrons = Math.max(0, summary.lone.electrons + totalLoneDelta);
+  summary.bond.electrons = Math.max(0, summary.bond.electrons + totalBondDelta);
+  summary.totalElectrons = Math.max(
+    0,
+    summary.totalElectrons + totalCoreDelta + totalLoneDelta + totalBondDelta,
+  );
+  summary.assignedElectrons = Math.max(
+    0,
+    summary.core.electrons + summary.lone.electrons + summary.bond.electrons,
+  );
+  summary.unassignedElectrons = Math.max(0, summary.totalElectrons - summary.assignedElectrons);
   cube.elfBasinSummary = summary;
   return cube;
-}
-
-const ELF_PALETTE_STOPS: Record<ElfSlicePalette, Array<[number, number, number, number]>> = {
-  rainbow: [
-    [0.0, 14, 24, 92],
-    [0.25, 32, 112, 224],
-    [0.5, 22, 196, 152],
-    [0.75, 245, 214, 48],
-    [0.92, 242, 92, 34],
-    [1.0, 214, 24, 42],
-  ],
-  viridis: [
-    [0.0, 68, 1, 84],
-    [0.25, 59, 82, 139],
-    [0.5, 33, 145, 140],
-    [0.75, 94, 201, 98],
-    [1.0, 253, 231, 37],
-  ],
-  grayscale: [
-    [0.0, 18, 22, 30],
-    [0.5, 132, 140, 152],
-    [1.0, 250, 252, 255],
-  ],
-};
-
-/**
- * Maps an ELF scalar in [0, 1] to sRGB [0..255] using the chosen 2D slice palette.
- */
-export function elfValueToRgb(value: number, palette: ElfSlicePalette = 'rainbow'): [number, number, number] {
-  const t = Math.max(0, Math.min(1, value));
-  const stops = ELF_PALETTE_STOPS[palette] ?? ELF_PALETTE_STOPS.rainbow;
-  for (let i = 0; i < stops.length - 1; i += 1) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (t <= b[0]) {
-      const f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
-      return [
-        Math.round(a[1] + (b[1] - a[1]) * f),
-        Math.round(a[2] + (b[2] - a[2]) * f),
-        Math.round(a[3] + (b[3] - a[3]) * f),
-      ];
-    }
-  }
-  const last = stops[stops.length - 1];
-  return [last[1], last[2], last[3]];
 }

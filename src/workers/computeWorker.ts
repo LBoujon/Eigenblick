@@ -1,11 +1,29 @@
 import {
+  buildHermiteDensityPairs,
+  type HermitePairData,
+} from '../chemistry/gtoIntegrals';
+import {
   evaluateElfGrid,
   evaluateEspOnExactDensityGrid,
+  evaluateExactQmEspOnMeshVertices,
   evaluateMoGrid,
 } from '../chemistry/moEvaluator';
+import {
+  analyzeTheodoreWithBasis,
+  prepareTheodoreMoVectors,
+  type FragmentTransitionInput,
+  type PreparedTheodoreMoVectors,
+  type TheodoreBasisAnalysisResult,
+} from '../chemistry/theodore';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
 import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
+
+export interface EspExactIsoContext {
+  basis: OrbitalBasis;
+  atoms: Atom[];
+  cacheKey: string;
+}
 
 export type ComputeWorkerRequest =
   | {
@@ -23,6 +41,7 @@ export type ComputeWorkerRequest =
       isoValue: number;
       sign: 1 | -1;
       elfColorMode?: ElfColorMode;
+      espExactContext?: EspExactIsoContext;
     }
   | {
       id: number;
@@ -45,6 +64,17 @@ export type ComputeWorkerRequest =
       basis: OrbitalBasis;
       atoms: Atom[];
       gridSize: number;
+      targetIso?: number;
+    }
+  | {
+      id: number;
+      type: 'theodore';
+      cacheKey: string;
+      basis: OrbitalBasis;
+      atoms: Atom[];
+      fragmentIds: number[];
+      fragmentLabels?: string[];
+      transitions: FragmentTransitionInput[];
     };
 
 export type ComputeWorkerResponse =
@@ -53,7 +83,8 @@ export type ComputeWorkerResponse =
   | { id: number; type: 'elf'; ok: true; result: CubeVolume }
   | { id: number; type: 'mo'; ok: true; result: CubeVolume }
   | { id: number; type: 'esp-exact'; ok: true; result: CubeVolume }
-  | { id: number; type: 'uff' | 'iso' | 'elf' | 'mo' | 'esp-exact'; ok: false; error: string };
+  | { id: number; type: 'theodore'; ok: true; result: TheodoreBasisAnalysisResult }
+  | { id: number; type: 'uff' | 'iso' | 'elf' | 'mo' | 'esp-exact' | 'theodore'; ok: false; error: string };
 
 interface WorkerLikeScope {
   onmessage: ((ev: MessageEvent<ComputeWorkerRequest>) => void) | null;
@@ -61,6 +92,60 @@ interface WorkerLikeScope {
 }
 
 const ctx = self as unknown as WorkerLikeScope;
+const THEODORE_CACHE_MAX = 4;
+const theodoreCache = new Map<string, PreparedTheodoreMoVectors>();
+const HERMITE_CACHE_MAX = 3;
+const hermitePairsCache = new Map<string, HermitePairData[] | null>();
+
+function getOrPrepareTheodore(
+  cacheKey: string,
+  basis: OrbitalBasis,
+  atoms: Atom[],
+): PreparedTheodoreMoVectors {
+  const hit = theodoreCache.get(cacheKey);
+  if (hit) {
+    // Refresh LRU order
+    theodoreCache.delete(cacheKey);
+    theodoreCache.set(cacheKey, hit);
+    return hit;
+  }
+  const prepared = prepareTheodoreMoVectors(basis, atoms);
+  if (theodoreCache.size >= THEODORE_CACHE_MAX) {
+    const oldest = theodoreCache.keys().next().value;
+    if (oldest !== undefined) theodoreCache.delete(oldest);
+  }
+  theodoreCache.set(cacheKey, prepared);
+  return prepared;
+}
+
+function getOrBuildHermitePairs(
+  cacheKey: string,
+  basis: OrbitalBasis,
+  atoms: Atom[],
+): HermitePairData[] | null {
+  if (hermitePairsCache.has(cacheKey)) {
+    const hit = hermitePairsCache.get(cacheKey) ?? null;
+    hermitePairsCache.delete(cacheKey);
+    hermitePairsCache.set(cacheKey, hit);
+    return hit;
+  }
+  const pairs = buildHermiteDensityPairs(basis, atoms, 60000);
+  if (hermitePairsCache.size >= HERMITE_CACHE_MAX) {
+    const oldest = hermitePairsCache.keys().next().value;
+    if (oldest !== undefined) hermitePairsCache.delete(oldest);
+  }
+  hermitePairsCache.set(cacheKey, pairs);
+  return pairs;
+}
+
+function needsMeshExactEsp(cube: CubeVolume, isoValue: number): boolean {
+  if (cube.kind !== 'esp-mapped' || cube.espSource !== 'qm-exact') return false;
+  if (!cube.espColorData || !cube.espBandRange) return true;
+  const iso = Math.abs(isoValue);
+  const [bandMin, bandMax] = cube.espBandRange;
+  // Re-evaluate directly on mesh vertices whenever iso approaches or exits the precomputed volumetric band
+  return iso < bandMin * 1.15 || iso > bandMax * 0.85;
+}
 
 function collectCubeTransfers(result: CubeVolume): Transferable[] {
   const transfers: Transferable[] = [];
@@ -91,6 +176,22 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
 
     if (msg.type === 'iso') {
       const result = extractIsosurfaceMesh(msg.cube, msg.isoValue, msg.sign, msg.elfColorMode);
+      if (
+        msg.sign === 1 &&
+        result.vertexCount > 0 &&
+        msg.espExactContext &&
+        needsMeshExactEsp(msg.cube, msg.isoValue)
+      ) {
+        const { basis, atoms, cacheKey } = msg.espExactContext;
+        const pairs = getOrBuildHermitePairs(cacheKey, basis, atoms);
+        if (pairs && pairs.length > 0) {
+          const meshEsp = evaluateExactQmEspOnMeshVertices(basis, atoms, result.positions, pairs);
+          if (meshEsp) {
+            result.colors = meshEsp.colors;
+            result.espSpan = meshEsp.span;
+          }
+        }
+      }
       const reply: ComputeWorkerResponse = { id: msg.id, type: 'iso', ok: true, result };
       const transfers: Transferable[] = [];
       if (result.positions.buffer instanceof ArrayBuffer) transfers.push(result.positions.buffer);
@@ -124,9 +225,24 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
     }
 
     if (msg.type === 'esp-exact') {
-      const result = evaluateEspOnExactDensityGrid(msg.basis, msg.atoms, msg.gridSize);
+      const result = evaluateEspOnExactDensityGrid(msg.basis, msg.atoms, msg.gridSize, true, msg.targetIso);
       const reply: ComputeWorkerResponse = { id: msg.id, type: 'esp-exact', ok: true, result };
       ctx.postMessage(reply, collectCubeTransfers(result));
+      return;
+    }
+
+    if (msg.type === 'theodore') {
+      const prepared = getOrPrepareTheodore(msg.cacheKey, msg.basis, msg.atoms);
+      const result = analyzeTheodoreWithBasis(
+        msg.basis,
+        msg.fragmentIds,
+        msg.transitions,
+        msg.atoms,
+        prepared,
+        msg.fragmentLabels,
+      );
+      const reply: ComputeWorkerResponse = { id: msg.id, type: 'theodore', ok: true, result };
+      ctx.postMessage(reply);
     }
   } catch (err) {
     const reply: ComputeWorkerResponse = {

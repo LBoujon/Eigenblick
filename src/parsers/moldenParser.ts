@@ -1,4 +1,4 @@
-import { computeFormula, normalizeSymbol } from '../chemistry/elements';
+import { computeFormula, getElement, normalizeSymbol } from '../chemistry/elements';
 import { countBasisFunctions, evaluateMoGrid, findHomoIndex } from '../chemistry/moEvaluator';
 import { BOHR_TO_ANGSTROM, HARTREE_TO_EV } from '../chemistry/units';
 import type { Atom, ChemDataset, GtoPrimitive, GtoShell, GtoShellType, MolecularOrbital, OrbitalBasis } from '../types';
@@ -67,11 +67,23 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
       // symbol index Z x y z
       if (toks.length >= 6) {
         const el = normalizeSymbol(toks[0]);
+        const colZ = parseFortranNum(toks[2]);
         const x = parseFortranNum(toks[3]) * atomsScale;
         const y = parseFortranNum(toks[4]) * atomsScale;
         const z = parseFortranNum(toks[5]) * atomsScale;
         if ([x, y, z].every(Number.isFinite)) {
-          atoms.push({ element: el, x, y, z });
+          const fullZ = getElement(el).z;
+          const effectiveZ =
+            Number.isFinite(colZ) && colZ >= 0 && Math.abs(colZ - fullZ) > 1e-3
+              ? colZ
+              : undefined;
+          atoms.push({
+            element: el,
+            x,
+            y,
+            z,
+            ...(effectiveZ !== undefined ? { effectiveZ } : {}),
+          });
         }
       }
       i += 1;

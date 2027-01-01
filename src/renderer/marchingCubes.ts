@@ -5,6 +5,8 @@ export interface IsosurfaceMeshData {
   normals: Float32Array;
   colors?: Float32Array;
   vertexCount: number;
+  /** Optional updated symmetric ESP range half-span (a.u.) when V_QM is evaluated directly on mesh vertices. */
+  espSpan?: number;
 }
 
 // Six consistent tetrahedra partitioning a unit cube with vertices:

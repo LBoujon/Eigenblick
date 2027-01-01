@@ -2335,7 +2335,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   animation: spinAnim 0.85s linear infinite;
 }
 
-/* ── On-Demand Interactive Bottom Analytical Drawer (PES / IR / UV / NMR / MO) ─ */
+/* ── On-Demand Interactive Bottom Analytical Drawer (PES / IR / UV / MO) ─ */
 .bottom-drawer {
   width: 100%;
   max-width: 100%;
@@ -2663,7 +2663,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--muted);
 }
 
-/* ── NMR & MO Energy-Level Chart Controls & Elements ─────────────── */
+/* ── MO Energy-Level Chart Controls & Elements ─────────────────────── */
 .drawer-num-input {
   width: 3.6rem;
   height: 24px;
@@ -3076,13 +3076,59 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: 0.64rem;
   cursor: pointer;
 }
-.theo-atom-chip.in-a {
-  border-color: rgba(14, 165, 233, 0.55);
-  background: rgba(14, 165, 233, 0.14);
+.theo-atom-chip.in-a,
+.theo-atom-chip.theo-frag-0 {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--accent-soft);
 }
-.theo-atom-chip.in-b {
+.theo-atom-chip.in-b,
+.theo-atom-chip.theo-frag-1 {
   border-color: rgba(245, 158, 11, 0.55);
   background: rgba(245, 158, 11, 0.14);
+}
+.theo-atom-chip.theo-frag-2 {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+}
+.theo-atom-chip.theo-frag-3 {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.14);
+}
+.theo-atom-chip.theo-frag-4 {
+  border-color: rgba(168, 85, 247, 0.55);
+  background: rgba(168, 85, 247, 0.14);
+}
+.theo-atom-chip.theo-frag-5 {
+  border-color: rgba(20, 184, 166, 0.55);
+  background: rgba(20, 184, 166, 0.14);
+}
+.theo-frag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+  margin-bottom: 0.25rem;
+}
+.theo-frag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.26rem;
+  padding: 0.12rem 0.42rem;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.64rem;
+  cursor: pointer;
+}
+.theo-frag-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 700;
+}
+.theo-computing {
+  margin-left: 0.4rem;
+  font-size: 0.62rem;
+  color: var(--muted);
 }
 .theo-legend {
   display: flex;
@@ -3102,10 +3148,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   height: 8px;
   border-radius: 2px;
 }
-.theo-sw-a, .theo-sw-aa, .theo-seg-aa { background: #0ea5e9; }
-.theo-sw-ab, .theo-seg-ab { background: #a855f7; }
+.theo-sw-a, .theo-sw-aa, .theo-seg-aa, .theo-sw-f0 { background: var(--accent); }
+.theo-sw-ab, .theo-seg-ab, .theo-sw-f4 { background: #a855f7; }
 .theo-sw-ba, .theo-seg-ba { background: #ec4899; }
-.theo-sw-b, .theo-sw-bb, .theo-seg-bb { background: #f59e0b; }
+.theo-sw-b, .theo-sw-bb, .theo-seg-bb, .theo-sw-f1 { background: #f59e0b; }
+.theo-sw-f2 { background: #10b981; }
+.theo-sw-f3 { background: #f43f5e; }
+.theo-sw-f5 { background: #14b8a6; }
 .theo-table-wrap {
   overflow-x: auto;
 }
@@ -3125,6 +3174,36 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .theo-table td:first-child {
   text-align: left;
 }
+.theo-row-selected {
+  background: var(--accent-soft);
+}
+.theo-table tbody tr.theo-row-clickable,
+.theo-table tbody tr.theo-row-selected {
+  cursor: pointer;
+}
+.elf-slice-atoms-wrap {
+  margin: 0.25rem 0 0.35rem;
+}
+.elf-slice-atoms-row {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.elf-slice-atom-select {
+  flex: 1 1 3.4rem;
+  min-width: 0;
+  padding: 0.18rem 0.28rem;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--bg-soft, var(--panel));
+  color: var(--text);
+  font-size: 0.72rem;
+}
+.elf-slice-atom-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
 .theo-bar-cell {
   width: 96px;
   min-width: 84px;
@@ -3141,6 +3220,68 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   display: block;
   height: 100%;
 }
+.theo-mini-hm {
+  display: inline-grid;
+  gap: 1px;
+  padding: 1px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  vertical-align: middle;
+}
+.theo-mini-hm-cell {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
+}
+.theo-hm-box {
+  margin: 0.35rem 0;
+  padding: 0.38rem 0.48rem;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 0.28rem;
+}
+.theo-hm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  font-size: 0.65rem;
+}
+.theo-hm-sub {
+  color: var(--muted);
+  font-size: 0.6rem;
+}
+.theo-hm-grid {
+  display: grid;
+  gap: 2px;
+  align-items: center;
+}
+.theo-hm-corner,
+.theo-hm-hdr {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.18rem;
+  font-size: 0.62rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.theo-hm-cell {
+  text-align: center;
+  padding: 0.14rem 0.2rem;
+  border-radius: 3px;
+  font-size: 0.64rem;
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.theo-hm-cell.diag {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  font-weight: 600;
+}
 .theo-badge {
   display: inline-block;
   padding: 0.06rem 0.34rem;
@@ -3148,8 +3289,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-weight: 700;
   font-size: 0.63rem;
 }
-.theo-ct { background: rgba(168, 85, 247, 0.16); color: #7e22ce; }
-.theo-lea { background: rgba(14, 165, 233, 0.16); color: #0369a1; }
+.theo-ct { background: rgba(168, 85, 247, 0.16); color: #9333ea; }
+.theo-lea { background: var(--accent-soft); color: var(--accent); }
 .theo-leb { background: rgba(245, 158, 11, 0.18); color: #b45309; }
 .theo-deloc { background: var(--accent-soft); color: var(--accent); }
 .elf-basin-legend {
@@ -4529,4 +4670,3 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   line-height: 1.4;
   color: var(--muted);
 }
-

@@ -3,16 +3,13 @@ import { convertEnergy, energyUnitLabel, HARTREE_TO_EV } from '../chemistry/unit
 import { t } from '../i18n';
 import type { ChemDataset, EnergyUnit, Lang } from '../types';
 
-export type ChartExportKind = 'pes' | 'ir' | 'uv' | 'nmr' | 'mo' | 'convergence';
+export type ChartExportKind = 'pes' | 'ir' | 'uv' | 'mo' | 'convergence';
 
 export interface ChartExportContext {
   kind: ChartExportKind;
   dataset: ChemDataset;
   frameIndex?: number;
   irFwhm?: number;
-  nmrNucleus?: 'H' | 'C';
-  tmsRef?: number;
-  nmrWidthPpm?: number;
   moWindow?: number;
 }
 
@@ -298,11 +295,6 @@ export function getDefaultChartExportConfig(
     title = `${name} — ${t(lang, 'tabUv')}`;
     xLabel = t(lang, 'uvWavelength');
     yLabel = t(lang, 'uvOscStrength');
-  } else if (ctx.kind === 'nmr') {
-    const nuc = ctx.nmrNucleus === 'C' ? '¹³C' : '¹H';
-    title = `${name} — ${nuc} NMR (GIAO)`;
-    xLabel = t(lang, 'nmrShiftAxis');
-    yLabel = t(lang, 'nmrIntensityAxis');
   } else if (ctx.kind === 'mo') {
     title = `${name} — ${t(lang, 'tabMo')}`;
     xLabel = lang === 'es' ? 'Orbitales Moleculares' : 'Molecular Orbitals';
@@ -320,7 +312,7 @@ export function getDefaultChartExportConfig(
     yLabel,
     energyUnit,
     showGrid: true,
-    showArea: ctx.kind === 'pes' || ctx.kind === 'ir' || ctx.kind === 'nmr',
+    showArea: ctx.kind === 'pes' || ctx.kind === 'ir',
     showMarkers: true,
     showFrame: true,
     transparentBg: false,
@@ -717,118 +709,7 @@ export function buildPublicationChartSvg(
     return { svg, layout, suggestedFilename: `${safeBase}_uvvis_spectrum` };
   }
 
-  // ── 4. GIAO NMR Spectrum ──────────────────────────────────────────────
-  if (ctx.kind === 'nmr') {
-    const shieldings = ctx.dataset.nmrShieldings ?? [];
-    const nuc = ctx.nmrNucleus ?? (shieldings.some((s) => s.element === 'H') ? 'H' : 'C');
-    const tmsRef = ctx.tmsRef ?? (nuc === 'H' ? 31.88 : 182.4);
-    const widthPpm = ctx.nmrWidthPpm ?? 0.15;
-    const fwhm = nuc === 'H' ? widthPpm : widthPpm * 10;
-    const gamma = Math.max(0.02, fwhm / 2);
-
-    const peaks = shieldings
-      .filter((s) => s.element === nuc)
-      .map((s) => ({ ...s, shiftPpm: tmsRef - s.isotropicPpm }));
-    const shifts = peaks.map((p) => p.shiftPpm);
-    const defaultLeft = nuc === 'H' ? 12 : 220;
-    const xLeft =
-      shifts.length > 0
-        ? Math.max(defaultLeft, Math.ceil((Math.max(...shifts) + (nuc === 'H' ? 1 : 15)) / (nuc === 'H' ? 2 : 20)) * (nuc === 'H' ? 2 : 20))
-        : defaultLeft;
-    const xRight =
-      shifts.length > 0 && Math.min(...shifts) < 0
-        ? Math.floor((Math.min(...shifts) - (nuc === 'H' ? 0.5 : 10)) / (nuc === 'H' ? 1 : 10)) * (nuc === 'H' ? 1 : 10)
-        : 0;
-
-    const samples = 320;
-    const curvePts: { ppm: number; val: number }[] = [];
-    let maxCurve = 1;
-    for (let i = 0; i <= samples; i += 1) {
-      const ppm = xLeft - ((xLeft - xRight) * i) / samples;
-      let sum = 0;
-      for (const p of peaks) {
-        const d = ppm - p.shiftPpm;
-        sum += (gamma * gamma) / (d * d + gamma * gamma);
-      }
-      if (sum > maxCurve) maxCurve = sum;
-      curvePts.push({ ppm, val: sum });
-    }
-    const yScale = computeNiceTicks(0, maxCurve * 1.15, 4);
-    const tickStep = nuc === 'H' ? 2 : 20;
-    const xTicks: number[] = [];
-    for (let ppm = Math.floor(xLeft / tickStep) * tickStep; ppm >= xRight; ppm -= tickStep) {
-      xTicks.push(ppm);
-    }
-
-    const yLabels = yScale.ticks.map((v) => formatTickValue(v, yScale.step));
-    const xLabels = xTicks.map((v) => String(v));
-    const layout = computeLayout(cfg, yLabels, xLabels);
-    const { padL, padT, plotW, plotH, yTickRightX, xTickY } = layout;
-
-    const sx = (ppm: number) => padL + ((xLeft - ppm) / Math.max(1e-3, xLeft - xRight)) * plotW;
-    const sy = (val: number) => padT + plotH - (val / Math.max(1e-9, yScale.max)) * plotH;
-
-    const extraDefs = cfg.showArea
-      ? `<linearGradient id="area-grad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${cfg.lineColor}" stop-opacity="0.22" />
-          <stop offset="100%" stop-color="${cfg.lineColor}" stop-opacity="0.01" />
-        </linearGradient>`
-      : '';
-    const chrome = renderChrome(cfg, layout, extraDefs);
-
-    const yGrid = yScale.ticks
-      .map((tick, idx) => {
-        const y = sy(tick);
-        const gridLine = cfg.showGrid
-          ? `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${cfg.gridColor}" stroke-width="1" stroke-dasharray="3 3" />`
-          : '';
-        return `${gridLine}
-          <line x1="${padL - 5}" y1="${y.toFixed(1)}" x2="${padL}" y2="${y.toFixed(1)}" stroke="${cfg.textColor}" stroke-width="1.2" />
-          <text x="${yTickRightX}" y="${(y + tickFs * 0.35).toFixed(1)}" text-anchor="end" fill="${cfg.textColor}" font-size="${tickFs}" font-family="${mono}">${escapeXml(yLabels[idx])}</text>`;
-      })
-      .join('\n  ');
-
-    const xGrid = xTicks
-      .map((ppm, idx) => {
-        const x = sx(ppm);
-        const gridLine = cfg.showGrid
-          ? `<line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${padT + plotH}" stroke="${cfg.gridColor}" stroke-width="1" stroke-dasharray="3 3" />`
-          : '';
-        return `${gridLine}
-          <line x1="${x.toFixed(1)}" y1="${(padT + plotH).toFixed(1)}" x2="${x.toFixed(1)}" y2="${(padT + plotH + 5).toFixed(1)}" stroke="${cfg.textColor}" stroke-width="1.2" />
-          <text x="${x.toFixed(1)}" y="${xTickY.toFixed(1)}" text-anchor="middle" fill="${cfg.textColor}" font-size="${tickFs}" font-family="${mono}">${escapeXml(xLabels[idx])}</text>`;
-      })
-      .join('\n  ');
-
-    const pathD = curvePts
-      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${sx(p.ppm).toFixed(2)} ${sy(p.val).toFixed(2)}`)
-      .join(' ');
-    const areaSvg = cfg.showArea
-      ? `<path d="${pathD} L ${sx(xRight).toFixed(2)} ${(padT + plotH).toFixed(2)} L ${sx(xLeft).toFixed(2)} ${(padT + plotH).toFixed(2)} Z" fill="url(#area-grad)" clip-path="url(#plot-clip)" />`
-      : '';
-    const sticksSvg = cfg.showMarkers
-      ? peaks
-          .map((p) => {
-            const x = sx(p.shiftPpm);
-            const y = sy(1);
-            return `<line x1="${x.toFixed(1)}" y1="${(padT + plotH).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${cfg.accentColor}" stroke-opacity="0.6" stroke-width="1.4" />`;
-          })
-          .join('\n  ')
-      : '';
-
-    const svg = `${chrome.openSvg}
-  ${yGrid}
-  ${xGrid}
-  ${areaSvg}
-  ${sticksSvg}
-  <path d="${pathD}" fill="none" stroke="${cfg.lineColor}" stroke-width="${cfg.lineWidth}" stroke-linejoin="round" clip-path="url(#plot-clip)" />
-  ${chrome.frameLines}
-  ${chrome.titleAndLabels}
-</svg>`;
-    return { svg, layout, suggestedFilename: `${safeBase}_${nuc === 'H' ? '1H' : '13C'}_nmr` };
-  }
-
-  // ── 5. MO Energy-Level Diagram ────────────────────────────────────────
+  // ── 4. MO Energy-Level Diagram ────────────────────────────────────────
   if (ctx.kind === 'mo') {
     const basis = ctx.dataset.orbitalBasis;
     const mos = basis?.mos ?? [];

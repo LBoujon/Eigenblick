@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { computeCentroid, detectHydrogenBonds, getElement, inferBonds, resolveAtomicCharges } from '../chemistry/elements';
+import { computeThreeAtomPlaneSlice, createCubeWorldSampler } from '../chemistry/elfSlicePlane';
 import { elfValueToRgb } from '../chemistry/moEvaluator';
 import { encodeAnimatedGif } from '../export/gifEncoder';
 import type {
@@ -11,6 +12,7 @@ import type {
   CubeVolume,
   ExportOptions,
   Measurement,
+  OrbitalBasis,
   ProjectedLabel,
   RenderSettings,
   ThemeMode,
@@ -70,6 +72,7 @@ export interface SceneCallbacks {
   onProjectedLabels: (labels: ProjectedLabel[]) => void;
   onContextMenu?: (info: SceneContextMenuInfo) => void;
   onCameraStart?: () => void;
+  onEspRangeChange?: (range: [number, number] | null) => void;
 }
 
 export class MoleculeScene {
@@ -152,6 +155,7 @@ export class MoleculeScene {
   private boxStart = { x: 0, y: 0 };
 
   private cube: CubeVolume | null = null;
+  private orbitalBasis: OrbitalBasis | null = null;
   private lastIsoKey = '';
   private lastIsoCube: CubeVolume | null = null;
   private isoRequestId = 0;
@@ -1176,7 +1180,7 @@ export class MoleculeScene {
 
   public updateSettings(settings: RenderSettings) {
     const prevIsoKey = `${this.settings.isoValue}|${this.settings.showIso}|${this.settings.elfColorMode}`;
-    const prevSliceKey = `${this.settings.showElfSlice}|${this.settings.elfSliceAxis}|${this.settings.elfSliceOffset}|${this.settings.elfSlicePalette ?? 'rainbow'}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}`;
+    const prevSliceKey = `${this.settings.showElfSlice}|${this.settings.elfSliceAxis}|${this.settings.elfSliceOffset}|${this.settings.elfSlicePalette ?? 'rainbow'}|${(this.settings.elfSliceAtoms ?? []).join(',')}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}`;
     const prevStyleKey = `${this.settings.preset}|${this.settings.canvasBgId}|${this.settings.canvasBgOverride}|${this.settings.atomScale}|${this.settings.bondScale}|${this.settings.outlineWidth}|${this.settings.showPartialBonds}|${this.settings.showHBonds}|${this.settings.colorByCharge}|${this.settings.sphereQuality}|${Boolean(this.settings.studioShadows)}|${JSON.stringify(this.settings.customColors)}`;
     const prevHelpersKey = `${this.settings.showAxes}|${this.settings.showGrid}|${this.settings.canvasBgOverride}|${this.settings.canvasBgId}`;
     const prevPr = this.settings.renderPixelRatio;
@@ -1210,7 +1214,7 @@ export class MoleculeScene {
       this.updateIsosurfaceAppearance();
     }
 
-    const newSliceKey = `${settings.showElfSlice}|${settings.elfSliceAxis}|${settings.elfSliceOffset}|${settings.elfSlicePalette ?? 'rainbow'}|${settings.canvasBgId}|${settings.canvasBgOverride}`;
+    const newSliceKey = `${settings.showElfSlice}|${settings.elfSliceAxis}|${settings.elfSliceOffset}|${settings.elfSlicePalette ?? 'rainbow'}|${(settings.elfSliceAtoms ?? []).join(',')}|${settings.canvasBgId}|${settings.canvasBgOverride}`;
     if (prevSliceKey !== newSliceKey) {
       this.rebuildElfSlice();
     }
@@ -1233,6 +1237,9 @@ export class MoleculeScene {
     this.rebuildSelection();
     this.rebuildModeVectors();
     this.rebuildOverlays();
+    if (this.settings.showElfSlice && this.settings.elfSliceAxis === 'atoms') {
+      this.rebuildElfSlice();
+    }
     if (shouldFit) this.setCameraAxis('fit');
     this.syncDepthFog();
     this.emitLabels();
@@ -1305,10 +1312,15 @@ export class MoleculeScene {
     bondMat.dispose();
   }
 
+  public setOrbitalBasis(basis: OrbitalBasis | null) {
+    this.orbitalBasis = basis;
+  }
+
   public setCube(cube: CubeVolume | null) {
     this.cube = cube;
     this.lastIsoKey = '';
     this.lastIsoCube = null;
+    this.callbacks.onEspRangeChange?.(null);
     this.rebuildIsosurface(true);
     this.rebuildElfSlice();
     this.requestRender();
@@ -2151,12 +2163,36 @@ export class MoleculeScene {
     const jobs: Array<{ sign: 1 | -1; colorHex: string }> = [{ sign: 1, colorHex: this.settings.isoPosColor }];
     if (!isMappedEsp && !isElf && cube.hasNegative) jobs.push({ sign: -1, colorHex: this.settings.isoNegColor });
 
+    const espExactContext =
+      cube.kind === 'esp-mapped' &&
+      cube.espSource === 'qm-exact' &&
+      this.orbitalBasis &&
+      this.baseAtoms.length > 0
+        ? {
+            basis: this.orbitalBasis,
+            atoms: this.baseAtoms,
+            cacheKey: `${this.orbitalBasis.shells.length}:${this.orbitalBasis.mos.length}:${this.baseAtoms
+              .map((a) => `${a.element}:${a.x.toFixed(3)},${a.y.toFixed(3)},${a.z.toFixed(3)},${a.effectiveZ ?? ''}`)
+              .join('|')}`,
+          }
+        : undefined;
+
     void Promise.all(
-      jobs.map((j) => runIsosurfaceInWorker(cube, isoValue, j.sign, isElf ? elfColorMode : undefined)),
+      jobs.map((j) =>
+        runIsosurfaceInWorker(
+          cube,
+          isoValue,
+          j.sign,
+          isElf ? elfColorMode : undefined,
+          j.sign === 1 ? espExactContext : undefined,
+        ),
+      ),
     ).then((results) => {
       if (reqId !== this.isoRequestId) return;
       this.clearGroup(this.isoGroup);
+      let updatedEspSpan: number | undefined;
       results.forEach((data, idx) => {
+        if (idx === 0 && data.espSpan !== undefined) updatedEspSpan = data.espSpan;
         if (data.vertexCount === 0) return;
         const job = jobs[idx];
         const geo = new THREE.BufferGeometry();
@@ -2181,6 +2217,11 @@ export class MoleculeScene {
         mesh.userData = { lobeSign: job.sign, mappedEsp: useVertexColors };
         this.isoGroup.add(mesh);
       });
+      if (cube.kind === 'esp-mapped' && cube.espSource === 'qm-exact') {
+        this.callbacks.onEspRangeChange?.(
+          updatedEspSpan !== undefined ? [-updatedEspSpan, updatedEspSpan] : null,
+        );
+      }
       this.requestRender();
     });
   }
@@ -2227,13 +2268,31 @@ export class MoleculeScene {
     let p01: Vec3;
     let nu: number;
     let nv: number;
-    const sampleUV = (u: number, v: number): number => {
-      if (axis === 'xy') return this.sampleCubeTrilinear(cube, u * (nx - 1), v * (ny - 1), offset * (nz - 1));
-      if (axis === 'xz') return this.sampleCubeTrilinear(cube, u * (nx - 1), offset * (ny - 1), v * (nz - 1));
-      return this.sampleCubeTrilinear(cube, offset * (nx - 1), u * (ny - 1), v * (nz - 1));
-    };
+    let sampleUV: (u: number, v: number) => number;
 
-    if (axis === 'xy') {
+    const customPlane =
+      axis === 'atoms'
+        ? computeThreeAtomPlaneSlice(this.baseAtoms, cube, this.settings.elfSliceAtoms, offset)
+        : null;
+
+    if (customPlane) {
+      p00 = customPlane.p00;
+      p10 = customPlane.p10;
+      p11 = customPlane.p11;
+      p01 = customPlane.p01;
+      const maxDim = Math.max(nx, ny, nz);
+      nu = Math.max(72, Math.min(168, maxDim * 3));
+      nv = Math.max(72, Math.min(168, maxDim * 3));
+      const sampleWorld = createCubeWorldSampler(cube);
+      const duX = p10[0] - p00[0], duY = p10[1] - p00[1], duZ = p10[2] - p00[2];
+      const dvX = p01[0] - p00[0], dvY = p01[1] - p00[1], dvZ = p01[2] - p00[2];
+      sampleUV = (u: number, v: number): number =>
+        sampleWorld(
+          p00[0] + u * duX + v * dvX,
+          p00[1] + u * duY + v * dvY,
+          p00[2] + u * duZ + v * dvZ,
+        );
+    } else if (axis === 'xy' || axis === 'atoms') {
       const fz = offset * (nz - 1);
       p00 = toWorld(0, 0, fz);
       p10 = toWorld(nx - 1, 0, fz);
@@ -2241,6 +2300,8 @@ export class MoleculeScene {
       p01 = toWorld(0, ny - 1, fz);
       nu = Math.max(64, Math.min(160, nx * 3));
       nv = Math.max(64, Math.min(160, ny * 3));
+      sampleUV = (u: number, v: number) =>
+        this.sampleCubeTrilinear(cube, u * (nx - 1), v * (ny - 1), fz);
     } else if (axis === 'xz') {
       const fy = offset * (ny - 1);
       p00 = toWorld(0, fy, 0);
@@ -2249,6 +2310,8 @@ export class MoleculeScene {
       p01 = toWorld(0, fy, nz - 1);
       nu = Math.max(64, Math.min(160, nx * 3));
       nv = Math.max(64, Math.min(160, nz * 3));
+      sampleUV = (u: number, v: number) =>
+        this.sampleCubeTrilinear(cube, u * (nx - 1), fy, v * (nz - 1));
     } else {
       const fx = offset * (nx - 1);
       p00 = toWorld(fx, 0, 0);
@@ -2257,6 +2320,8 @@ export class MoleculeScene {
       p01 = toWorld(fx, 0, nz - 1);
       nu = Math.max(64, Math.min(160, ny * 3));
       nv = Math.max(64, Math.min(160, nz * 3));
+      sampleUV = (u: number, v: number) =>
+        this.sampleCubeTrilinear(cube, fx, u * (ny - 1), v * (nz - 1));
     }
 
     const rgba = new Uint8Array(nu * nv * 4);

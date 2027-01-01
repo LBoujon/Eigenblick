@@ -15,7 +15,6 @@ import {
   Layers,
   Pencil,
   Plus,
-  Radio,
   Search,
   Sparkles,
   Thermometer,
@@ -43,7 +42,7 @@ import { t } from '../i18n';
 import type { Atom, ChemDataset, EnergyUnit, Lang, OptimizationStep } from '../types';
 import { ReactionProfilePanel } from './ReactionProfilePanel';
 
-type AnalysisSection = 'overview' | 'profile' | 'coords' | 'convergence' | 'freqs' | 'tddft' | 'nmr' | 'compare' | 'raw';
+type AnalysisSection = 'overview' | 'profile' | 'coords' | 'convergence' | 'freqs' | 'tddft' | 'compare' | 'raw';
 type RawJumpCategory = 'all' | 'errors' | 'scf' | 'freqs' | 'convergence' | 'geometry';
 
 const RAW_JUMP_PATTERNS: Record<Exclude<RawJumpCategory, 'all'>, RegExp> = {
@@ -460,19 +459,14 @@ export function LogAnalysisView({
   const [xyzDraft, setXyzDraft] = useState<XyzDraftRow[]>([]);
   const [compareTempK, setCompareTempK] = useState(298.15);
   const [compareViewMode, setCompareViewMode] = useState<'table' | 'diagram'>('table');
-  const [nmrNucleus, setNmrNucleus] = useState<'H' | 'C' | 'all'>('H');
-  const [tmsRefH, setTmsRefH] = useState(31.882);
-  const [tmsRefC, setTmsRefC] = useState(182.466);
   const activeRawLineRef = useRef<HTMLDivElement | null>(null);
 
-  const { summary, frames, modes, excitedStates, convergence, rawText, nmrShieldings } = dataset;
+  const { summary, frames, modes, excitedStates, convergence, rawText } = dataset;
   const currentAtoms = frames[Math.min(frameIndex, Math.max(0, frames.length - 1))]?.atoms ?? [];
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
   const hasCharges = currentAtoms.some((a) => a.charge !== undefined);
   const convSteps = convergence ?? [];
-  const nmrList = nmrShieldings ?? [];
-  const hasNmr = nmrList.length > 0;
   const canCompare = allProjects.length >= 2;
   const diagnostics = summary.diagnostics ?? [];
   const hasThermochem =
@@ -493,27 +487,8 @@ export function LogAnalysisView({
     else if (section === 'convergence' && convSteps.length === 0) setSection('overview');
     else if (section === 'freqs' && modes.length === 0) setSection('overview');
     else if (section === 'tddft' && excitedStates.length === 0) setSection('overview');
-    else if (section === 'nmr' && !hasNmr) setSection('overview');
     else if (section === 'compare' && !canCompare) setSection('overview');
-  }, [section, hasProfile, convSteps.length, modes.length, excitedStates.length, hasNmr, canCompare]);
-
-  // Auto-pick available NMR nucleus
-  useEffect(() => {
-    if (!hasNmr) return;
-    const hasH = nmrList.some((n) => n.element === 'H');
-    const hasC = nmrList.some((n) => n.element === 'C');
-    if (nmrNucleus === 'H' && !hasH && hasC) setNmrNucleus('C');
-    else if (nmrNucleus === 'C' && !hasC && hasH) setNmrNucleus('H');
-  }, [hasNmr, nmrList, nmrNucleus]);
-
-  const filteredNmr = useMemo(() => {
-    const filtered = nmrNucleus === 'all' ? nmrList : nmrList.filter((n) => n.element === nmrNucleus);
-    return filtered.map((n) => {
-      const ref = n.element === 'H' ? tmsRefH : n.element === 'C' ? tmsRefC : undefined;
-      const shift = ref !== undefined ? ref - n.isotropicPpm : undefined;
-      return { ...n, shift };
-    });
-  }, [nmrList, nmrNucleus, tmsRefH, tmsRefC]);
+  }, [section, hasProfile, convSteps.length, modes.length, excitedStates.length, canCompare]);
 
   const comparisonRows = useMemo(
     () => (canCompare ? computeBoltzmannComparison(allProjects, compareTempK) : []),
@@ -947,43 +922,6 @@ export function LogAnalysisView({
     });
   };
 
-  const exportNmrCsv = () => {
-    const spec: TableExportSpec = {
-      id: 'nmr',
-      title: t(lang, 'nmrTableTitle'),
-      filenameBase: `${baseName}_nmr_giao`,
-      sheetName: 'NMR',
-      caption: `${t(lang, 'nmrTableTitle')} — ${dataset.name}`,
-      latexLabel: `tab:${baseName}_nmr`,
-      columns: [
-        { key: 'atom', label: t(lang, 'atomLabel'), align: 'l' },
-        { key: 'iso', label: 'σ_iso (ppm)', numeric: true, decimals: 3 },
-        { key: 'shift', label: 'δ (ppm)', numeric: true, decimals: 2 },
-        { key: 'aniso', label: 'Aniso (ppm)', numeric: true, decimals: 3 },
-      ],
-      rows: filteredNmr.map((n) => [
-        `${n.element}${n.atomIndex + 1}`,
-        n.isotropicPpm,
-        n.shift ?? '',
-        n.anisotropyPpm ?? '',
-      ]),
-    };
-    openTableOrFallback(spec, () => {
-      downloadCsv(
-        `${baseName}_nmr_giao.csv`,
-        ['Atom_Index', 'Element', 'Isotropic_Shielding_ppm', 'Chemical_Shift_ppm', 'Anisotropy_ppm'],
-        filteredNmr.map((n) => [
-          n.atomIndex + 1,
-          n.element,
-          n.isotropicPpm.toFixed(4),
-          n.shift !== undefined ? n.shift.toFixed(3) : '',
-          n.anisotropyPpm !== undefined ? n.anisotropyPpm.toFixed(4) : '',
-        ])
-      );
-      onNotify(t(lang, 'exportedCsvToast'));
-    });
-  };
-
   const exportCompareCsv = () => {
     const unitLbl = energyUnitSuffix(energyUnit);
     const spec: TableExportSpec = {
@@ -1080,12 +1018,6 @@ export function LogAnalysisView({
           {excitedStates.length > 0 && (
             <button type="button" className={`log-pill ${section === 'tddft' ? 'active' : ''}`} onClick={() => setSection('tddft')}>
               <span>TD-DFT ({excitedStates.length})</span>
-            </button>
-          )}
-          {hasNmr && (
-            <button type="button" className={`log-pill ${section === 'nmr' ? 'active' : ''}`} onClick={() => setSection('nmr')}>
-              <Radio size={13} />
-              <span>{t(lang, 'tabNmr')} ({nmrList.length})</span>
             </button>
           )}
           {canCompare && (
@@ -1747,85 +1679,6 @@ export function LogAnalysisView({
                     <td className="mono-sm">{st.wavelengthNm.toFixed(1)}</td>
                     <td className="mono-sm">{st.oscillatorStrength.toFixed(4)}</td>
                     <td>{st.label ?? '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {section === 'nmr' && hasNmr && (
-          <div className="log-card">
-            <div className="log-card-head">
-              <h3>{t(lang, 'nmrTableTitle')}</h3>
-              <div className="log-head-actions">
-                <div className="seg-group">
-                  <button type="button" className={`seg-btn ${nmrNucleus === 'H' ? 'active' : ''}`} onClick={() => setNmrNucleus('H')}>
-                    ¹H
-                  </button>
-                  <button type="button" className={`seg-btn ${nmrNucleus === 'C' ? 'active' : ''}`} onClick={() => setNmrNucleus('C')}>
-                    ¹³C
-                  </button>
-                  <button type="button" className={`seg-btn ${nmrNucleus === 'all' ? 'active' : ''}`} onClick={() => setNmrNucleus('all')}>
-                    {t(lang, 'nmrAllNuclei')}
-                  </button>
-                </div>
-                {nmrNucleus !== 'all' && (
-                  <label className="log-inline-input">
-                    <span>σ(TMS)</span>
-                    <input
-                      type="number"
-                      step={0.1}
-                      value={nmrNucleus === 'H' ? tmsRefH : tmsRefC}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) {
-                          if (nmrNucleus === 'H') setTmsRefH(v);
-                          else setTmsRefC(v);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
-                {onOpenChartExport && (
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    onClick={() =>
-                      onOpenChartExport({
-                        kind: 'nmr',
-                        dataset,
-                        nmrNucleus: nmrNucleus === 'C' ? 'C' : 'H',
-                        tmsRef: nmrNucleus === 'C' ? tmsRefC : tmsRefH,
-                      })
-                    }
-                  >
-                    <Download size={12} />
-                    <span>{t(lang, 'exportChartBtn')}</span>
-                  </button>
-                )}
-                <button type="button" className="mini-btn" onClick={exportNmrCsv}>
-                  <FileSpreadsheet size={12} />
-                  <span>{t(lang, 'exportTableBtn')}</span>
-                </button>
-              </div>
-            </div>
-            <table className="log-table">
-              <thead>
-                <tr>
-                  <th>{t(lang, 'atomLabel')}</th>
-                  <th>σ<sub>iso</sub> (ppm)</th>
-                  <th>δ (ppm)</th>
-                  <th>Aniso (ppm)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredNmr.map((n) => (
-                  <tr key={`${n.atomIndex}-${n.element}`}>
-                    <td className="mono-sm"><strong>{n.element}{n.atomIndex + 1}</strong></td>
-                    <td className="mono-sm">{n.isotropicPpm.toFixed(3)}</td>
-                    <td className="mono-sm">{n.shift !== undefined ? n.shift.toFixed(2) : '—'}</td>
-                    <td className="mono-sm">{n.anisotropyPpm !== undefined ? n.anisotropyPpm.toFixed(3) : '—'}</td>
                   </tr>
                 ))}
               </tbody>

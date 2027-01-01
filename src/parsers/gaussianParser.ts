@@ -1,6 +1,6 @@
-import { computeFormula, getElement, normalizeSymbol } from '../chemistry/elements';
+import { computeFormula, getElement } from '../chemistry/elements';
 import { HARTREE_TO_EV } from '../chemistry/units';
-import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, NmrShielding, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
+import type { Atom, ChemDataset, ExcitedState, Frame, LogDiagnostic, OptimizationStep, TerminationStatus, Vec3, VibrationalMode } from '../types';
 
 function parseOrientationBlock(lines: string[], startIndex: number): Atom[] {
   const atoms: Atom[] = [];
@@ -40,7 +40,6 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   const inputGeoms: { atoms: Atom[]; energy?: number }[] = [];
   const modes: VibrationalMode[] = [];
   const excitedStates: ExcitedState[] = [];
-  const nmrShieldings: NmrShielding[] = [];
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -268,37 +267,68 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       if (found) convergence.push(stepObj);
     }
 
-    // TD-DFT excited states + dominant MO transition composition
+    // TD-DFT excited states + dominant MO transition composition (excitations -> and de-excitations <-)
     const td = line.match(/Excited State\s+(\d+):\s+\S+\s+(-?\d+\.\d+)\s+eV\s+(-?\d+\.\d+)\s+nm\s+f=\s*(-?\d+\.\d+)/);
     if (td) {
       let dominantLabel: string | undefined;
       let bestCoeff = 0;
-      const transitions: Array<{ holeMoIdx: number; particleMoIdx: number; weight: number; coeff?: number }> = [];
+      const pairMap = new Map<
+        string,
+        { holeMoIdx: number; particleMoIdx: number; xCoeff: number; yCoeff: number; spin?: 'Alpha' | 'Beta' }
+      >();
       let tj = i + 1;
-      while (tj < lines.length && tj < i + 20) {
-        const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*->\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
+      while (tj < lines.length && tj < i + 32) {
+        const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*(->|<-)\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
         if (!tr) {
           if (lines[tj].includes('Excited State') || lines[tj].includes('SavETr') || !lines[tj].trim()) break;
           tj += 1;
           continue;
         }
-        const rawCoeff = Number(tr[5]);
-        const coeff = Math.abs(rawCoeff);
-        const hole1 = Number(tr[1]);
-        const part1 = Number(tr[3]);
-        if (Number.isInteger(hole1) && Number.isInteger(part1) && hole1 >= 1 && part1 >= 1 && coeff > 0) {
-          transitions.push({
-            holeMoIdx: hole1 - 1,
-            particleMoIdx: part1 - 1,
-            weight: coeff * coeff,
-            coeff: rawCoeff,
-          });
-        }
-        if (coeff > bestCoeff) {
-          bestCoeff = coeff;
-          dominantLabel = `${tr[1]}${tr[2]}→${tr[3]}${tr[4]} (${rawCoeff.toFixed(2)})`;
+        const rawCoeff = Number(tr[6]);
+        const arrow = tr[3];
+        const left1 = Number(tr[1]);
+        const right1 = Number(tr[4]);
+        const spinChar = (tr[2] || tr[5]).toUpperCase();
+        const spin: 'Alpha' | 'Beta' | undefined =
+          spinChar === 'A' ? 'Alpha' : spinChar === 'B' ? 'Beta' : undefined;
+        if (Number.isInteger(left1) && Number.isInteger(right1) && left1 >= 1 && right1 >= 1 && Number.isFinite(rawCoeff) && rawCoeff !== 0) {
+          // Gaussian prints both "occ -> virt" (X) and "occ <- virt" (Y); normalize if a file ever writes "virt <- occ".
+          const isDeexc = arrow === '<-';
+          const hole1 = isDeexc && left1 > right1 ? right1 : left1;
+          const part1 = isDeexc && left1 > right1 ? left1 : right1;
+          const key = `${spin ?? 'R'}:${hole1 - 1}:${part1 - 1}`;
+          let entry = pairMap.get(key);
+          if (!entry) {
+            entry = { holeMoIdx: hole1 - 1, particleMoIdx: part1 - 1, xCoeff: 0, yCoeff: 0, spin };
+            pairMap.set(key, entry);
+          }
+          if (isDeexc) {
+            entry.yCoeff += rawCoeff;
+          } else {
+            entry.xCoeff += rawCoeff;
+            if (Math.abs(rawCoeff) > bestCoeff) {
+              bestCoeff = Math.abs(rawCoeff);
+              dominantLabel = `${tr[1]}${tr[2]}→${tr[4]}${tr[5]} (${rawCoeff.toFixed(2)})`;
+            }
+          }
         }
         tj += 1;
+      }
+      const transitions: NonNullable<ExcitedState['transitions']> = [];
+      for (const entry of pairMap.values()) {
+        // Full TD-DFT 1TDM amplitude combines excitation X and de-excitation Y as (X + Y)
+        // (Plasser, J. Chem. Phys. 2012, 137, 22A514). Reduces identically to X in TDA.
+        const combined = entry.xCoeff + entry.yCoeff;
+        if (Math.abs(combined) > 1e-12) {
+          transitions.push({
+            holeMoIdx: entry.holeMoIdx,
+            particleMoIdx: entry.particleMoIdx,
+            weight: combined * combined,
+            coeff: combined,
+            ...(entry.yCoeff !== 0 ? { deexcitationCoeff: entry.yCoeff } : {}),
+            ...(entry.spin ? { spin: entry.spin } : {}),
+          });
+        }
       }
       excitedStates.push({
         state: Number(td[1]),
@@ -308,40 +338,6 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
         label: dominantLabel,
         ...(transitions.length > 0 ? { transitions } : {}),
       });
-    }
-
-    // GIAO NMR magnetic shielding tensors (overwrite with latest block)
-    if (line.includes('SCF GIAO Magnetic shielding tensor')) {
-      nmrShieldings.length = 0;
-      let nj = i + 1;
-      while (nj < lines.length) {
-        const nl = lines[nj];
-        if (
-          nl.includes('Leave Link') ||
-          nl.includes('End of Minotr') ||
-          nl.includes('Total nuclear spin-spin') ||
-          nl.includes('Normal termination')
-        ) {
-          break;
-        }
-        const nm = nl.match(
-          /^\s*(\d+)\s+([A-Za-z]{1,2})\s+Isotropic\s*=\s*(-?\d+\.\d+)\s+Anisotropy\s*=\s*(-?\d+\.\d+)/
-        );
-        if (nm) {
-          const atomIdx1 = Number(nm[1]);
-          const iso = Number(nm[3]);
-          const aniso = Number(nm[4]);
-          if (Number.isInteger(atomIdx1) && atomIdx1 >= 1 && Number.isFinite(iso)) {
-            nmrShieldings.push({
-              atomIndex: atomIdx1 - 1,
-              element: normalizeSymbol(nm[2]),
-              isotropicPpm: iso,
-              anisotropyPpm: Number.isFinite(aniso) ? aniso : undefined,
-            });
-          }
-        }
-        nj += 1;
-      }
     }
   }
 
@@ -437,7 +433,6 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     frames,
     modes,
     excitedStates,
-    nmrShieldings: nmrShieldings.length > 0 ? nmrShieldings : undefined,
     convergence: convergence.length > 0 ? convergence : undefined,
     summary: {
       method,

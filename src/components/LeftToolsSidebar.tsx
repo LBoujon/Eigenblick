@@ -68,6 +68,7 @@ interface LeftToolsSidebarProps {
   pinnedElements: string[];
   onTogglePinElement: (el: string) => void;
   selectedCount: number;
+  selectedAtoms?: number[];
   frozenCount: number;
   onToggleFreezeSelected: () => void;
   onClearFrozen: () => void;
@@ -120,6 +121,7 @@ export function LeftToolsSidebar({
   pinnedElements,
   onTogglePinElement,
   selectedCount,
+  selectedAtoms = [],
   frozenCount,
   onToggleFreezeSelected,
   onClearFrozen,
@@ -1082,47 +1084,58 @@ export function LeftToolsSidebar({
                           <span><i className="elf-dot elf-dot-lone" />{t(lang, 'elfBasinLone')}</span>
                           <span><i className="elf-dot elf-dot-bond" />{t(lang, 'elfBasinBond')}</span>
                         </div>
-                        {cube.elfBasinSummary && (
-                          <div className="elf-pop-box">
-                            <div className="elf-pop-head">
-                              <span>{t(lang, 'elfPopTitle')}</span>
-                              <span className="mono-sm">Σ {cube.elfBasinSummary.totalElectrons.toFixed(1)} e⁻</span>
-                            </div>
-                            <div className="elf-pop-grid mono-sm">
-                              <span><i className="elf-dot elf-dot-core" />{cube.elfBasinSummary.core.electrons.toFixed(1)} e⁻</span>
-                              <span><i className="elf-dot elf-dot-lone" />{cube.elfBasinSummary.lone.electrons.toFixed(1)} e⁻</span>
-                              <span><i className="elf-dot elf-dot-bond" />{cube.elfBasinSummary.bond.electrons.toFixed(1)} e⁻</span>
-                            </div>
-                            {cube.elfBasinSummary.basins && cube.elfBasinSummary.basins.length > 0 && (
-                              <details className="elf-basin-details">
-                                <summary>{t(lang, 'elfBasinTableToggle')} ({cube.elfBasinSummary.basins.length})</summary>
-                                <table className="elf-basin-table mono-sm">
-                                  <thead>
-                                    <tr>
-                                      <th>{t(lang, 'elfBasinColId')}</th>
-                                      <th>e⁻</th>
-                                      <th>Å³</th>
-                                      <th>η<sub>max</sub></th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {cube.elfBasinSummary.basins.slice(0, 16).map((b) => (
-                                      <tr key={b.id}>
-                                        <td>
-                                          <i className={`elf-dot elf-dot-${b.kind}`} />
-                                          {b.label}
-                                        </td>
-                                        <td>{b.electrons.toFixed(2)}</td>
-                                        <td>{b.volumeAng3.toFixed(2)}</td>
-                                        <td>{b.peakElf.toFixed(2)}</td>
+                        {cube.elfBasinSummary && (() => {
+                          const s = cube.elfBasinSummary;
+                          const assigned = s.assignedElectrons ?? (s.core.electrons + s.lone.electrons + s.bond.electrons);
+                          const unassigned = s.unassignedElectrons ?? Math.max(0, s.totalElectrons - assigned);
+                          return (
+                            <div className="elf-pop-box" title={t(lang, 'elfPopToleranceHint')}>
+                              <div className="elf-pop-head">
+                                <span>{t(lang, 'elfPopTitle')}</span>
+                                <span className="mono-sm">Σ {assigned.toFixed(2)} e⁻</span>
+                              </div>
+                              <div className="elf-pop-grid mono-sm">
+                                <span><i className="elf-dot elf-dot-core" />{s.core.electrons.toFixed(2)} e⁻</span>
+                                <span><i className="elf-dot elf-dot-lone" />{s.lone.electrons.toFixed(2)} e⁻</span>
+                                <span><i className="elf-dot elf-dot-bond" />{s.bond.electrons.toFixed(2)} e⁻</span>
+                              </div>
+                              <div className="elf-pop-meta mono-sm" style={{ display: 'flex', justifyContent: 'space-between', opacity: 0.72, fontSize: '0.68rem', marginTop: 4 }}>
+                                <span>{t(lang, 'elfPopBoxLabel')}: {s.totalElectrons.toFixed(2)} e⁻</span>
+                                <span>η&lt;0.03: {unassigned.toFixed(3)}</span>
+                              </div>
+                              {s.basins && s.basins.length > 0 && (
+                                <details className="elf-basin-details">
+                                  <summary>{t(lang, 'elfBasinTableToggle')} ({s.basins.length})</summary>
+                                  <table className="elf-basin-table mono-sm">
+                                    <thead>
+                                      <tr>
+                                        <th>{t(lang, 'elfBasinColId')}</th>
+                                        <th>e⁻</th>
+                                        <th title={t(lang, 'elfBasinColIsoVolHint')}>V<sub>0.7</sub></th>
+                                        <th>η<sub>max</sub></th>
                                       </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </details>
-                            )}
-                          </div>
-                        )}
+                                    </thead>
+                                    <tbody>
+                                      {s.basins.slice(0, 16).map((b) => (
+                                        <tr key={b.id}>
+                                          <td>
+                                            <i className={`elf-dot elf-dot-${b.kind}`} />
+                                            {b.label}
+                                          </td>
+                                          <td>{b.electrons.toFixed(2)}</td>
+                                          <td title={`${t(lang, 'elfBasinColFullVol')}: ${(b.basinVolumeAng3 ?? b.volumeAng3).toFixed(3)} Å³`}>
+                                            {b.volumeAng3.toFixed(2)}
+                                          </td>
+                                          <td>{b.peakElf.toFixed(3)}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </details>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div className="elf-io-row">
                           {onLoadElfBasinCube && (
                             <>
@@ -1200,8 +1213,70 @@ export function LeftToolsSidebar({
                                 {ax.toUpperCase()}
                               </button>
                             ))}
+                            {atoms.length >= 3 && (
+                              <button
+                                type="button"
+                                className={`seg-btn ${settings.elfSliceAxis === 'atoms' ? 'active' : ''}`}
+                                title={t(lang, 'elfSliceAtomsHint')}
+                                onClick={() => {
+                                  const picked: [number, number, number] =
+                                    selectedAtoms.length >= 3
+                                      ? [selectedAtoms[0], selectedAtoms[1], selectedAtoms[2]]
+                                      : settings.elfSliceAtoms ?? [0, 1, 2];
+                                  onChangeSettings({
+                                    elfSliceAxis: 'atoms',
+                                    elfSliceAtoms: picked,
+                                    elfSliceOffset: 0.5,
+                                  });
+                                }}
+                              >
+                                {t(lang, 'elfSlice3Atom')}
+                              </button>
+                            )}
                           </div>
                         </div>
+                        {settings.elfSliceAxis === 'atoms' && atoms.length >= 3 && (() => {
+                          const cur: [number, number, number] = settings.elfSliceAtoms ?? [0, 1, 2];
+                          const updateAtomAt = (slot: 0 | 1 | 2, nextIdx: number) => {
+                            const updated: [number, number, number] = [cur[0], cur[1], cur[2]];
+                            updated[slot] = nextIdx;
+                            onChangeSettings({ elfSliceAtoms: updated });
+                          };
+                          return (
+                            <div className="elf-slice-atoms-wrap" title={t(lang, 'elfSliceAtomsHint')}>
+                              <div className="elf-slice-atoms-row">
+                                {([0, 1, 2] as const).map((slot) => (
+                                  <select
+                                    key={slot}
+                                    className="elf-slice-atom-select mono-sm"
+                                    value={Math.min(atoms.length - 1, Math.max(0, cur[slot]))}
+                                    onChange={(e) => updateAtomAt(slot, Number(e.target.value))}
+                                  >
+                                    {atoms.map((a, idx) => (
+                                      <option key={idx} value={idx}>
+                                        {a.element}{idx + 1}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ))}
+                                {selectedAtoms.length >= 3 && (
+                                  <button
+                                    type="button"
+                                    className="seg-btn"
+                                    onClick={() =>
+                                      onChangeSettings({
+                                        elfSliceAtoms: [selectedAtoms[0], selectedAtoms[1], selectedAtoms[2]],
+                                        elfSliceOffset: 0.5,
+                                      })
+                                    }
+                                  >
+                                    {t(lang, 'elfSliceUseSelected')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         <div className="kv-row esp-mode-row">
                           <span>{t(lang, 'elfSlicePalette')}</span>
                           <div className="seg-group">

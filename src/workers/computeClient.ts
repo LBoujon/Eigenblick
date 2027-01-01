@@ -1,12 +1,20 @@
 import {
   evaluateElfGrid,
   evaluateEspOnExactDensityGrid,
+  evaluateExactQmEspOnMeshVertices,
   evaluateMoGrid,
 } from '../chemistry/moEvaluator';
+import {
+  analyzeTheodoreWithBasis,
+  prepareTheodoreMoVectors,
+  type FragmentTransitionInput,
+  type PreparedTheodoreMoVectors,
+  type TheodoreBasisAnalysisResult,
+} from '../chemistry/theodore';
 import { optimizeGeometryUff, type OptimizeResult } from '../chemistry/uffOptimizer';
 import { extractIsosurfaceMesh, type IsosurfaceMeshData } from '../renderer/marchingCubes';
 import type { Atom, Bond, CubeVolume, ElfColorMode, OrbitalBasis } from '../types';
-import type { ComputeWorkerRequest, ComputeWorkerResponse } from './computeWorker';
+import type { ComputeWorkerRequest, ComputeWorkerResponse, EspExactIsoContext } from './computeWorker';
 
 type PendingEntry = {
   resolve: (value: unknown) => void;
@@ -20,6 +28,27 @@ let espWorkerDisabled = false;
 let espPending: { id: number; resolve: (v: CubeVolume) => void; reject: (e: unknown) => void } | null = null;
 let nextRequestId = 1;
 const pending = new Map<number, PendingEntry>();
+const fallbackTheodoreCache = new Map<string, PreparedTheodoreMoVectors>();
+
+function runTheodoreLocalFallback(
+  cacheKey: string,
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  fragmentIds: number[],
+  transitions: FragmentTransitionInput[],
+  fragmentLabels?: string[],
+): TheodoreBasisAnalysisResult {
+  let prepared = fallbackTheodoreCache.get(cacheKey);
+  if (!prepared) {
+    prepared = prepareTheodoreMoVectors(basis, atoms);
+    if (fallbackTheodoreCache.size >= 4) {
+      const oldest = fallbackTheodoreCache.keys().next().value;
+      if (oldest !== undefined) fallbackTheodoreCache.delete(oldest);
+    }
+    fallbackTheodoreCache.set(cacheKey, prepared);
+  }
+  return analyzeTheodoreWithBasis(basis, fragmentIds, transitions, atoms, prepared, fragmentLabels);
+}
 
 function getWorker(): Worker | null {
   if (workerDisabled || typeof Worker === 'undefined') return null;
@@ -79,25 +108,70 @@ export async function runUffInWorker(
   });
 }
 
+function extractIsosurfaceLocalFallback(
+  cube: CubeVolume,
+  isoValue: number,
+  sign: 1 | -1,
+  elfColorMode?: ElfColorMode,
+  espExactContext?: EspExactIsoContext,
+): IsosurfaceMeshData {
+  const result = extractIsosurfaceMesh(cube, isoValue, sign, elfColorMode);
+  if (
+    sign === 1 &&
+    result.vertexCount > 0 &&
+    espExactContext &&
+    cube.kind === 'esp-mapped' &&
+    cube.espSource === 'qm-exact'
+  ) {
+    const iso = Math.abs(isoValue);
+    const outOfBand =
+      !cube.espColorData ||
+      !cube.espBandRange ||
+      iso < cube.espBandRange[0] * 1.15 ||
+      iso > cube.espBandRange[1] * 0.85;
+    if (outOfBand) {
+      const meshEsp = evaluateExactQmEspOnMeshVertices(
+        espExactContext.basis,
+        espExactContext.atoms,
+        result.positions,
+      );
+      if (meshEsp) {
+        result.colors = meshEsp.colors;
+        result.espSpan = meshEsp.span;
+      }
+    }
+  }
+  return result;
+}
+
 export async function runIsosurfaceInWorker(
   cube: CubeVolume,
   isoValue: number,
   sign: 1 | -1,
   elfColorMode?: ElfColorMode,
+  espExactContext?: EspExactIsoContext,
 ): Promise<IsosurfaceMeshData> {
   const w = getWorker();
   if (!w) {
-    return extractIsosurfaceMesh(cube, isoValue, sign, elfColorMode);
+    return extractIsosurfaceLocalFallback(cube, isoValue, sign, elfColorMode, espExactContext);
   }
   const id = nextRequestId++;
-  const req: ComputeWorkerRequest = { id, type: 'iso', cube, isoValue, sign, elfColorMode };
+  const req: ComputeWorkerRequest = {
+    id,
+    type: 'iso',
+    cube,
+    isoValue,
+    sign,
+    elfColorMode,
+    espExactContext,
+  };
   return new Promise<IsosurfaceMeshData>((resolve, reject) => {
     pending.set(id, {
       resolve: resolve as (v: unknown) => void,
       reject,
     });
     w.postMessage(req);
-  }).catch(() => extractIsosurfaceMesh(cube, isoValue, sign, elfColorMode));
+  }).catch(() => extractIsosurfaceLocalFallback(cube, isoValue, sign, elfColorMode, espExactContext));
 }
 
 export async function runElfInWorker(
@@ -141,6 +215,38 @@ export async function runMoInWorker(
   }).catch(() => evaluateMoGrid(basis, atoms, moIndex, gridSize));
 }
 
+export async function runTheodoreInWorker(
+  cacheKey: string,
+  basis: OrbitalBasis,
+  atoms: Atom[],
+  fragmentIds: number[],
+  transitions: FragmentTransitionInput[],
+  fragmentLabels?: string[],
+): Promise<TheodoreBasisAnalysisResult> {
+  const w = getWorker();
+  if (!w) {
+    return runTheodoreLocalFallback(cacheKey, basis, atoms, fragmentIds, transitions, fragmentLabels);
+  }
+  const id = nextRequestId++;
+  const req: ComputeWorkerRequest = {
+    id,
+    type: 'theodore',
+    cacheKey,
+    basis,
+    atoms,
+    fragmentIds,
+    fragmentLabels,
+    transitions,
+  };
+  return new Promise<TheodoreBasisAnalysisResult>((resolve, reject) => {
+    pending.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
+    w.postMessage(req);
+  }).catch(() => runTheodoreLocalFallback(cacheKey, basis, atoms, fragmentIds, transitions, fragmentLabels));
+}
+
 function getEspWorker(): Worker | null {
   if (espWorkerDisabled || typeof Worker === 'undefined') return null;
   if (espWorkerInstance) return espWorkerInstance;
@@ -178,6 +284,7 @@ export async function runEspExactInWorker(
   basis: OrbitalBasis,
   atoms: Atom[],
   gridSize = 26,
+  targetIso?: number,
 ): Promise<CubeVolume> {
   // Abort any in-flight exact ESP job so CPU is freed immediately for the latest request
   if (espPending && espWorkerInstance) {
@@ -190,10 +297,10 @@ export async function runEspExactInWorker(
 
   const w = getEspWorker();
   if (!w) {
-    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize);
+    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize, true, targetIso);
   }
   const id = nextRequestId++;
-  const req: ComputeWorkerRequest = { id, type: 'esp-exact', basis, atoms, gridSize };
+  const req: ComputeWorkerRequest = { id, type: 'esp-exact', basis, atoms, gridSize, targetIso };
   return new Promise<CubeVolume>((resolve, reject) => {
     espPending = { id, resolve, reject };
     w.postMessage(req);
@@ -201,6 +308,6 @@ export async function runEspExactInWorker(
     if (err instanceof Error && err.message === 'ESP_SUPERSEDED') {
       throw err;
     }
-    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize);
+    return evaluateEspOnExactDensityGrid(basis, atoms, gridSize, true, targetIso);
   });
 }

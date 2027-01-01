@@ -748,7 +748,6 @@ export default function App() {
     if (doc.dataset.frames.length > 1) setDrawerTab('pes');
     else if (doc.dataset.modes.length > 0) setDrawerTab('ir');
     else if (doc.dataset.excitedStates.length > 0) setDrawerTab('uv');
-    else if (doc.dataset.nmrShieldings && doc.dataset.nmrShieldings.length > 0) setDrawerTab('nmr');
     else if (doc.dataset.orbitalBasis && doc.dataset.orbitalBasis.mos.length > 0) setDrawerTab('mo');
   }, []);
 
@@ -1884,7 +1883,7 @@ export default function App() {
             );
           }
           const cube = useExactRho
-            ? await runEspExactInWorker(dataset.orbitalBasis!, atoms, gridSize)
+            ? await runEspExactInWorker(dataset.orbitalBasis!, atoms, gridSize, 0.002)
             : evaluateEspMappedGrid(atoms, gridSize);
           if (reqId !== surfaceReqIdRef.current || activeProjectIdRef.current !== originProjectId) return;
           setDataset((prev) => ({ ...prev, cube }));
@@ -2254,6 +2253,7 @@ export default function App() {
                 pinnedElements={pinnedElements}
                 onTogglePinElement={handleTogglePinElement}
                 selectedCount={selectedAtoms.length}
+                selectedAtoms={selectedAtoms}
                 frozenCount={frozenAtoms.length}
                 onToggleFreezeSelected={handleToggleFreezeSelected}
                 onClearFrozen={() => setFrozenAtoms([])}
@@ -2319,6 +2319,7 @@ export default function App() {
                 bondsOverride={activeBonds}
                 dipoleVector={dataset.summary.dipoleVector}
                 cube={dataset.cube ?? null}
+                orbitalBasis={dataset.orbitalBasis}
                 fitKey={dataset.id}
                 settings={settings}
                 toolMode={toolMode}

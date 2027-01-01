@@ -410,12 +410,6 @@ export function RightInfoSidebar({
                   </strong>
                 </div>
               )}
-              {dataset.nmrShieldings && dataset.nmrShieldings.length > 0 && (
-                <div className="kv-row">
-                  <span>{t(lang, 'tabNmr')}</span>
-                  <strong className="mono-sm">{dataset.nmrShieldings.length} GIAO</strong>
-                </div>
-              )}
             </div>
           )}
         </section>

@@ -378,7 +378,6 @@ export function CompChemModal({
                     <option value="sp">{lang === 'es' ? 'Single Point (Energía)' : 'Single Point (Energy)'}</option>
                     <option value="tddft">{lang === 'es' ? 'TD-DFT (Absorción / UV-Vis)' : 'TD-DFT (Absorption / UV-Vis)'}</option>
                     <option value="opt_s1">{lang === 'es' ? 'Optimización S₁ (Emisión)' : 'Excited-state Opt (S₁)'}</option>
-                    <option value="nmr">{lang === 'es' ? 'RMN (GIAO)' : 'NMR (GIAO)'}</option>
                     <option value="nbo">NBO</option>
                   </select>
                 </label>

@@ -14,6 +14,7 @@ import {
 } from '../src/chemistry/elements.ts';
 import { createButaneScanDemo } from '../src/demos/butaneScan.ts';
 import { createEthenePiCubeDemo } from '../src/demos/ethenePiCube.ts';
+import { createPnaTheodoreDemo } from '../src/demos/pnaTheodore.ts';
 import { createSn2Demo } from '../src/demos/sn2TransitionState.ts';
 import { createWaterElfDemo } from '../src/demos/waterElf.ts';
 import { parseCif } from '../src/parsers/cifParser.ts';
@@ -30,16 +31,27 @@ import {
   ELF_BASIN_BOND,
   ELF_BASIN_CORE,
   ELF_BASIN_LONE,
+  elfCoreRadiusAng,
   elfValueToRgb,
   evaluateDensityGrid,
   evaluateElfGrid,
   evaluateEspGrid,
   evaluateEspMappedGrid,
   evaluateEspOnExactDensityGrid,
+  evaluateExactQmEspOnMeshVertices,
   evaluateMoGrid,
   formatMoTag,
   summarizeExternalElfBasinCube,
 } from '../src/chemistry/moEvaluator.ts';
+import {
+  computeThreeAtomPlaneSlice,
+  createCubeWorldSampler,
+} from '../src/chemistry/elfSlicePlane.ts';
+import {
+  buildIndividualElfBasins,
+  classifyElfBasinsWithCounts,
+  integrateElfBasinPopulations,
+} from '../src/chemistry/elfBasins.ts';
 import {
   buildHermiteDensityPairs,
   computeOverlapMatrix,
@@ -54,7 +66,10 @@ import {
   buildTheodoreDataFromExcitedStates,
   computeMoFragmentWeights,
   computeMoFragmentWeightsDetailed,
+  prepareTheodoreMoVectors,
+  resolveSpinMoIndex,
 } from '../src/chemistry/theodore.ts';
+import { runIsosurfaceInWorker } from '../src/workers/computeClient.ts';
 import {
   appendAtomsWithOffset,
   detectQueryKind,
@@ -897,45 +912,6 @@ Mulliken Charges                           R   N=           2
   assert.ok(esp.maxAbs > 0.01);
 });
 
-test('Gaussian and ORCA parsers extract GIAO NMR magnetic shielding tensors', () => {
-  const gNmr = `
-                         Standard orientation:
- ---------------------------------------------------------------------
- Center     Atomic      Atomic             Coordinates (Angstroms)
- Number     Number       Type             X           Y           Z
- ---------------------------------------------------------------------
-      1          6           0        0.000000    0.000000    0.000000
-      2          1           0        0.629100    0.629100    0.629100
- ---------------------------------------------------------------------
- SCF GIAO Magnetic shielding tensor (ppm):
-      1  C    Isotropic =   191.4200   Anisotropy =     0.0100
-      2  H    Isotropic =    31.6500   Anisotropy =     8.4200
-`.trim();
-  const gDs = parseGaussianLog(gNmr, 'methane_nmr.log');
-  assert.equal(gDs.nmrShieldings?.length, 2);
-  assert.equal(gDs.nmrShieldings?.[0].atomIndex, 0);
-  assert.equal(gDs.nmrShieldings?.[0].element, 'C');
-  assert.ok(Math.abs((gDs.nmrShieldings?.[0].isotropicPpm ?? 0) - 191.42) < 1e-4);
-  assert.ok(Math.abs((gDs.nmrShieldings?.[1].anisotropyPpm ?? 0) - 8.42) < 1e-4);
-
-  const oNmr = `
-CARTESIAN COORDINATES (ANGSTROEM)
----------------------------------
-  C      0.000000    0.000000    0.000000
-  H      0.629100    0.629100    0.629100
-CHEMICAL SHIELDING SUMMARY (ppm)
-Nucleus  Element    Isotropic     Anisotropy
--------  -------  ------------  ------------
-      0     C         189.250          0.020
-      1     H          31.510          7.900
-`.trim();
-  const oDs = parseOrcaOut(oNmr, 'methane_nmr.out');
-  assert.equal(oDs.nmrShieldings?.length, 2);
-  assert.equal(oDs.nmrShieldings?.[0].atomIndex, 0);
-  assert.equal(oDs.nmrShieldings?.[1].element, 'H');
-  assert.ok(Math.abs((oDs.nmrShieldings?.[1].isotropicPpm ?? 0) - 31.51) < 1e-4);
-});
-
 test('computeMolecularAnalytics calculates MW, exact mass, ESI-MS adducts, and elemental % offline', () => {
   // Caffeine C8H10N4O2
   const caffeine = [
@@ -1323,10 +1299,6 @@ test('publication chart SVG exporter prevents axis/unit overlap and respects cus
       { state: 1, energyEv: 3.45, wavelengthNm: 359.4, oscillatorStrength: 0.42 },
       { state: 2, energyEv: 4.92, wavelengthNm: 252.0, oscillatorStrength: 0.85 },
     ],
-    nmrShieldings: [
-      { atomIndex: 0, element: 'H', isotropicPpm: 24.5 },
-      { atomIndex: 1, element: 'C', isotropicPpm: 54.2 },
-    ],
     convergence: [
       { step: 1, maxForce: 0.015, rmsForce: 0.008, maxDisp: 0.04, maxForceThresh: 0.00045, rmsForceThresh: 0.0003, maxDispThresh: 0.0018 },
       { step: 2, maxForce: 0.002, rmsForce: 0.001, maxDisp: 0.008, maxForceThresh: 0.00045, rmsForceThresh: 0.0003, maxDispThresh: 0.0018 },
@@ -1368,7 +1340,7 @@ test('publication chart SVG exporter prevents axis/unit overlap and respects cus
   );
 
   // Verify all other chart kinds render valid SVG without throwing
-  for (const kind of ['ir', 'uv', 'nmr', 'convergence'] as const) {
+  for (const kind of ['ir', 'uv', 'convergence'] as const) {
     const kCtx = { kind, dataset: ircDataset };
     const kCfg = getDefaultChartExportConfig(kCtx, 'en', 'kcal');
     const kRes = buildPublicationChartSvg(kCtx, kCfg, 'en');
@@ -2331,10 +2303,10 @@ test('parseCubeVolume auto-detects ELF cubes and classifyElfBasinCube maps TopMo
   assert.equal(mapped[idx(4, 2, 2)], ELF_BASIN_BOND, 'Basin 3 at H must classify as Bond');
 });
 
-test('createWaterElfDemo computes real RHF/STO-3G H2O ELF with Core, Lone Pair, and Bond basins', () => {
+test('createWaterElfDemo computes real RHF/6-31G(d,p) H2O ELF with Core, Lone Pair, and Bond basins', () => {
   const ds = createWaterElfDemo();
   assert.equal(ds.cube?.kind, 'elf');
-  assert.ok(ds.orbitalBasis && ds.orbitalBasis.mos.length === 7);
+  assert.ok(ds.orbitalBasis && ds.orbitalBasis.mos.length === 25);
   const cube = ds.cube!;
   const basins = cube.elfBasinData!;
   let nCore = 0;
@@ -2840,6 +2812,17 @@ test('individual ELF basins table descriptors and TheoDORE TD-DFT fragment analy
   for (const b of basins) {
     assert.ok(b.electrons > 0 && b.volumeAng3 >= 0 && b.peakElf >= 0 && b.peakElf <= 1.0001);
   }
+  // High-resolution grids (48³) must also keep both V(O1) lone pairs separated with C2v populations
+  const elf48 = evaluateElfGrid(water.orbitalBasis!, water.frames[0].atoms, 48);
+  const b48 = elf48.elfBasinSummary?.basins ?? [];
+  assert.equal(b48.length, 5, `Expected 5 H2O basins at 48³, got ${b48.length}`);
+  assert.equal(b48.filter((b) => b.kind === 'core').length, 1);
+  assert.equal(b48.filter((b) => b.kind === 'lone').length, 2);
+  assert.equal(b48.filter((b) => b.kind === 'bond').length, 2);
+  const loneSum48 = b48.filter((b) => b.kind === 'lone').reduce((s, b) => s + b.electrons, 0);
+  const bondSum48 = b48.filter((b) => b.kind === 'bond').reduce((s, b) => s + b.electrons, 0);
+  assert.ok(Math.abs(loneSum48 - 4.42) < 0.25, `Expected V(O) total ~4.42 e- at 48³, got ${loneSum48}`);
+  assert.ok(Math.abs(bondSum48 - 3.33) < 0.25, `Expected V(O,H) total ~3.33 e- at 48³, got ${bondSum48}`);
 
   // 2. TheoDORE 2-fragment Ω matrix analysis (Donor A = atom 0, Acceptor B = atom 1)
   const basis = {
@@ -3059,7 +3042,7 @@ test('Exact quantum mechanical ESP (McMurchie-Davidson GTO 1e integrals) matches
     assert.ok(err < 1e-9, `At r=${r} Bohr: got ${vQm[i]}, expected ${expected} (err=${err})`);
   }
 
-  // Real H2O RHF/STO-3G exact QM ESP: negative on O lone-pair side (+z), positive on H side (-z), C2v symmetric
+  // Real H2O RHF/6-31G(d,p) exact QM ESP: negative on O lone-pair side (+z), positive on H side (-z), C2v symmetric
   const water = createWaterElfDemo();
   const atoms = water.frames[0].atoms;
   const qmEspCube = evaluateEspOnExactDensityGrid(water.orbitalBasis!, atoms, 22);
@@ -3244,3 +3227,927 @@ test('TheoDORE exact coherent 1TDM preserves phase interference on symmetric exc
   assert.ok(Math.abs(res.analysis[1].omega.ba - 0.5) < 1e-6);
   assert.ok(Math.abs(res.analysis[1].netChargeTransfer) < 1e-6);
 });
+
+test('TheoDORE 3-fragment N×N Ω matrix, TD-DFT de-excitations (<-), and pNA p_z π demo', () => {
+  // 1. 3-fragment complex M (0), L1 (1), L2 (2) with coherent 1TDM phase interference
+  const atoms3 = [
+    { element: 'Fe', x: 0, y: 0, z: 0 },
+    { element: 'N', x: -4.5, y: 0, z: 0 },
+    { element: 'N', x: 4.5, y: 0, z: 0 },
+  ];
+  const s2 = Math.SQRT1_2;
+  const basis3 = {
+    shells: atoms3.map((_, idx) => ({
+      atomIndex: idx,
+      type: 'S' as const,
+      primitives: [{ alpha: 2.0, coeff: 1.0 }],
+    })),
+    homoIndex: 0,
+    mos: [
+      { index: 1, energyHa: -0.35, occ: 2, coeffs: [1, 0, 0] },      // M
+      { index: 2, energyHa: -0.05, occ: 0, coeffs: [0, s2, s2] },    // L1 + L2
+      { index: 3, energyHa: -0.04, occ: 0, coeffs: [0, s2, -s2] },   // L1 - L2
+    ],
+  };
+
+  const precomputed = prepareTheodoreMoVectors(basis3, atoms3);
+  const res3 = analyzeTheodoreWithBasis(
+    basis3,
+    [0, 1, 2],
+    [
+      // Coherent sum (0->1 + 0->2)/sqrt(2) localizes electron purely onto L1 -> CT(M->L1)
+      {
+        state: 1,
+        energyEv: 2.6,
+        pairs: [
+          { holeMoIdx: 0, particleMoIdx: 1, weight: 0.5, coeff: s2 },
+          { holeMoIdx: 0, particleMoIdx: 2, weight: 0.5, coeff: s2 },
+        ],
+      },
+      // Pure 0->1: hole on M (100%), electron split 50/50 between L1 and L2
+      {
+        state: 2,
+        energyEv: 2.9,
+        pairs: [{ holeMoIdx: 0, particleMoIdx: 1, weight: 1.0, coeff: 1.0 }],
+      },
+    ],
+    atoms3,
+    precomputed,
+    ['M', 'L1', 'L2'],
+  );
+
+  assert.equal(res3.method, 'lowdin');
+  assert.equal(res3.coherent1Tdm, true);
+  assert.equal(res3.fragmentCount, 3);
+  assert.deepEqual(res3.fragmentLabels, ['M', 'L1', 'L2']);
+
+  // State 1: pure M -> L1 MLCT
+  const st1 = res3.analysis[0];
+  assert.equal(st1.omegaMatrix.length, 3);
+  const sum1 = st1.omegaMatrix.flat().reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(sum1 - 1) < 1e-10, `Sum of 3x3 Ω must be 1, got ${sum1}`);
+  assert.ok(st1.omegaMatrix[0][1] > 0.999, `Expected Ω[M][L1] ≈ 1, got ${st1.omegaMatrix[0][1]}`);
+  assert.ok(st1.omegaMatrix[0][2] < 1e-6, `Expected Ω[M][L2] ≈ 0, got ${st1.omegaMatrix[0][2]}`);
+  assert.ok(st1.ctIndex > 0.999);
+  assert.ok(Math.abs(st1.pos - 1.5) < 1e-6);
+  assert.ok(Math.abs(st1.pr - 1.0) < 1e-6);
+  assert.equal(st1.character, 'CT(M->L1)');
+
+  // State 2: symmetric M -> (L1, L2): POS = 0.5*(1 + 2.5) = 1.75, PR = 0.5*(1 + 2) = 1.5
+  const st2 = res3.analysis[1];
+  assert.ok(Math.abs(st2.omegaMatrix[0][1] - 0.5) < 1e-6);
+  assert.ok(Math.abs(st2.omegaMatrix[0][2] - 0.5) < 1e-6);
+  assert.ok(Math.abs(st2.ctIndex - 1.0) < 1e-6);
+  assert.ok(Math.abs(st2.pos - 1.75) < 1e-6, `Expected POS=1.75, got ${st2.pos}`);
+  assert.ok(Math.abs(st2.pr - 1.5) < 1e-6, `Expected PR=1.5, got ${st2.pr}`);
+
+  // 2. Gaussian TD-DFT de-excitation (<-) parsing and X + Y combination
+  const gDeexcLog = `
+ Entering Gaussian System
+ Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000   -0.370000
+      2          1           0        0.000000    0.000000    0.370000
+ ---------------------------------------------------------------------
+ SCF Done:  E(RB3LYP) =  -1.17500000     A.U. after    5 cycles
+ Excitation energies and oscillator strengths:
+ Excited State   1:      Singlet-A      5.4000 eV  229.60 nm  f=0.2500  <S**2>=0.000
+       1 -> 2         0.70000
+       1 <- 2        -0.12000
+ Normal termination of Gaussian 16
+`;
+  const gDe = parseGaussianLog(gDeexcLog, 'deexc_g16.log');
+  assert.equal(gDe.excitedStates[0].transitions?.length, 1);
+  assert.ok(Math.abs((gDe.excitedStates[0].transitions?.[0].coeff ?? 0) - 0.58) < 1e-6);
+  assert.ok(Math.abs((gDe.excitedStates[0].transitions?.[0].deexcitationCoeff ?? 0) - -0.12) < 1e-6);
+
+  // 3. ORCA TD-DFT de-excitation (<-) parsing and X + Y combination
+  const orcaDeexcOut = `
+                                 *****************
+                                 * O   R   C   A *
+                                 *****************
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H      0.000000    0.000000   -0.370000
+  H      0.000000    0.000000    0.370000
+
+FINAL SINGLE POINT ENERGY        -1.175000000000
+
+STATE  1:  E=   0.200000 au      5.442 eV    43895.0 cm**-1
+     0a ->   1a  :     0.950000 (c=  0.97467943)
+     0a <-   1a  :     0.010000 (c= -0.10000000)
+
+-----------------------------------------------------------------------------
+         ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+-----------------------------------------------------------------------------
+State   Energy    Wavelength  fosc         T2        TX        TY        TZ
+        (cm-1)      (nm)                 (au**2)    (au)      (au)      (au)
+-----------------------------------------------------------------------------
+   1   43895.0    227.8   0.240000   0.10000   0.00000   0.00000   0.31622
+
+****ORCA TERMINATED NORMALLY****
+`;
+  const oDe = parseOrcaOut(orcaDeexcOut, 'deexc_orca.out');
+  assert.equal(oDe.excitedStates[0].transitions?.length, 1);
+  assert.ok(Math.abs((oDe.excitedStates[0].transitions?.[0].coeff ?? 0) - 0.87467943) < 1e-6);
+  assert.ok(Math.abs((oDe.excitedStates[0].transitions?.[0].deexcitationCoeff ?? 0) - -0.1) < 1e-6);
+
+  // 4. Upgraded p-nitroaniline demo uses p_z π orbitals (antisymmetric nodal plane at z = 0)
+  const pna = createPnaTheodoreDemo();
+  assert.ok(pna.orbitalBasis);
+  const pShells = pna.orbitalBasis.shells.filter((s) => s.type === 'P');
+  assert.equal(pShells.length, 10, 'All 10 conjugated heavy atoms in pNA should carry P shells');
+  const homoCube = evaluateMoGrid(pna.orbitalBasis, pna.frames[0].atoms, pna.orbitalBasis.homoIndex!, 17);
+  assert.equal(homoCube.hasNegative, true, 'pNA π HOMO must have both positive and negative lobes');
+  const midZ = Math.floor(homoCube.nz / 2);
+  let maxNodalPlane = 0;
+  let maxOffPlane = 0;
+  for (let ix = 0; ix < homoCube.nx; ix += 1) {
+    for (let iy = 0; iy < homoCube.ny; iy += 1) {
+      const v0 = Math.abs(homoCube.data[(ix * homoCube.ny + iy) * homoCube.nz + midZ]);
+      const vHi = Math.abs(homoCube.data[(ix * homoCube.ny + iy) * homoCube.nz + Math.min(homoCube.nz - 1, midZ + 2)]);
+      if (v0 > maxNodalPlane) maxNodalPlane = v0;
+      if (vHi > maxOffPlane) maxOffPlane = vHi;
+    }
+  }
+  assert.ok(maxOffPlane > 0.05, `Expected strong π lobe amplitude above molecular plane, got ${maxOffPlane}`);
+  assert.ok(maxNodalPlane < maxOffPlane * 0.05, `Expected nodal plane at z=0 for p_z π HOMO, got ${maxNodalPlane} vs ${maxOffPlane}`);
+});
+
+test('Exact QM ESP supports ECP effectiveZ (FCHK & Molden), adaptive band, and direct mesh vertex evaluation', () => {
+  // 1. FCHK Nuclear charges < Atomic numbers -> sets effectiveZ (e.g. Pd with 28-e ECP => Z_eff = 18)
+  const fchkEcp = `Pd ECP test
+SP        RHF                                     def2-SVP
+Number of atoms                            I                2
+Charge                                     I                0
+Multiplicity                               I                1
+Number of alpha electrons                  I                1
+Total Energy                               R      -1.260000000000000E+02
+Atomic numbers                             I   N=           2
+          46           1
+Nuclear charges                            R   N=           2
+  1.80000000E+01  1.00000000E+00
+Current cartesian coordinates              R   N=           6
+  0.00000000E+00  0.00000000E+00  0.00000000E+00  0.00000000E+00  0.00000000E+00
+  3.00000000E+00
+Shell types                                I   N=           2
+           0           0
+Number of primitives per shell             I   N=           2
+           1           1
+Shell to atom map                          I   N=           2
+           1           2
+Primitive exponents                        R   N=           2
+  1.00000000E+00  1.00000000E+00
+Contraction coefficients                   R   N=           2
+  1.00000000E+00  1.00000000E+00
+Alpha Orbital Energies                     R   N=           2
+ -4.00000000E-01  2.00000000E-01
+Alpha MO coefficients                      R   N=           4
+  1.00000000E+00  0.00000000E+00  0.00000000E+00  1.00000000E+00
+`;
+  const dsFchk = parseFchk(fchkEcp, 'pd_ecp.fchk');
+  assert.equal(dsFchk.frames[0].atoms[0].element, 'Pd');
+  assert.equal(dsFchk.frames[0].atoms[0].effectiveZ, 18);
+  assert.equal(dsFchk.frames[0].atoms[1].effectiveZ, undefined);
+
+  // 2. Molden [Atoms] column 3 nuclear charge < full Z -> sets effectiveZ (e.g. Pt with 60-e ECP => Z_eff = 18)
+  const moldenEcp = `[Molden Format]
+[Atoms] Angs
+Pt 1 18 0.0 0.0 0.0
+H  2  1 0.0 0.0 1.6
+[GTO]
+  1 0
+ s 1 1.00
+   1.000000 1.000000
+
+  2 0
+ s 1 1.00
+   1.000000 1.000000
+
+[MO]
+ Sym= A1
+ Ene= -0.4000
+ Spin= Alpha
+ Occup= 2.0
+  1 1.000000
+  2 0.000000
+`;
+  const dsMolden = parseMolden(moldenEcp, 'pt_ecp.molden');
+  assert.equal(dsMolden.frames[0].atoms[0].element, 'Pt');
+  assert.equal(dsMolden.frames[0].atoms[0].effectiveZ, 18);
+  assert.equal(dsMolden.frames[0].atoms[1].effectiveZ, undefined);
+
+  // 3. Verify evaluateExactQmEspPoints uses effectiveZ in nuclear term: V(full) - V(ECP) = (46 - 18)/r
+  const pdEcpAtom = [{ element: 'Pd', x: 0, y: 0, z: 0, effectiveZ: 18 }];
+  const pdFullAtom = [{ element: 'Pd', x: 0, y: 0, z: 0 }];
+  const pdBasis = {
+    shells: [{ atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] }],
+    mos: [{ index: 1, energyHa: -0.5, occ: 18, coeffs: [1.0] }],
+    homoIndex: 0,
+  };
+  const pairs = buildHermiteDensityPairs(pdBasis, pdEcpAtom);
+  assert.ok(pairs && pairs.length > 0);
+  const rBohr = 5.0;
+  const pt = new Float64Array([0, 0, rBohr]);
+  const vEcp = evaluateExactQmEspPoints(pairs, pdEcpAtom, pt)[0];
+  const vFull = evaluateExactQmEspPoints(pairs, pdFullAtom, pt)[0];
+  assert.ok(Math.abs(vEcp) < 1e-6, `Neutral ECP Pd (Z_eff=18, 18 valence e-) should have V≈0 at r=5 Bohr, got ${vEcp}`);
+  assert.ok(Math.abs((vFull - vEcp) - (46 - 18) / rBohr) < 1e-12, `Expected exact nuclear shift (46-18)/r`);
+
+  // 4. Adaptive band + direct mesh vertex evaluation on real H2O RHF/6-31G(d,p)
+  const water = createWaterElfDemo();
+  const wAtoms = water.frames[0].atoms;
+  const qmCube = evaluateEspOnExactDensityGrid(water.orbitalBasis!, wAtoms, 24, true, 0.002);
+  assert.equal(qmCube.espSource, 'qm-exact');
+  assert.ok(qmCube.espBandRange && qmCube.espBandRange[0] < 0.002 && qmCube.espBandRange[1] > 0.002);
+  const mesh = extractIsosurfaceMesh(qmCube, 0.002, 1);
+  assert.ok(mesh.vertexCount > 100);
+
+  const direct = evaluateExactQmEspOnMeshVertices(water.orbitalBasis!, wAtoms, mesh.positions);
+  assert.ok(direct);
+  assert.ok(direct.uniqueCount > 0 && direct.uniqueCount < mesh.vertexCount, 'Vertex welding should deduplicate shared triangle corners');
+  assert.equal(direct.values.length, mesh.vertexCount);
+  assert.equal(direct.colors.length, mesh.vertexCount * 3);
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (let i = 0; i < direct.values.length; i += 1) {
+    if (direct.values[i] < vMin) vMin = direct.values[i];
+    if (direct.values[i] > vMax) vMax = direct.values[i];
+  }
+  assert.ok(vMin < -0.02, `Expected negative O-side vertex ESP < -0.02, got ${vMin}`);
+  assert.ok(vMax > 0.02, `Expected positive H-side vertex ESP > 0.02, got ${vMax}`);
+});
+
+test('ELF hypervalent/polar ClF3 benchmark conserves electrons within grid tolerance and avoids spurious bond merging', () => {
+  // T-shaped ClF3 (C2v): Cl at origin, F_eq on +z (1.60 Å), F_ax on ±y (1.70 Å)
+  // Construct an orthonormalized core + polar Cl-F bond + Cl/F lone-pair GTO wavefunction
+  // (including d polarization on Cl) via exact Löwdin orthogonalization C_orth = C_raw * S_mo^{-1/2}.
+  const atoms = [
+    { element: 'Cl', x: 0.0, y: 0.0, z: 0.0 },
+    { element: 'F', x: 0.0, y: 0.0, z: 1.60 },
+    { element: 'F', x: 0.0, y: 1.70, z: 0.0 },
+    { element: 'F', x: 0.0, y: -1.70, z: 0.0 },
+  ];
+
+  const shells = [
+    // Cl (atom 0): tight core s, valence s, p, and 5D polarization
+    { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 18.0, coeff: 1.0 }] },        // 0: Cl core s
+    { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 0.55, coeff: 1.0 }] },        // 1: Cl val s
+    { atomIndex: 0, type: 'P' as const, primitives: [{ alpha: 0.50, coeff: 1.0 }] },        // 2,3,4: Cl px, py, pz
+    { atomIndex: 0, type: 'D' as const, isSpherical: true, primitives: [{ alpha: 0.65, coeff: 1.0 }] }, // 5..9: Cl 5D
+    // F1 eq (+z, atom 1): core s, val s, p
+    { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 16.0, coeff: 1.0 }] },        // 10: F1 core s
+    { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 11: F1 val s
+    { atomIndex: 1, type: 'P' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 12,13,14: F1 px, py, pz
+    // F2 ax (+y, atom 2)
+    { atomIndex: 2, type: 'S' as const, primitives: [{ alpha: 16.0, coeff: 1.0 }] },        // 15: F2 core s
+    { atomIndex: 2, type: 'S' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 16: F2 val s
+    { atomIndex: 2, type: 'P' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 17,18,19: F2 px, py, pz
+    // F3 ax (-y, atom 3)
+    { atomIndex: 3, type: 'S' as const, primitives: [{ alpha: 16.0, coeff: 1.0 }] },        // 20: F3 core s
+    { atomIndex: 3, type: 'S' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 21: F3 val s
+    { atomIndex: 3, type: 'P' as const, primitives: [{ alpha: 0.75, coeff: 1.0 }] },        // 22,23,24: F3 px, py, pz
+  ];
+  const nAo = 25;
+
+  const mk = (entries: Array<[number, number]>) => {
+    const c = new Array<number>(nAo).fill(0);
+    for (const [i, v] of entries) c[i] = v;
+    return c;
+  };
+
+  // 15 doubly-occupied localized MOs (30 electrons):
+  // 4 cores (Cl, F1, F2, F3) + 3 polar Cl-F sigma bonds + 2 Cl equatorial lone pairs + 6 F lone pairs
+  const rawMos: number[][] = [
+    mk([[0, 1.0]]),                                                     // C(Cl)
+    mk([[10, 1.0]]),                                                    // C(F1)
+    mk([[15, 1.0]]),                                                    // C(F2)
+    mk([[20, 1.0]]),                                                    // C(F3)
+    mk([[1, 0.35], [4, 0.55], [5, 0.18], [11, 0.25], [14, -0.68]]),     // V(Cl, F1_eq) polar + d_z2 pol
+    mk([[1, 0.30], [3, 0.58], [8, -0.15], [16, 0.25], [18, -0.68]]),    // V(Cl, F2_ax) polar
+    mk([[1, 0.30], [3, -0.58], [8, -0.15], [21, 0.25], [23, 0.68]]),    // V(Cl, F3_ax) polar
+    mk([[1, 0.50], [2, 0.65], [4, -0.50]]),                             // V(Cl) eq LP1 (+x, -z)
+    mk([[1, 0.50], [2, -0.65], [4, -0.50]]),                            // V(Cl) eq LP2 (-x, -z)
+    mk([[11, 0.35], [12, 0.85], [14, 0.35]]),                           // V(F1) LP
+    mk([[11, 0.35], [13, 0.85], [14, 0.35]]),                           // V(F1) LP
+    mk([[16, 0.35], [17, 0.85], [18, 0.35]]),                           // V(F2) LP
+    mk([[16, 0.35], [19, 0.85], [18, 0.35]]),                           // V(F2) LP
+    mk([[21, 0.35], [22, 0.85], [23, -0.35]]),                          // V(F3) LP
+    mk([[21, 0.35], [24, 0.85], [23, -0.35]]),                          // V(F3) LP
+  ];
+
+  const { S } = computeOverlapMatrix({ shells, mos: [] }, atoms);
+  const nOcc = rawMos.length;
+  // Compute MO overlap S_mo = C^T S C and symmetric inverse square root via eigendecomposition
+  const sMo = new Float64Array(nOcc * nOcc);
+  for (let i = 0; i < nOcc; i += 1) {
+    for (let j = i; j < nOcc; j += 1) {
+      let sum = 0;
+      for (let a = 0; a < nAo; a += 1) {
+        const ca = rawMos[i][a];
+        if (ca === 0) continue;
+        const row = a * nAo;
+        for (let b = 0; b < nAo; b += 1) {
+          const cb = rawMos[j][b];
+          if (cb !== 0) sum += ca * S[row + b] * cb;
+        }
+      }
+      sMo[i * nOcc + j] = sum;
+      sMo[j * nOcc + i] = sum;
+    }
+  }
+  // Invert S_mo^{1/2} using Jacobi via Cholesky / Gram-Schmidt for exact orthonormality
+  const orthMos: number[][] = [];
+  for (let i = 0; i < nOcc; i += 1) {
+    const v = rawMos[i].slice();
+    for (let j = 0; j < orthMos.length; j += 1) {
+      let dot = 0;
+      for (let a = 0; a < nAo; a += 1) {
+        if (v[a] === 0) continue;
+        const row = a * nAo;
+        for (let b = 0; b < nAo; b += 1) {
+          if (orthMos[j][b] !== 0) dot += v[a] * S[row + b] * orthMos[j][b];
+        }
+      }
+      for (let a = 0; a < nAo; a += 1) v[a] -= dot * orthMos[j][a];
+    }
+    let norm2 = 0;
+    for (let a = 0; a < nAo; a += 1) {
+      if (v[a] === 0) continue;
+      const row = a * nAo;
+      for (let b = 0; b < nAo; b += 1) {
+        if (v[b] !== 0) norm2 += v[a] * S[row + b] * v[b];
+      }
+    }
+    const inv = 1 / Math.sqrt(norm2);
+    for (let a = 0; a < nAo; a += 1) v[a] *= inv;
+    orthMos.push(v);
+  }
+
+  const clf3Basis = {
+    shells,
+    mos: orthMos.map((coeffs, idx) => ({
+      index: idx + 1,
+      energyHa: -10 + idx * 0.5,
+      occ: 2,
+      coeffs,
+    })),
+    homoIndex: nOcc - 1,
+    sphericalD: true,
+  };
+
+  const elf = evaluateElfGrid(clf3Basis, atoms, 36);
+  const summary = elf.elfBasinSummary!;
+  assert.ok(summary && summary.basins && summary.basins.length > 0);
+
+  // 1. Electron conservation within documented numerical grid tolerance (~0.1–0.5%, generously < 1.5% on 36³)
+  const expectedElectrons = nOcc * 2;
+  const relErr = Math.abs(summary.totalElectrons - expectedElectrons) / expectedElectrons;
+  assert.ok(
+    relErr < 0.015,
+    `Expected ClF3 integrated electrons ≈ ${expectedElectrons} within 1.5%, got ${summary.totalElectrons.toFixed(3)} (relErr=${(relErr * 100).toFixed(2)}%)`,
+  );
+
+  // 2. All 4 heavy-atom cores C(Cl1), C(F2), C(F3), C(F4) detected
+  const labels = summary.basins.map((b) => b.label);
+  const coreLabels = new Set(summary.basins.filter((b) => b.kind === 'core').map((b) => b.label));
+  assert.equal(coreLabels.size, 4, `Expected 4 distinct core basins, got [${[...coreLabels].join(', ')}]`);
+  assert.ok(coreLabels.has('C(Cl1)'));
+
+  // 3. Polar Cl-F bond basins and lone-pair basins present without spurious cross-bond merging
+  const bondLabels = new Set(summary.basins.filter((b) => b.kind === 'bond').map((b) => b.label));
+  const loneLabels = new Set(summary.basins.filter((b) => b.kind === 'lone').map((b) => b.label));
+  assert.ok(
+    bondLabels.size >= 3,
+    `Expected 3 distinct Cl-F bond basins without cross-bond over-merging, got [${[...bondLabels].join(', ')}] (all: ${labels.join(', ')})`,
+  );
+  assert.ok(
+    loneLabels.size >= 2,
+    `Expected distinct heavy-atom lone-pair basins V(Cl)/V(F), got [${[...loneLabels].join(', ')}]`,
+  );
+});
+
+test('Householder+QL symmetricMatrixSqrt accurately and quickly computes S^{1/2} for edge cases and 120x120 SPD matrices', () => {
+  const maxResidual = (S: Float64Array, S12: Float64Array, n: number): number => {
+    let maxErr = 0;
+    for (let i = 0; i < n; i += 1) {
+      for (let j = 0; j < n; j += 1) {
+        let sum = 0;
+        for (let k = 0; k < n; k += 1) sum += S12[i * n + k] * S12[k * n + j];
+        const err = Math.abs(sum - S[i * n + j]);
+        if (err > maxErr) maxErr = err;
+      }
+    }
+    return maxErr;
+  };
+
+  // 1x1 edge case
+  const s1 = new Float64Array([9.0]);
+  const r1 = symmetricMatrixSqrt(s1, 1);
+  assert.ok(r1);
+  assert.ok(Math.abs(r1[0] - 3.0) < 1e-13);
+
+  // 2x2 symmetric case
+  const s2 = new Float64Array([1.0, 0.45, 0.45, 1.0]);
+  const r2 = symmetricMatrixSqrt(s2, 2);
+  assert.ok(r2);
+  assert.ok(maxResidual(s2, r2, 2) < 1e-12);
+
+  // 4x4 with degenerate eigenvalues
+  const sDeg = new Float64Array([
+    2, 0, 0, 0,
+    0, 2, 0, 0,
+    0, 0, 5, 1,
+    0, 0, 1, 5,
+  ]);
+  const rDeg = symmetricMatrixSqrt(sDeg, 4);
+  assert.ok(rDeg);
+  assert.ok(maxResidual(sDeg, rDeg, 4) < 1e-12);
+
+  // 120x120 deterministic SPD matrix (A^T A / n + 0.5 I)
+  const n = 120;
+  const A = new Float64Array(n * n);
+  let seed = 1337;
+  for (let i = 0; i < n * n; i += 1) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    A[i] = (seed / 0xffffffff) * 2 - 1;
+  }
+  const S = new Float64Array(n * n);
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i; j < n; j += 1) {
+      let sum = i === j ? 0.5 : 0;
+      for (let k = 0; k < n; k += 1) sum += A[k * n + i] * A[k * n + j];
+      const v = sum / n;
+      S[i * n + j] = v;
+      S[j * n + i] = v;
+    }
+  }
+  const t0 = performance.now();
+  const S12 = symmetricMatrixSqrt(S, n);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(S12);
+  const err = maxResidual(S, S12, n);
+  assert.ok(err < 1e-10, `Expected 120x120 S^{1/2} residual < 1e-10, got ${err}`);
+  assert.ok(elapsedMs < 1500, `Expected 120x120 Householder+QL S^{1/2} < 1500ms, got ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('Open-shell UHF/UKS TD-DFT preserves Alpha/Beta spin channels and ORCA STATE blocks without absorption table', () => {
+  // 1. Gaussian UHF TD-DFT log with colliding orbital numbers 1A->2A and 1B->2B
+  const gaussUhfLog = [
+    ' Entering Gaussian System',
+    ' Standard orientation:',
+    ' ---------------------------------------------------------------------',
+    ' Center     Atomic      Atomic             Coordinates (Angstroms)',
+    ' Number     Number       Type             X           Y           Z',
+    ' ---------------------------------------------------------------------',
+    '      1          1           0        0.000000    0.000000    0.000000',
+    '      2          1           0        0.000000    0.000000    2.500000',
+    ' ---------------------------------------------------------------------',
+    ' SCF Done:  E(UB3LYP) =  -1.1000000000     A.U. after   6 cycles',
+    ' Excitation energies and oscillator strengths:',
+    ' Excited State   1:   2.000-A      3.5000 eV  354.24 nm  f=0.1200  <S**2>=0.750',
+    '       1A -> 2A        0.707107',
+    '       1B -> 2B        0.707107',
+    ' Normal termination of Gaussian 16.',
+  ].join('\n');
+
+  const gDs = parseGaussianLog(gaussUhfLog, 'uhf_tddft.log');
+  assert.equal(gDs.excitedStates.length, 1);
+  const gTrans = gDs.excitedStates[0].transitions ?? [];
+  assert.equal(gTrans.length, 2, 'Expected both 1A->2A and 1B->2B without key collision');
+  assert.equal(gTrans[0].spin, 'Alpha');
+  assert.equal(gTrans[1].spin, 'Beta');
+
+  // Build an unrestricted basis where Alpha block is [0, 1] and Beta block is [2, 3]:
+  // Alpha transition 1A->2A is pure local on Atom 0 (fragment 0 -> 0)
+  // Beta transition 1B->2B is pure local on Atom 1 (fragment 1 -> 1)
+  // With spin orthogonality (<alpha|beta>=0), there must be ZERO CT cross-term:
+  // Omega_00 = 0.5, Omega_11 = 0.5, Omega_01 = Omega_10 = 0, CT = 0!
+  const atoms = [
+    { element: 'H', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 0, y: 0, z: 5.0 },
+  ];
+  const shells = [
+    { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] },
+    { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] },
+  ];
+  const mos = [
+    { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1, 0] },
+    { index: 2, energyHa: 0.2, occ: 0, spin: 'Alpha' as const, coeffs: [1, 0] },
+    { index: 1, energyHa: -0.4, occ: 1, spin: 'Beta' as const, coeffs: [0, 1] },
+    { index: 2, energyHa: 0.3, occ: 0, spin: 'Beta' as const, coeffs: [0, 1] },
+  ];
+  assert.equal(resolveSpinMoIndex(0, 'Alpha', mos, 2), 0);
+  assert.equal(resolveSpinMoIndex(0, 'Beta', mos, 2), 2);
+  assert.equal(resolveSpinMoIndex(1, 'Beta', mos, 2), 3);
+
+  const basis = { shells, mos, homoIndex: 0 };
+  const theoInput = buildTheodoreDataFromExcitedStates(gDs.excitedStates, basis, atoms);
+  assert.ok(theoInput);
+  const res = analyzeTheodoreWithBasis(
+    basis,
+    [0, 1],
+    theoInput.transitions,
+    atoms,
+    undefined,
+    ['A', 'B'],
+  );
+  assert.equal(res.analysis.length, 1);
+  const st = res.analysis[0];
+  assert.ok(Math.abs(st.omega.aa - 0.5) < 1e-4, `Expected Omega_AA ≈ 0.5, got ${st.omega.aa}`);
+  assert.ok(Math.abs(st.omega.bb - 0.5) < 1e-4, `Expected Omega_BB ≈ 0.5, got ${st.omega.bb}`);
+  assert.ok(Math.abs(st.ctIndex) < 1e-4, `Expected zero Alpha-Beta interference (CT ≈ 0), got ${st.ctIndex}`);
+
+  // 2. ORCA triplet TD-DFT without ABSORPTION SPECTRUM table
+  const orcaTripletLog = [
+    '                                 *****************                                ',
+    '                                 * O   R   C   A *                                ',
+    '                                 *****************                                ',
+    'CARTESIAN COORDINATES (ANGSTROEM)',
+    '---------------------------------',
+    '  H      0.000000    0.000000    0.000000',
+    '  H      0.000000    0.000000    0.740000',
+    '',
+    'FINAL SINGLE POINT ENERGY        -1.150000000000',
+    '',
+    'TD-DFT/TDA EXCITED STATES (TRIPLETS)',
+    '------------------------------------',
+    'STATE  1:  E=   0.110248 au      3.000 eV    24196.6 cm**-1 <S**2> =   2.000000',
+    '     0a ->   1a  :     0.500000 (c=  0.70710678)',
+    '     0b ->   1b  :     0.500000 (c= -0.70710678)',
+    '',
+    '****ORCA TERMINATED NORMALLY****',
+  ].join('\n');
+
+  const oDs = parseOrcaOut(orcaTripletLog, 'triplet_tddft.out');
+  assert.equal(oDs.excitedStates.length, 1, 'Expected ORCA STATE 1 fallback when absorption table is absent');
+  assert.equal(oDs.excitedStates[0].label, 'T1');
+  assert.ok(Math.abs(oDs.excitedStates[0].energyEv - 3.0) < 1e-3);
+  assert.equal(oDs.excitedStates[0].transitions?.length, 2);
+  assert.equal(oDs.excitedStates[0].transitions?.[0].spin, 'Alpha');
+  assert.equal(oDs.excitedStates[0].transitions?.[1].spin, 'Beta');
+});
+
+test('FCHK 5D/6D, 7F/10F, and 9G/15G orbitals match exact analytical solid harmonics and Cartesian GTOs', () => {
+  const doubleFact = (n: number): number => {
+    let r = 1;
+    for (let i = n; i > 1; i -= 2) r *= i;
+    return r;
+  };
+  const normCart = (alpha: number, l: number, m: number, n: number): number => {
+    const L = l + m + n;
+    return (
+      Math.pow((2 * alpha) / Math.PI, 0.75) *
+      Math.pow(4 * alpha, L / 2) /
+      Math.sqrt(doubleFact(2 * l - 1) * doubleFact(2 * m - 1) * doubleFact(2 * n - 1))
+    );
+  };
+
+  const makeFchk = (shellCode: number, nBasis: number, alpha: number, coeffs: number[]): string => {
+    return [
+      'Analytical FCHK test',
+      'SP        RHF                                                 Test',
+      'Number of atoms                            I                1',
+      'Charge                                     I                0',
+      'Multiplicity                               I                1',
+      `Number of basis functions                  I             ${nBasis}`,
+      'Number of alpha electrons                  I                1',
+      'Number of beta electrons                   I                1',
+      'Atomic numbers                             I   N=           1',
+      '            6',
+      'Nuclear charges                            R   N=           1',
+      '  6.00000000E+00',
+      'Current cartesian coordinates              R   N=           3',
+      '  0.00000000E+00  0.00000000E+00  0.00000000E+00',
+      'Shell types                                I   N=           1',
+      `           ${shellCode}`,
+      'Number of primitives per shell             I   N=           1',
+      '            1',
+      'Shell to atom map                          I   N=           1',
+      '            1',
+      'Primitive exponents                        R   N=           1',
+      `  ${alpha.toExponential(8)}`,
+      'Contraction coefficients                   R   N=           1',
+      '  1.00000000E+00',
+      'Alpha Orbital Energies                     R   N=           1',
+      ' -5.00000000E-01',
+      `Alpha MO coefficients                      R   N=          ${nBasis}`,
+      coeffs.map((c) => `  ${c.toExponential(8)}`).join(''),
+    ].join('\n');
+  };
+
+  const alpha = 0.85;
+  const checkShell = (
+    name: string,
+    shellCode: number,
+    nBasis: number,
+    moCoeffs: number[],
+    exactFn: (x: number, y: number, z: number) => number,
+  ) => {
+    const ds = parseFchk(makeFchk(shellCode, nBasis, alpha, moCoeffs), `${name}.fchk`);
+    assert.ok(ds.orbitalBasis, `Expected orbitalBasis for ${name}`);
+    const cube = evaluateMoGrid(ds.orbitalBasis, ds.frames[0].atoms, 0, 14);
+    let maxErr = 0;
+    let maxVal = 0;
+    for (let ix = 0; ix < cube.nx; ix += 1) {
+      const x = (cube.origin[0] + ix * cube.ax[0]) * ANGSTROM_TO_BOHR;
+      for (let iy = 0; iy < cube.ny; iy += 1) {
+        const y = (cube.origin[1] + iy * cube.ay[1]) * ANGSTROM_TO_BOHR;
+        for (let iz = 0; iz < cube.nz; iz += 1) {
+          const z = (cube.origin[2] + iz * cube.az[2]) * ANGSTROM_TO_BOHR;
+          const vGrid = cube.data[(ix * cube.ny + iy) * cube.nz + iz];
+          const vRef = exactFn(x, y, z);
+          const err = Math.abs(vGrid - vRef);
+          if (err > maxErr) maxErr = err;
+          if (Math.abs(vRef) > maxVal) maxVal = Math.abs(vRef);
+        }
+      }
+    }
+    assert.ok(maxVal > 1e-3, `Expected non-trivial signal for ${name}`);
+    assert.ok(
+      maxErr / maxVal < 5e-6,
+      `FCHK ${name} mismatch: maxErr=${maxErr}, maxVal=${maxVal}, rel=${maxErr / maxVal}`,
+    );
+  };
+
+  // 5D (-2): d+2 = (sqrt(3)/2)(x^2 - y^2) at index 3
+  checkShell('5D_dp2', -2, 5, [0, 0, 0, 1, 0], (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    return normCart(alpha, 2, 0, 0) * 0.5 * Math.sqrt(3) * (x * x - y * y) * Math.exp(-alpha * r2);
+  });
+
+  // 6D (2): d_xy at index 3
+  checkShell('6D_xy', 2, 6, [0, 0, 0, 1, 0, 0], (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    return normCart(alpha, 1, 1, 0) * x * y * Math.exp(-alpha * r2);
+  });
+
+  // 7F (-3): f-2 = sqrt(15)*x*y*z at index 4
+  checkShell('7F_fm2', -3, 7, [0, 0, 0, 0, 1, 0, 0], (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    return normCart(alpha, 3, 0, 0) * Math.sqrt(15) * x * y * z * Math.exp(-alpha * r2);
+  });
+
+  // 10F (3): f_xyz at index 9
+  checkShell('10F_xyz', 3, 10, [0, 0, 0, 0, 0, 0, 0, 0, 0, 1], (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    return normCart(alpha, 1, 1, 1) * x * y * z * Math.exp(-alpha * r2);
+  });
+
+  // 9G (-4): g-4 = (sqrt(35)/2)*x*y*(x^2 - y^2) at index 8
+  checkShell('9G_gm4', -4, 9, [0, 0, 0, 0, 0, 0, 0, 0, 1], (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    return (
+      normCart(alpha, 4, 0, 0) *
+      (Math.sqrt(35) / 2) *
+      x *
+      y *
+      (x * x - y * y) *
+      Math.exp(-alpha * r2)
+    );
+  });
+
+  // 15G (4): FCHK raw index 13 is xxxy, raw index 6 is xyzz (reverse-lex order verified!)
+  const g15Coeffs = new Array<number>(15).fill(0);
+  g15Coeffs[13] = 0.6; // xxxy
+  g15Coeffs[6] = -0.8; // xyzz
+  checkShell('15G_xxxy_xyzz', 4, 15, g15Coeffs, (x, y, z) => {
+    const r2 = x * x + y * y + z * z;
+    const e = Math.exp(-alpha * r2);
+    return (
+      0.6 * normCart(alpha, 3, 1, 0) * x * x * x * y * e -
+      0.8 * normCart(alpha, 1, 1, 2) * x * y * z * z * e
+    );
+  });
+});
+
+test('ELF ECP core radius, 3-atom arbitrary 2D slice plane, and out-of-band exact mesh-vertex QM ESP work end-to-end', async () => {
+  // 1. ECP-aware ELF core radius
+  const rIAllElec = elfCoreRadiusAng(53);
+  const rILargeCoreEcp = elfCoreRadiusAng(53, 7); // valence-only I (46 core e- replaced)
+  const rRuAllElec = elfCoreRadiusAng(44);
+  const rRuSmallCoreEcp = elfCoreRadiusAng(44, 16); // Ru small-core ECP (28 core e- replaced, 4s/4p retained)
+  assert.ok(rIAllElec > 0.35 && rIAllElec < 0.6, `Expected all-electron I core radius in (0.35, 0.6) Å, got ${rIAllElec}`);
+  assert.equal(rILargeCoreEcp, 0, 'Expected large-core valence-only ECP to disable artificial core sphere');
+  assert.ok(
+    rRuSmallCoreEcp > 0 && rRuSmallCoreEcp < rRuAllElec,
+    `Expected small-core ECP radius in (0, ${rRuAllElec}), got ${rRuSmallCoreEcp}`,
+  );
+
+  // 2. Arbitrary 3-atom 2D slice plane passes exactly through all 3 atoms at offset=0.5
+  const atoms3 = [
+    { element: 'O', x: 0.2, y: -0.3, z: 0.5 },
+    { element: 'H', x: 1.4, y: 0.5, z: 0.1 },
+    { element: 'H', x: -0.6, y: 0.9, z: 1.3 },
+  ];
+  // Construct a simple linear field f(x, y, z) = 0.25*x - 0.15*y + 0.4*z + 0.5 on a 10^3 cube
+  const nx = 10, ny = 10, nz = 10;
+  const origin: [number, number, number] = [-2, -2, -2];
+  const step = 0.5;
+  const data = new Float32Array(nx * ny * nz);
+  for (let ix = 0; ix < nx; ix += 1) {
+    const x = origin[0] + ix * step;
+    for (let iy = 0; iy < ny; iy += 1) {
+      const y = origin[1] + iy * step;
+      for (let iz = 0; iz < nz; iz += 1) {
+        const z = origin[2] + iz * step;
+        data[(ix * ny + iy) * nz + iz] = 0.25 * x - 0.15 * y + 0.4 * z + 0.5;
+      }
+    }
+  }
+  const linearCube = {
+    title: 'linear',
+    kind: 'elf' as const,
+    origin,
+    ax: [step, 0, 0] as [number, number, number],
+    ay: [0, step, 0] as [number, number, number],
+    az: [0, 0, step] as [number, number, number],
+    nx,
+    ny,
+    nz,
+    data,
+    minVal: -1,
+    maxVal: 2,
+    suggestedIso: 0.8,
+  };
+  const slice = computeThreeAtomPlaneSlice(atoms3, linearCube, [0, 1, 2], 0.5);
+  assert.ok(slice, 'Expected valid 3-atom slice frame');
+  // Orthonormality check
+  const dot = (a: [number, number, number], b: [number, number, number]) =>
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  assert.ok(Math.abs(dot(slice.uVec, slice.uVec) - 1) < 1e-12);
+  assert.ok(Math.abs(dot(slice.vVec, slice.vVec) - 1) < 1e-12);
+  assert.ok(Math.abs(dot(slice.nVec, slice.nVec) - 1) < 1e-12);
+  assert.ok(Math.abs(dot(slice.uVec, slice.vVec)) < 1e-12);
+  assert.ok(Math.abs(dot(slice.uVec, slice.nVec)) < 1e-12);
+  // All 3 nuclei lie exactly on the slice plane at offset = 0.5
+  for (const a of atoms3) {
+    const dist = Math.abs(
+      (a.x - slice.center[0]) * slice.nVec[0] +
+      (a.y - slice.center[1]) * slice.nVec[1] +
+      (a.z - slice.center[2]) * slice.nVec[2],
+    );
+    assert.ok(dist < 1e-12, `Expected atom to lie on 3-atom plane (dist < 1e-12), got ${dist}`);
+  }
+  // Trilinear sampler recovers exact linear field at the slice center
+  const sampler = createCubeWorldSampler(linearCube);
+  const sampled = sampler(slice.center[0], slice.center[1], slice.center[2]);
+  const expected = 0.25 * slice.center[0] - 0.15 * slice.center[1] + 0.4 * slice.center[2] + 0.5;
+  assert.ok(Math.abs(sampled - expected) < 1e-5, `Expected ${expected}, got ${sampled}`);
+
+  // 3. Out-of-band exact QM ESP on extracted mesh vertices (local fallback in Node without Worker)
+  const waterDemo = createWaterElfDemo();
+  const waterAtoms = waterDemo.frames[0].atoms;
+  const waterBasis = waterDemo.orbitalBasis!;
+  const espCube = evaluateEspOnExactDensityGrid(waterBasis, waterAtoms, 26, true, 0.002);
+  assert.equal(espCube.espSource, 'qm-exact');
+  // Choose isoValue = 0.015 (well outside the default 0.002 adaptive band [0.0009, 0.0044])
+  const mesh = await runIsosurfaceInWorker(espCube, 0.015, 1, undefined, {
+    basis: waterBasis,
+    atoms: waterAtoms,
+    cacheKey: 'test-water-oob-esp',
+  });
+  assert.ok(mesh.positions.length > 0, 'Expected non-empty isosurface mesh at rho=0.015');
+  assert.ok(mesh.colors && mesh.colors.length === mesh.positions.length, 'Expected per-vertex RGB colors');
+  assert.ok(
+    mesh.espSpan !== undefined && mesh.espSpan > 0.01,
+    `Expected out-of-band exact mesh-vertex QM ESP span > 0.01 Ha/e, got ${mesh.espSpan}`,
+  );
+  // Confirm color variation (not all blank neutral green/white)
+  let minR = 1, maxR = 0;
+  for (let i = 0; i < mesh.colors.length; i += 3) {
+    if (mesh.colors[i] < minR) minR = mesh.colors[i];
+    if (mesh.colors[i] > maxR) maxR = mesh.colors[i];
+  }
+  assert.ok(maxR - minR > 0.2, `Expected strong ESP red/blue color variation across vertices, got ΔR=${maxR - minR}`);
+});
+
+test('ELF CH4 0° Td symmetry regression: fractional RK4 coordinates and tie-splitting preserve four equal bond basins and electron count', () => {
+  const rCH = 1.087;
+  const h = rCH / Math.sqrt(3);
+  const atoms = [
+    { element: 'C', x: 0, y: 0, z: 0 },
+    { element: 'H', x: h, y: h, z: h },
+    { element: 'H', x: h, y: -h, z: -h },
+    { element: 'H', x: -h, y: h, z: -h },
+    { element: 'H', x: -h, y: -h, z: h },
+  ];
+  const bondDirs: Array<[number, number, number]> = [
+    [1, 1, 1],
+    [1, -1, -1],
+    [-1, 1, -1],
+    [-1, -1, 1],
+  ];
+  const peakR = 0.62;
+  const n = 48;
+  const halfSpan = 2.0;
+  const step = (2 * halfSpan) / (n - 1);
+  const origin: [number, number, number] = [-halfSpan, -halfSpan, -halfSpan];
+  const data = new Float32Array(n * n * n);
+  const rho = new Float32Array(n * n * n);
+
+  // Build a bit-exact Td-symmetric smooth C∞ ELF-like scalar field s/(1+s) and density volume
+  // with 1 core + 4 bond lobes whose overlapping tails produce symmetric ±x, ±y, ±z saddle ridges.
+  for (let ix = 0; ix < n; ix += 1) {
+    const x = origin[0] + ix * step;
+    for (let iy = 0; iy < n; iy += 1) {
+      const y = origin[1] + iy * step;
+      for (let iz = 0; iz < n; iz += 1) {
+        const z = origin[2] + iz * step;
+        const r2 = x * x + y * y + z * z;
+        let s = 30 * Math.exp(-r2 / 0.02);
+        let dVal = 3.5 * Math.exp(-r2 / 0.04);
+        for (const [sx, sy, sz] of bondDirs) {
+          const bx = x - sx * peakR;
+          const by = y - sy * peakR;
+          const bz = z - sz * peakR;
+          const br2 = bx * bx + by * by + bz * bz;
+          s += 20 * Math.exp(-br2 / 0.35);
+          dVal += 0.25 * Math.exp(-br2 / 0.4);
+        }
+        const idx = ix * n * n + iy * n + iz;
+        data[idx] = s / (1 + s);
+        rho[idx] = dVal;
+      }
+    }
+  }
+
+  // Verify exact C2(x) mirror symmetry of the input scalar field
+  let maxFieldAsym = 0;
+  for (let ix = 0; ix < n; ix += 1) {
+    for (let iy = 0; iy < n; iy += 1) {
+      const my = n - 1 - iy;
+      for (let iz = 0; iz < n; iz += 1) {
+        const mz = n - 1 - iz;
+        const diff = Math.abs(data[ix * n * n + iy * n + iz] - data[ix * n * n + my * n + mz]);
+        if (diff > maxFieldAsym) maxFieldAsym = diff;
+      }
+    }
+  }
+  assert.equal(maxFieldAsym, 0, `Expected exact Td symmetry in synthetic ELF cube, got maxAsym=${maxFieldAsym}`);
+
+  const cube = {
+    title: 'CH4 Td symmetry regression',
+    atoms,
+    nx: n,
+    ny: n,
+    nz: n,
+    origin,
+    ax: [step, 0, 0] as [number, number, number],
+    ay: [0, step, 0] as [number, number, number],
+    az: [0, 0, step] as [number, number, number],
+    data,
+    maxAbs: 1,
+    hasNegative: false,
+    kind: 'elf' as const,
+  };
+
+  const runCfg = (useFractionalCoords: boolean, tieSplitEps: number) => {
+    const cl = classifyElfBasinsWithCounts(atoms, cube, undefined, { useFractionalCoords, tieSplitEps });
+    const summary = integrateElfBasinPopulations(cube, cl.basins, rho, cl.counts, cl.tieWeights);
+    const basins = buildIndividualElfBasins(atoms, cube, cl.basins, rho, cl.roots, cl.tieWeights);
+    const bonds = basins.filter((b) => b.kind === 'bond');
+    const vals = bonds.map((b) => b.electrons);
+    const mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+    const sigma = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length);
+    const delta = Math.max(...vals) - Math.min(...vals);
+    return { cl, summary, basins, bonds, sigma, delta };
+  };
+
+  const baseline = runCfg(false, 0);
+  const onlyA = runCfg(true, 0);
+  const onlyB = runCfg(false, 1e-4);
+  const ab = runCfg(true, 1e-4);
+
+  // Topology: 1 core + 4 bond basins, 0 lone pairs
+  assert.equal(ab.summary.core.count, 1);
+  assert.equal(ab.summary.lone.count, 0);
+  assert.equal(ab.bonds.length, 4);
+
+  // Exact total and assigned electron conservation across all 4 modes
+  for (const r of [onlyA, onlyB, ab]) {
+    assert.ok(Math.abs(r.summary.totalElectrons - baseline.summary.totalElectrons) < 1e-10);
+    assert.ok(
+      Math.abs((r.summary.assignedElectrons ?? 0) - (baseline.summary.assignedElectrons ?? 0)) < 1e-10,
+    );
+  }
+
+  // A+B recovers tight Td symmetry and strictly improves over baseline, A alone, and B alone
+  assert.ok(
+    ab.sigma < 1e-3,
+    `Expected CH4 0° bond σ < 1e-3 e- with A+B, got σ=${ab.sigma.toExponential(3)} (Δ=${ab.delta.toExponential(3)})`,
+  );
+  assert.ok(
+    ab.delta < 2e-3,
+    `Expected CH4 0° bond Δ < 2e-3 e- with A+B, got Δ=${ab.delta.toExponential(3)}`,
+  );
+  assert.ok(ab.sigma < onlyA.sigma && onlyA.sigma < baseline.sigma);
+  assert.ok(ab.sigma < onlyB.sigma && onlyB.sigma < baseline.sigma);
+  const vols = ab.bonds.map((b) => b.basinVolumeAng3 ?? 0);
+  const volDelta = Math.max(...vols) - Math.min(...vols);
+  assert.ok(volDelta < 0.05, `Expected near-equal V(η>=0.03) across CH4 bonds, got ΔV=${volDelta.toExponential(3)} Å³`);
+});
+
