@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildTheodoreDataFromExcitedStates,
   DEFAULT_FRAGMENT_LABELS,
+  formatExcitedStateTag,
   MAX_THEODORE_FRAGMENTS,
   type ExcitationCharacter,
   type TheodoreBasisAnalysisResult,
@@ -51,6 +52,14 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
     () => dataset.excitedStates.some((es) => es.transitions && es.transitions.length > 0),
     [dataset.excitedStates],
   );
+
+  const stateTagByNum = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const es of dataset.excitedStates) {
+      map.set(es.state, formatExcitedStateTag(es));
+    }
+    return map;
+  }, [dataset.excitedStates]);
 
   const [fragmentCount, setFragmentCount] = useState<number>(2);
   const [activeFrag, setActiveFrag] = useState<number>(0);
@@ -218,6 +227,28 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
   const focusedRow =
     analysis.find((r) => r.state === selectedState) ?? analysis[0] ?? null;
 
+  const methodTooltipParts = [
+    coherent1Tdm
+      ? weightMethod === 'lowdin'
+        ? 'Exact 1TDM · Löwdin S½ C'
+        : 'Exact 1TDM · C²'
+      : weightMethod === 'lowdin'
+        ? `|c|² · Löwdin S½ C — ${t(lang, 'theodoreIncoherentHint')}`
+        : `|c|² · C² — ${t(lang, 'theodoreIncoherentHint')}`,
+  ];
+  if (result && weightMethod === 'c2') {
+    methodTooltipParts.push(
+      result.fallbackReason === 'ao-limit'
+        ? t(lang, 'theodoreFallbackAoLimit')
+        : t(lang, 'theodoreFallbackC2'),
+    );
+  }
+  const formatState = (stateNum: number) => stateTagByNum.get(stateNum) ?? `S${stateNum}`;
+  const formatDeltaQ = (dq: readonly number[]) =>
+    dq
+      .map((val, idx) => `${fragmentLabels[idx] ?? `F${idx + 1}`} ${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(2)}`)
+      .join(' · ');
+
   return (
     <div className="theo-panel">
       <div className="theo-head">
@@ -225,17 +256,9 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
           {t(lang, 'theodoreTitle')}
           <span
             className="theo-method-pill mono-sm"
-            title={
-              coherent1Tdm
-                ? weightMethod === 'lowdin'
-                  ? 'Exact 1TDM · Löwdin S½ C'
-                  : 'Exact 1TDM · C²'
-                : weightMethod === 'lowdin'
-                  ? 'Löwdin S½ C'
-                  : 'C²'
-            }
+            title={methodTooltipParts.join(' · ')}
           >
-            {coherent1Tdm ? '1TDM · ' : ''}{weightMethod === 'lowdin' ? 'Löwdin S½' : 'C²'}
+            {coherent1Tdm ? '1TDM · ' : '|c|² · '}{weightMethod === 'lowdin' ? 'Löwdin S½' : 'C²'}
           </span>
           {computing && (
             <span className="theo-computing mono-sm">{t(lang, 'theodoreComputing')}</span>
@@ -280,6 +303,7 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
                 <th>CT</th>
                 <th>POS</th>
                 <th>PR</th>
+                <th title={t(lang, 'theodoreCoherenceHint')}>COH</th>
                 <th>{t(lang, 'theodoreChar')}</th>
               </tr>
             </thead>
@@ -296,7 +320,7 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
                     }
                     onClick={isMultiFrag ? () => setSelectedState(row.state) : undefined}
                   >
-                    <td><strong>S{row.state}</strong></td>
+                    <td><strong>{formatState(row.state)}</strong></td>
                     <td>{row.energyEv.toFixed(2)}</td>
                     <td className="theo-bar-cell">
                       {!isMultiFrag ? (
@@ -332,9 +356,16 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
                         </div>
                       )}
                     </td>
-                    <td>{(row.ctIndex * 100).toFixed(0)}%</td>
-                    <td>{row.pos.toFixed(2)}</td>
-                    <td>{row.pr.toFixed(2)}</td>
+                    <td title={`${t(lang, 'theodoreDeltaQHint')}: ${formatDeltaQ(row.deltaQ)}`}>
+                      {(row.ctIndex * 100).toFixed(0)}%
+                    </td>
+                    <td title={`POS_h=${row.posH.toFixed(2)} · POS_e=${row.posE.toFixed(2)}`}>
+                      {row.pos.toFixed(2)}
+                    </td>
+                    <td title={`PR_h=${row.prH.toFixed(2)} · PR_e=${row.prE.toFixed(2)}`}>
+                      {row.pr.toFixed(2)}
+                    </td>
+                    <td title={t(lang, 'theodoreCoherenceHint')}>{row.coh.toFixed(2)}</td>
                     <td><span className={charBadgeClass(row.character)}>{row.character.replace('->', '→')}</span></td>
                   </tr>
                 );
@@ -348,9 +379,11 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
         <div className="theo-hm-box mono-sm">
           <div className="theo-hm-head">
             <span>
-              <strong>S{focusedRow.state}</strong> · {t(lang, 'theodoreOmegaMatrix')} (%)
+              <strong>{formatState(focusedRow.state)}</strong> · {t(lang, 'theodoreOmegaMatrix')} (%)
             </span>
-            <span className="theo-hm-sub">{t(lang, 'theodoreHoleElecHint')}</span>
+            <span className="theo-hm-sub" title={t(lang, 'theodoreDeltaQHint')}>
+              Δq: {formatDeltaQ(focusedRow.deltaQ)}
+            </span>
           </div>
           <div
             className="theo-hm-grid"

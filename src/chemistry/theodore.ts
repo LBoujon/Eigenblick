@@ -56,10 +56,24 @@ export interface TheodoreStateAnalysis {
   netChargeTransfer: number;
   /** Mean fragment position POS = 0.5 * (POS_i + POS_f) in [1, N] (Plasser, J. Chem. Phys. 2012, 137, 22A514). */
   pos: number;
+  /** Mean hole fragment position POS_i in [1, N]. */
+  posH: number;
+  /** Mean electron fragment position POS_f in [1, N]. */
+  posE: number;
   /** Fragment participation ratio PR = 0.5 * (PR_i + PR_f) in [1, N] (Plasser, J. Chem. Phys. 2012, 137, 22A514). */
   pr: number;
+  /** Hole fragment participation ratio PR_i = 1 / Σ_X q_h(X)² in [1, N]. */
+  prH: number;
+  /** Electron fragment participation ratio PR_f = 1 / Σ_Y q_e(Y)² in [1, N]. */
+  prE: number;
+  /** Electron–hole coherence parameter COH = PR_HE / PR (Plasser & Lischka, J. Chem. Theory Comput. 2012, 8, 2777). */
+  coh: number;
+  /** Order-independent net charge change per fragment Δq_X = Σ_Y (Ω_{XY} - Ω_{YX}) = q_h(X) - q_e(X); sums to 0. */
+  deltaQ: number[];
   character: ExcitationCharacter;
 }
+
+export type TheodoreFallbackReason = 'ao-limit' | 'no-atoms' | 'overlap-mismatch' | 'sqrt-failed';
 
 export interface MoFragmentWeightsResult {
   weightsA: number[];
@@ -69,18 +83,30 @@ export interface MoFragmentWeightsResult {
 export interface PreparedTheodoreMoVectors {
   moVectors: Float64Array[];
   method: 'lowdin' | 'c2';
+  fallbackReason?: TheodoreFallbackReason;
   nBf: number;
 }
 
 export interface TheodoreBasisAnalysisResult {
   analysis: TheodoreStateAnalysis[];
   method: 'lowdin' | 'c2';
+  fallbackReason?: TheodoreFallbackReason;
   /** True when at least one state was evaluated with the coherent signed-amplitude 1TDM formula. */
   coherent1Tdm: boolean;
   /** Number of fragments N used in the Ω matrix. */
   fragmentCount: number;
   /** Fragment labels corresponding to matrix rows/columns 0..N-1. */
   fragmentLabels: string[];
+}
+
+/** Formats an excited state tag respecting triplet multiplicity (e.g. T1 instead of S2). */
+export function formatExcitedStateTag(
+  es: Pick<ExcitedState, 'state' | 'label' | 'multiplicity'>,
+): string {
+  const trimmed = es.label?.trim();
+  if (trimmed && /^T\d+$/i.test(trimmed)) return trimmed.toUpperCase();
+  if (es.multiplicity === 'triplet') return `T${es.state}`;
+  return `S${es.state}`;
 }
 
 function resolveFragmentLabels(nFrags: number, customLabels?: readonly string[]): string[] {
@@ -201,6 +227,7 @@ function finalizeGeneralOmegaAnalysis(
       hFrag[x] += val;
       eFrag[y] += val;
       if (y > x) {
+        // Exact for N=2 (Ω_AB - Ω_BA); depends on fragment ordering for N>=3.
         netChargeTransfer += val - omegaMatrix[y][x];
       }
     }
@@ -212,16 +239,27 @@ function finalizeGeneralOmegaAnalysis(
   let posF = 0;
   let sumH2 = 0;
   let sumE2 = 0;
+  let sumOmega2 = 0;
+  const deltaQ = new Array<number>(nFrags);
   for (let x = 0; x < nFrags; x += 1) {
     posI += (x + 1) * hFrag[x];
     posF += (x + 1) * eFrag[x];
     sumH2 += hFrag[x] * hFrag[x];
     sumE2 += eFrag[x] * eFrag[x];
+    deltaQ[x] = hFrag[x] - eFrag[x];
+    for (let y = 0; y < nFrags; y += 1) {
+      const val = omegaMatrix[x][y];
+      sumOmega2 += val * val;
+    }
   }
-  const pos = sum > 1e-12 ? 0.5 * (posI + posF) : 1;
+  const posH = sum > 1e-12 ? posI : 1;
+  const posE = sum > 1e-12 ? posF : 1;
+  const pos = 0.5 * (posH + posE);
   const prH = sumH2 > 1e-12 ? 1 / sumH2 : 1;
   const prE = sumE2 > 1e-12 ? 1 / sumE2 : 1;
   const pr = 0.5 * (prH + prE);
+  const prHe = sumOmega2 > 1e-12 ? 1 / sumOmega2 : 1;
+  const coh = sum > 1e-12 && pr > 1e-12 ? prHe / pr : 1;
 
   return {
     state,
@@ -232,7 +270,13 @@ function finalizeGeneralOmegaAnalysis(
     ctIndex,
     netChargeTransfer,
     pos,
+    posH,
+    posE,
     pr,
+    prH,
+    prE,
+    coh,
+    deltaQ,
     character: classifyOmegaMatrixCharacter(omegaMatrix, labels),
   };
 }
@@ -283,9 +327,16 @@ export function prepareTheodoreMoVectors(
   let nBf = 0;
   for (const sh of basis.shells) nBf += shellBasisCount(sh);
 
-  if (atoms && atoms.length > 0 && nBf > 0 && nBf <= MAX_LOWDIN_AO) {
+  let fallbackReason: TheodoreFallbackReason | undefined;
+  if (!atoms || atoms.length === 0) {
+    fallbackReason = 'no-atoms';
+  } else if (nBf > MAX_LOWDIN_AO) {
+    fallbackReason = 'ao-limit';
+  } else if (nBf > 0) {
     const { nAo, S } = computeOverlapMatrix(basis, atoms as Atom[]);
-    if (nAo === nBf) {
+    if (nAo !== nBf) {
+      fallbackReason = 'overlap-mismatch';
+    } else {
       const sHalf = symmetricMatrixSqrt(S, nAo);
       if (sHalf) {
         const moVectors = basis.mos.map((mo: MolecularOrbital) => {
@@ -310,6 +361,7 @@ export function prepareTheodoreMoVectors(
         });
         return { moVectors, method: 'lowdin', nBf };
       }
+      fallbackReason = 'sqrt-failed';
     }
   }
 
@@ -328,7 +380,7 @@ export function prepareTheodoreMoVectors(
     }
     return vec;
   });
-  return { moVectors, method: 'c2', nBf };
+  return { moVectors, method: 'c2', ...(fallbackReason ? { fallbackReason } : {}), nBf };
 }
 
 /**
@@ -524,6 +576,14 @@ export function analyzeTheodoreWithBasis(
       return { ...p, holeMoIdx: holeIdx, particleMoIdx: partIdx, spinChannel };
     });
 
+    const allInRangeHaveSignedCoeff = resolvedPairs.every(
+      (p) =>
+        p.holeMoIdx < 0 ||
+        p.holeMoIdx >= moVectors.length ||
+        p.particleMoIdx < 0 ||
+        p.particleMoIdx >= moVectors.length ||
+        (p.coeff !== undefined && Number.isFinite(p.coeff)),
+    );
     const validSigned = resolvedPairs.filter(
       (p) =>
         p.coeff !== undefined &&
@@ -535,7 +595,7 @@ export function analyzeTheodoreWithBasis(
         p.particleMoIdx < moVectors.length,
     );
 
-    if (nBf > 0 && validSigned.length > 0 && validSigned.length === resolvedPairs.length) {
+    if (nBf > 0 && validSigned.length > 0 && allInRangeHaveSignedCoeff) {
       coherent1Tdm = true;
       for (let k = 0; k < validSigned.length; k += 1) {
         const pk = validSigned[k];
@@ -596,6 +656,7 @@ export function analyzeTheodoreWithBasis(
   return {
     analysis,
     method,
+    ...(prepared.fallbackReason ? { fallbackReason: prepared.fallbackReason } : {}),
     coherent1Tdm,
     fragmentCount: nFrags,
     fragmentLabels: resolvedLabels,

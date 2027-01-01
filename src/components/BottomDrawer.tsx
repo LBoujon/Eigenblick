@@ -14,6 +14,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { formatMoTag } from '../chemistry/moEvaluator';
+import { formatExcitedStateTag } from '../chemistry/theodore';
 import { convertEnergy, energyUnitLabel, formatEnergy, HARTREE_TO_EV } from '../chemistry/units';
 import {
   buildPublicationChartSvg,
@@ -430,7 +431,7 @@ export function BottomDrawer({
         `${baseName}_uvvis.csv`,
         ['State', 'Energy_eV', 'Wavelength_nm', 'Oscillator_Strength', 'Label'],
         dataset.excitedStates.map((s) => [
-          `S${s.state}`,
+          formatExcitedStateTag(s),
           s.energyEv.toFixed(4),
           s.wavelengthNm.toFixed(2),
           s.oscillatorStrength.toFixed(5),
@@ -844,7 +845,7 @@ export function BottomDrawer({
                 <div className="chart-readout">
                   {hoverUvIdx !== null && uvData.states[hoverUvIdx] && (
                     <span className="mono-sm">
-                      S{uvData.states[hoverUvIdx].state} · {uvData.states[hoverUvIdx].wavelengthNm.toFixed(1)} nm · f = {uvData.states[hoverUvIdx].oscillatorStrength.toFixed(4)}
+                      {formatExcitedStateTag(uvData.states[hoverUvIdx])} · {uvData.states[hoverUvIdx].wavelengthNm.toFixed(1)} nm · f = {uvData.states[hoverUvIdx].oscillatorStrength.toFixed(4)}
                     </span>
                   )}
                 </div>

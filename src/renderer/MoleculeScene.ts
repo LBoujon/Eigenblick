@@ -72,7 +72,7 @@ export interface SceneCallbacks {
   onProjectedLabels: (labels: ProjectedLabel[]) => void;
   onContextMenu?: (info: SceneContextMenuInfo) => void;
   onCameraStart?: () => void;
-  onEspRangeChange?: (range: [number, number] | null) => void;
+  onEspRangeChange?: (range: [number, number] | null, extrema?: [number, number] | null) => void;
 }
 
 export class MoleculeScene {
@@ -1320,7 +1320,7 @@ export class MoleculeScene {
     this.cube = cube;
     this.lastIsoKey = '';
     this.lastIsoCube = null;
-    this.callbacks.onEspRangeChange?.(null);
+    this.callbacks.onEspRangeChange?.(null, null);
     this.rebuildIsosurface(true);
     this.rebuildElfSlice();
     this.requestRender();
@@ -2191,8 +2191,14 @@ export class MoleculeScene {
       if (reqId !== this.isoRequestId) return;
       this.clearGroup(this.isoGroup);
       let updatedEspSpan: number | undefined;
+      let updatedEspExtrema: [number, number] | null = null;
       results.forEach((data, idx) => {
-        if (idx === 0 && data.espSpan !== undefined) updatedEspSpan = data.espSpan;
+        if (idx === 0 && data.espSpan !== undefined) {
+          updatedEspSpan = data.espSpan;
+          if (data.espMin !== undefined && data.espMax !== undefined) {
+            updatedEspExtrema = [data.espMin, data.espMax];
+          }
+        }
         if (data.vertexCount === 0) return;
         const job = jobs[idx];
         const geo = new THREE.BufferGeometry();
@@ -2220,6 +2226,7 @@ export class MoleculeScene {
       if (cube.kind === 'esp-mapped' && cube.espSource === 'qm-exact') {
         this.callbacks.onEspRangeChange?.(
           updatedEspSpan !== undefined ? [-updatedEspSpan, updatedEspSpan] : null,
+          updatedEspExtrema,
         );
       }
       this.requestRender();

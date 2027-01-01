@@ -138,13 +138,8 @@ function getOrBuildHermitePairs(
   return pairs;
 }
 
-function needsMeshExactEsp(cube: CubeVolume, isoValue: number): boolean {
-  if (cube.kind !== 'esp-mapped' || cube.espSource !== 'qm-exact') return false;
-  if (!cube.espColorData || !cube.espBandRange) return true;
-  const iso = Math.abs(isoValue);
-  const [bandMin, bandMax] = cube.espBandRange;
-  // Re-evaluate directly on mesh vertices whenever iso approaches or exits the precomputed volumetric band
-  return iso < bandMin * 1.15 || iso > bandMax * 0.85;
+function needsMeshExactEsp(cube: CubeVolume): boolean {
+  return cube.kind === 'esp-mapped' && cube.espSource === 'qm-exact';
 }
 
 function collectCubeTransfers(result: CubeVolume): Transferable[] {
@@ -180,7 +175,7 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
         msg.sign === 1 &&
         result.vertexCount > 0 &&
         msg.espExactContext &&
-        needsMeshExactEsp(msg.cube, msg.isoValue)
+        needsMeshExactEsp(msg.cube)
       ) {
         const { basis, atoms, cacheKey } = msg.espExactContext;
         const pairs = getOrBuildHermitePairs(cacheKey, basis, atoms);
@@ -189,6 +184,8 @@ ctx.onmessage = (ev: MessageEvent<ComputeWorkerRequest>) => {
           if (meshEsp) {
             result.colors = meshEsp.colors;
             result.espSpan = meshEsp.span;
+            result.espMin = meshEsp.minVal;
+            result.espMax = meshEsp.maxVal;
           }
         }
       }

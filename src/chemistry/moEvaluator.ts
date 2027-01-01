@@ -899,6 +899,8 @@ export function evaluateEspOnExactDensityGrid(
   const pairs = useExactQm ? buildHermiteDensityPairs(basis, atoms, 60000) : null;
 
   if (pairs && pairs.length > 0) {
+    // Initialize uncomputed voxels to NaN (never 0.0) so missing corners can never silently bias ESP to neutral
+    espData.fill(Number.NaN);
     const iso = Math.max(0.0005, Math.min(0.05, Number.isFinite(targetIso) ? targetIso : 0.002));
     const bandMin = Math.max(0.00015, 0.45 * iso);
     const bandMax = Math.min(0.08, 2.2 * iso);
@@ -906,20 +908,29 @@ export function evaluateEspOnExactDensityGrid(
     const strideX = ny * nz;
     const strideY = nz;
 
-    // 1. Mark voxels inside the adaptive band [bandMin, bandMax] and their 6-neighbors
+    // 1. Mark voxels inside the adaptive band [bandMin, bandMax] and all 26 neighbors (3x3x3)
+    //    so diagonal cell corners straddling any iso inside the band are also evaluated exactly.
     for (let ix = 0; ix < nx; ix += 1) {
       for (let iy = 0; iy < ny; iy += 1) {
         for (let iz = 0; iz < nz; iz += 1) {
           const idx = ix * strideX + iy * strideY + iz;
           const rho = data[idx];
           if (rho >= bandMin && rho <= bandMax) {
-            activeMask[idx] = 1;
-            if (ix > 0) activeMask[idx - strideX] = 1;
-            if (ix + 1 < nx) activeMask[idx + strideX] = 1;
-            if (iy > 0) activeMask[idx - strideY] = 1;
-            if (iy + 1 < ny) activeMask[idx + strideY] = 1;
-            if (iz > 0) activeMask[idx - 1] = 1;
-            if (iz + 1 < nz) activeMask[idx + 1] = 1;
+            const xLo = ix > 0 ? ix - 1 : ix;
+            const xHi = ix + 1 < nx ? ix + 1 : ix;
+            const yLo = iy > 0 ? iy - 1 : iy;
+            const yHi = iy + 1 < ny ? iy + 1 : iy;
+            const zLo = iz > 0 ? iz - 1 : iz;
+            const zHi = iz + 1 < nz ? iz + 1 : iz;
+            for (let jx = xLo; jx <= xHi; jx += 1) {
+              const ox = jx * strideX;
+              for (let jy = yLo; jy <= yHi; jy += 1) {
+                const oxy = ox + jy * strideY;
+                for (let jz = zLo; jz <= zHi; jz += 1) {
+                  activeMask[oxy + jz] = 1;
+                }
+              }
+            }
           }
         }
       }
@@ -1074,13 +1085,22 @@ export function evaluateExactQmEspOnMeshVertices(
   atoms: Atom[],
   positionsAng: Float32Array,
   prebuiltPairs?: readonly HermitePairData[] | null,
-): { values: Float32Array; colors: Float32Array; span: number; uniqueCount: number } | null {
+): {
+  values: Float32Array;
+  colors: Float32Array;
+  span: number;
+  minVal: number;
+  maxVal: number;
+  uniqueCount: number;
+} | null {
   const nVerts = Math.floor(positionsAng.length / 3);
   if (nVerts === 0) {
     return {
       values: new Float32Array(0),
       colors: new Float32Array(0),
       span: 0.05,
+      minVal: 0,
+      maxVal: 0,
       uniqueCount: 0,
     };
   }
@@ -1108,10 +1128,17 @@ export function evaluateExactQmEspOnMeshVertices(
   const ptsBohr = new Float64Array(uniqueCoordsBohr);
   const uniqueVals = evaluateExactQmEspPoints(pairs, atoms, ptsBohr);
   let maxAbs = 0;
+  let minVal = Infinity;
+  let maxVal = -Infinity;
   for (let u = 0; u < uniqueVals.length; u += 1) {
-    const av = Math.abs(uniqueVals[u]);
+    const v = uniqueVals[u];
+    const av = Math.abs(v);
     if (av > maxAbs) maxAbs = av;
+    if (v < minVal) minVal = v;
+    if (v > maxVal) maxVal = v;
   }
+  if (!Number.isFinite(minVal)) minVal = 0;
+  if (!Number.isFinite(maxVal)) maxVal = 0;
   const span = maxAbs > 1e-4 ? Number((maxAbs * 0.9).toFixed(4)) : 0.05;
 
   const values = new Float32Array(nVerts);
@@ -1139,7 +1166,7 @@ export function evaluateExactQmEspOnMeshVertices(
     colors[3 * i + 2] = srgbChannelToLinear(b);
   }
 
-  return { values, colors, span, uniqueCount: uniqueVals.length };
+  return { values, colors, span, minVal, maxVal, uniqueCount: uniqueVals.length };
 }
 
 const CF_CLOSED = 0.3 * Math.pow(3 * Math.PI * Math.PI, 2 / 3); // 2.871234000...

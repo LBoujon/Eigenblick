@@ -277,6 +277,8 @@ export function RightInfoSidebar({
         dataset.cube?.title.startsWith('ESP'))
   );
   const elfActive = Boolean(settings.showIso && dataset.cube?.kind === 'elf');
+  const moEspGridSize = Math.min(64, moGridSize);
+  const displayGridSize = elfActive ? moGridSize : moEspGridSize;
   const energies = frames.map((f) => f.energy).filter((e): e is number => e !== undefined);
   const minEnergy = energies.length > 0 ? Math.min(...energies) : 0;
 
@@ -836,7 +838,7 @@ export function RightInfoSidebar({
                       type="button"
                       className={`btn-soft sm${espActive ? ' active' : ''}`}
                       aria-pressed={espActive}
-                      onClick={() => onEvaluateEsp(moGridSize, settings.espDisplayMode)}
+                      onClick={() => onEvaluateEsp(moEspGridSize, settings.espDisplayMode)}
                     >
                       {t(lang, 'evaluateEsp')}
                     </button>
@@ -856,12 +858,13 @@ export function RightInfoSidebar({
                     <select
                       className="tool-select"
                       style={{ height: 24, padding: '0 6px', fontSize: '0.72rem' }}
-                      value={moGridSize}
+                      value={displayGridSize}
                       onChange={(e) => {
-                        const next = Number(e.target.value);
+                        const raw = Number(e.target.value);
+                        const next = elfActive ? raw : Math.min(64, raw);
                         setMoGridSize(next);
                         if (elfActive && onEvaluateElf) onEvaluateElf(next, true);
-                        else if (espActive && onEvaluateEsp) onEvaluateEsp(next, settings.espDisplayMode, true);
+                        else if (espActive && onEvaluateEsp) onEvaluateEsp(Math.min(64, next), settings.espDisplayMode, true);
                       }}
                     >
                       <option value={22}>22³</option>
@@ -869,6 +872,8 @@ export function RightInfoSidebar({
                       <option value={36}>36³</option>
                       <option value={48}>48³</option>
                       <option value={64}>64³</option>
+                      {elfActive && <option value={96}>96³</option>}
+                      {elfActive && <option value={128}>128³</option>}
                     </select>
                   </label>
                 </div>
@@ -880,14 +885,14 @@ export function RightInfoSidebar({
                       <button
                         type="button"
                         className={`seg-btn ${settings.espDisplayMode === 'mapped' ? 'active' : ''}`}
-                        onClick={() => onChangeEspMode?.('mapped', moGridSize)}
+                        onClick={() => onChangeEspMode?.('mapped', moEspGridSize)}
                       >
                         {t(lang, 'espModeMapped')}
                       </button>
                       <button
                         type="button"
                         className={`seg-btn ${settings.espDisplayMode === 'lobes' ? 'active' : ''}`}
-                        onClick={() => onChangeEspMode?.('lobes', moGridSize)}
+                        onClick={() => onChangeEspMode?.('lobes', moEspGridSize)}
                       >
                         {t(lang, 'espModeLobes')}
                       </button>
@@ -933,7 +938,7 @@ export function RightInfoSidebar({
                               key={`${mo.index}-${mo.spin ?? 'A'}-${idx}`}
                               type="button"
                               className={`list-row mo-row ${active ? 'active' : ''}`}
-                              onClick={() => onSelectMo(idx, moGridSize)}
+                              onClick={() => onSelectMo(idx, moEspGridSize)}
                             >
                               <span className="row-idx" style={isFrontier ? { color: 'var(--accent)', fontWeight: 700 } : undefined}>
                                 {tag}

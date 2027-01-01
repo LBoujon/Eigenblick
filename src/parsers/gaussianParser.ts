@@ -40,6 +40,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   const inputGeoms: { atoms: Atom[]; energy?: number }[] = [];
   const modes: VibrationalMode[] = [];
   const excitedStates: ExcitedState[] = [];
+  let prevGaussianTdState = 0;
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -268,8 +269,19 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     }
 
     // TD-DFT excited states + dominant MO transition composition (excitations -> and de-excitations <-)
-    const td = line.match(/Excited State\s+(\d+):\s+\S+\s+(-?\d+\.\d+)\s+eV\s+(-?\d+\.\d+)\s+nm\s+f=\s*(-?\d+\.\d+)/);
+    const td = line.match(/Excited State\s+(\d+):\s+(\S+)\s+(-?\d+\.\d+)\s+eV\s+(-?\d+\.\d+)\s+nm\s+f=\s*(-?\d+\.\d+)/);
     if (td) {
+      const stateNum = Number(td[1]);
+      if (excitedStates.length > 0 && stateNum <= prevGaussianTdState) {
+        excitedStates.length = 0;
+      }
+      prevGaussianTdState = stateNum;
+      const multToken = td[2];
+      const stateMult: 'singlet' | 'triplet' | undefined = /^triplet/i.test(multToken)
+        ? 'triplet'
+        : /^singlet/i.test(multToken)
+          ? 'singlet'
+          : undefined;
       let dominantLabel: string | undefined;
       let bestCoeff = 0;
       const pairMap = new Map<
@@ -277,7 +289,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
         { holeMoIdx: number; particleMoIdx: number; xCoeff: number; yCoeff: number; spin?: 'Alpha' | 'Beta' }
       >();
       let tj = i + 1;
-      while (tj < lines.length && tj < i + 32) {
+      while (tj < lines.length) {
         const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*(->|<-)\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
         if (!tr) {
           if (lines[tj].includes('Excited State') || lines[tj].includes('SavETr') || !lines[tj].trim()) break;
@@ -332,10 +344,11 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       }
       excitedStates.push({
         state: Number(td[1]),
-        energyEv: Number(td[2]),
-        wavelengthNm: Number(td[3]),
-        oscillatorStrength: Number(td[4]),
+        energyEv: Number(td[3]),
+        wavelengthNm: Number(td[4]),
+        oscillatorStrength: Number(td[5]),
         label: dominantLabel,
+        ...(stateMult ? { multiplicity: stateMult } : {}),
         ...(transitions.length > 0 ? { transitions } : {}),
       });
     }

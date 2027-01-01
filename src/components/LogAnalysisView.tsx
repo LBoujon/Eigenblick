@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatFormula } from '../chemistry/elements';
+import { formatExcitedStateTag } from '../chemistry/theodore';
 import {
   analyzeBoltzmannWarnings,
   computeBoltzmannComparison,
@@ -899,7 +900,7 @@ export function LogAnalysisView({
         { key: 'label', label: 'Label', align: 'l' },
       ],
       rows: excitedStates.map((st) => [
-        `S${st.state}`,
+        formatExcitedStateTag(st),
         st.energyEv,
         st.wavelengthNm,
         st.oscillatorStrength,
@@ -911,7 +912,7 @@ export function LogAnalysisView({
         `${baseName}_tddft.csv`,
         ['State', 'Energy_eV', 'Wavelength_nm', 'Oscillator_Strength', 'Label'],
         excitedStates.map((st) => [
-          `S${st.state}`,
+          formatExcitedStateTag(st),
           st.energyEv.toFixed(4),
           st.wavelengthNm.toFixed(2),
           st.oscillatorStrength.toFixed(5),
@@ -1674,7 +1675,7 @@ export function LogAnalysisView({
               <tbody>
                 {excitedStates.map((st) => (
                   <tr key={st.state}>
-                    <td className="mono-sm">S{st.state}</td>
+                    <td className="mono-sm">{formatExcitedStateTag(st)}</td>
                     <td className="mono-sm">{st.energyEv.toFixed(3)}</td>
                     <td className="mono-sm">{st.wavelengthNm.toFixed(1)}</td>
                     <td className="mono-sm">{st.oscillatorStrength.toFixed(4)}</td>

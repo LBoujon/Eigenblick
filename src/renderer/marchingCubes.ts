@@ -7,6 +7,10 @@ export interface IsosurfaceMeshData {
   vertexCount: number;
   /** Optional updated symmetric ESP range half-span (a.u.) when V_QM is evaluated directly on mesh vertices. */
   espSpan?: number;
+  /** Optional exact surface ESP minimum (V_s,min, a.u.) evaluated directly on mesh vertices. */
+  espMin?: number;
+  /** Optional exact surface ESP maximum (V_s,max, a.u.) evaluated directly on mesh vertices. */
+  espMax?: number;
 }
 
 // Six consistent tetrahedra partitioning a unit cube with vertices:
@@ -57,13 +61,103 @@ function sampleFieldTrilinear(
   const tz = Math.max(0, Math.min(1, fz - z0));
 
   const at = (ix: number, iy: number, iz: number) => field[(ix * ny + iy) * nz + iz];
-  const c00 = at(x0, y0, z0) * (1 - tx) + at(x0 + 1, y0, z0) * tx;
-  const c10 = at(x0, y0 + 1, z0) * (1 - tx) + at(x0 + 1, y0 + 1, z0) * tx;
-  const c01 = at(x0, y0, z0 + 1) * (1 - tx) + at(x0 + 1, y0, z0 + 1) * tx;
-  const c11 = at(x0, y0 + 1, z0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1, z0 + 1) * tx;
+  const v000 = at(x0, y0, z0);
+  const v100 = at(x0 + 1, y0, z0);
+  const v010 = at(x0, y0 + 1, z0);
+  const v110 = at(x0 + 1, y0 + 1, z0);
+  const v001 = at(x0, y0, z0 + 1);
+  const v101 = at(x0 + 1, y0, z0 + 1);
+  const v011 = at(x0, y0 + 1, z0 + 1);
+  const v111 = at(x0 + 1, y0 + 1, z0 + 1);
+
+  if (
+    !Number.isFinite(v000) || !Number.isFinite(v100) || !Number.isFinite(v010) || !Number.isFinite(v110) ||
+    !Number.isFinite(v001) || !Number.isFinite(v101) || !Number.isFinite(v011) || !Number.isFinite(v111)
+  ) {
+    const vals = [v000, v100, v010, v110, v001, v101, v011, v111];
+    const ws = [
+      (1 - tx) * (1 - ty) * (1 - tz),
+      tx * (1 - ty) * (1 - tz),
+      (1 - tx) * ty * (1 - tz),
+      tx * ty * (1 - tz),
+      (1 - tx) * (1 - ty) * tz,
+      tx * (1 - ty) * tz,
+      (1 - tx) * ty * tz,
+      tx * ty * tz,
+    ];
+    let wSum = 0;
+    let acc = 0;
+    for (let i = 0; i < 8; i += 1) {
+      if (Number.isFinite(vals[i])) {
+        acc += ws[i] * vals[i];
+        wSum += ws[i];
+      }
+    }
+    return wSum > 0 ? acc / wSum : 0;
+  }
+
+  const c00 = v000 * (1 - tx) + v100 * tx;
+  const c10 = v010 * (1 - tx) + v110 * tx;
+  const c01 = v001 * (1 - tx) + v101 * tx;
+  const c11 = v011 * (1 - tx) + v111 * tx;
   const c0 = c00 * (1 - ty) + c10 * ty;
   const c1 = c01 * (1 - ty) + c11 * ty;
   return c0 * (1 - tz) + c1 * tz;
+}
+
+/**
+ * Returns true if any grid cell straddling `isovalue` has an uncomputed (non-finite / NaN)
+ * corner in `cube.espColorData`. Used as a safety check for adaptive volumetric ESP bands.
+ */
+export function espGridHasUncomputedCorner(
+  cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'data' | 'espColorData'>,
+  isovalue: number,
+): boolean {
+  const { nx, ny, nz, data, espColorData } = cube;
+  if (!espColorData || espColorData.length !== data.length) return true;
+  const iso = Math.max(1e-5, Math.abs(isovalue));
+  const strideX = ny * nz;
+  const strideY = nz;
+  for (let ix = 0; ix < nx - 1; ix += 1) {
+    const ox = ix * strideX;
+    for (let iy = 0; iy < ny - 1; iy += 1) {
+      const oxy = ox + iy * strideY;
+      for (let iz = 0; iz < nz - 1; iz += 1) {
+        const i000 = oxy + iz;
+        const i100 = i000 + strideX;
+        const i010 = i000 + strideY;
+        const i110 = i100 + strideY;
+        const i001 = i000 + 1;
+        const i101 = i100 + 1;
+        const i011 = i010 + 1;
+        const i111 = i110 + 1;
+        const s0 = data[i000] >= iso;
+        if (
+          (data[i100] >= iso) !== s0 ||
+          (data[i010] >= iso) !== s0 ||
+          (data[i110] >= iso) !== s0 ||
+          (data[i001] >= iso) !== s0 ||
+          (data[i101] >= iso) !== s0 ||
+          (data[i011] >= iso) !== s0 ||
+          (data[i111] >= iso) !== s0
+        ) {
+          if (
+            !Number.isFinite(espColorData[i000]) ||
+            !Number.isFinite(espColorData[i100]) ||
+            !Number.isFinite(espColorData[i010]) ||
+            !Number.isFinite(espColorData[i110]) ||
+            !Number.isFinite(espColorData[i001]) ||
+            !Number.isFinite(espColorData[i101]) ||
+            !Number.isFinite(espColorData[i011]) ||
+            !Number.isFinite(espColorData[i111])
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function srgbToLinear(c: number): number {

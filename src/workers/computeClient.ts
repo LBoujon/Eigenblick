@@ -123,22 +123,16 @@ function extractIsosurfaceLocalFallback(
     cube.kind === 'esp-mapped' &&
     cube.espSource === 'qm-exact'
   ) {
-    const iso = Math.abs(isoValue);
-    const outOfBand =
-      !cube.espColorData ||
-      !cube.espBandRange ||
-      iso < cube.espBandRange[0] * 1.15 ||
-      iso > cube.espBandRange[1] * 0.85;
-    if (outOfBand) {
-      const meshEsp = evaluateExactQmEspOnMeshVertices(
-        espExactContext.basis,
-        espExactContext.atoms,
-        result.positions,
-      );
-      if (meshEsp) {
-        result.colors = meshEsp.colors;
-        result.espSpan = meshEsp.span;
-      }
+    const meshEsp = evaluateExactQmEspOnMeshVertices(
+      espExactContext.basis,
+      espExactContext.atoms,
+      result.positions,
+    );
+    if (meshEsp) {
+      result.colors = meshEsp.colors;
+      result.espSpan = meshEsp.span;
+      result.espMin = meshEsp.minVal;
+      result.espMax = meshEsp.maxVal;
     }
   }
   return result;

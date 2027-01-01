@@ -9,8 +9,21 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   const irByMode = new Map<number, number>();
   const normalModesCols = new Map<number, number[]>();
   const excitedStates: ExcitedState[] = [];
-  const orcaStateTransitions = new Map<number, NonNullable<ExcitedState['transitions']>>();
-  const orcaStateMeta = new Map<number, { energyEv: number; wavelengthNm: number; label?: string }>();
+  type OrcaMultiplicity = 'singlet' | 'triplet' | 'unknown';
+  const orcaKey = (mult: OrcaMultiplicity, stateNum: number) =>
+    `${mult === 'triplet' ? 'T' : mult === 'singlet' ? 'S' : 'U'}:${stateNum}`;
+  const clearOrcaMult = (prefix: string) => {
+    for (const k of Array.from(orcaStateTransitions.keys())) {
+      if (k.startsWith(prefix)) orcaStateTransitions.delete(k);
+    }
+    for (const k of Array.from(orcaStateMeta.keys())) {
+      if (k.startsWith(prefix)) orcaStateMeta.delete(k);
+    }
+  };
+  const orcaStateTransitions = new Map<string, NonNullable<ExcitedState['transitions']>>();
+  const orcaStateMeta = new Map<string, { state: number; mult: OrcaMultiplicity; energyEv: number; wavelengthNm: number; label?: string }>();
+  const matchedOrcaKeys = new Set<string>();
+  let currentOrcaMult: OrcaMultiplicity = 'unknown';
   const mullikenCharges: number[] = [];
   const convergence: OptimizationStep[] = [];
 
@@ -253,6 +266,14 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       if (found) convergence.push(stepObj);
     }
 
+    // ORCA TD-DFT/TDA multiplicity section header (prevents triplet STATE 1..N overwriting singlet STATE 1..N)
+    const orcaMultHeader = line.match(/EXCITED STATES\s*\(\s*(SINGLETS|TRIPLETS)\s*\)/i);
+    if (orcaMultHeader) {
+      currentOrcaMult = orcaMultHeader[1].toLowerCase() === 'triplets' ? 'triplet' : 'singlet';
+      clearOrcaMult(currentOrcaMult === 'triplet' ? 'T:' : 'S:');
+      continue;
+    }
+
     // ORCA TD-DFT/TDA state orbital transition compositions ("STATE  1: E= ...")
     const orcaStateHeader = line.match(
       /^\s*STATE\s+(\d+):\s+E=\s+(-?\d+\.\d+)\s+au(?:\s+(-?\d+\.\d+)\s+eV)?(?:\s+(-?\d+\.\d+)\s+cm\*\*-1)?/,
@@ -266,9 +287,23 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           : energyAu * 27.211386245988;
       const wavelengthNm = energyEv > 1e-6 ? 1239.841984 / energyEv : 0;
       const s2Match = line.match(/<S\*\*2>\s*=\s*(-?\d+\.\d+)/i);
-      const isTriplet = s2Match ? Number(s2Match[1]) > 1.2 : false;
+      const isTriplet = s2Match ? Number(s2Match[1]) > 1.2 : currentOrcaMult === 'triplet';
+      const stateMult: OrcaMultiplicity =
+        currentOrcaMult !== 'unknown'
+          ? currentOrcaMult
+          : s2Match
+            ? isTriplet
+              ? 'triplet'
+              : 'singlet'
+            : 'unknown';
+      if (stateMult === 'unknown' && stateNum === 1 && orcaStateMeta.has('U:1')) {
+        clearOrcaMult('U:');
+      }
+      const key = orcaKey(stateMult, stateNum);
       if (Number.isFinite(energyEv)) {
-        orcaStateMeta.set(stateNum, {
+        orcaStateMeta.set(key, {
+          state: stateNum,
+          mult: stateMult,
           energyEv,
           wavelengthNm,
           ...(isTriplet ? { label: `T${stateNum}` } : {}),
@@ -287,7 +322,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
         }
       >();
       let sj = i + 1;
-      while (sj < lines.length && sj < i + 32) {
+      while (sj < lines.length) {
         const sl = lines[sj].trim();
         if (!sl || /^STATE\s+\d+:/i.test(sl) || /^-{4,}/.test(sl)) break;
         // ORCA format: "35a -> 36a  :  0.912345 (c= -0.95516750)" or de-excitation "35a <- 36a  :  0.012345 (c= 0.11110800)"
@@ -307,11 +342,11 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
             const isDeexc = arrow === '<-';
             const hole0 = isDeexc && left0 > right0 ? right0 : left0;
             const part0 = isDeexc && left0 > right0 ? left0 : right0;
-            const key = `${spin ?? 'R'}:${hole0}:${part0}`;
-            let entry = pairMap.get(key);
+            const pairKey = `${spin ?? 'R'}:${hole0}:${part0}`;
+            let entry = pairMap.get(pairKey);
             if (!entry) {
               entry = { holeMoIdx: hole0, particleMoIdx: part0, xWeight: 0, yWeight: 0, spin };
-              pairMap.set(key, entry);
+              pairMap.set(pairKey, entry);
             }
             if (isDeexc) {
               entry.yWeight += weight;
@@ -330,6 +365,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       }
       const pairs: NonNullable<ExcitedState['transitions']> = [];
       for (const entry of pairMap.values()) {
+        const hasX = entry.xWeight > 0 || (entry.xCoeff !== undefined && entry.xCoeff !== 0);
         const hasY = entry.yWeight > 0 || (entry.yCoeff !== undefined && entry.yCoeff !== 0);
         if (!hasY) {
           pairs.push({
@@ -339,37 +375,52 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
             ...(entry.xCoeff !== undefined ? { coeff: entry.xCoeff } : {}),
             ...(entry.spin ? { spin: entry.spin } : {}),
           });
-        } else if (entry.xCoeff !== undefined || entry.yCoeff !== undefined) {
-          const xC = entry.xCoeff ?? Math.sqrt(Math.max(0, entry.xWeight));
-          const yC = entry.yCoeff ?? Math.sqrt(Math.max(0, entry.yWeight));
-          const combined = xC + yC;
-          if (Math.abs(combined) > 1e-12) {
+        } else {
+          const hasXCoeff = !hasX || (entry.xCoeff !== undefined && Number.isFinite(entry.xCoeff));
+          const hasYCoeff = entry.yCoeff !== undefined && Number.isFinite(entry.yCoeff);
+          if (hasXCoeff && hasYCoeff) {
+            const xC = hasX ? entry.xCoeff! : 0;
+            const yC = entry.yCoeff!;
+            const combined = xC + yC;
+            if (Math.abs(combined) > 1e-12) {
+              pairs.push({
+                holeMoIdx: entry.holeMoIdx,
+                particleMoIdx: entry.particleMoIdx,
+                weight: combined * combined,
+                coeff: combined,
+                deexcitationCoeff: yC,
+                ...(entry.spin ? { spin: entry.spin } : {}),
+              });
+            }
+          } else {
             pairs.push({
               holeMoIdx: entry.holeMoIdx,
               particleMoIdx: entry.particleMoIdx,
-              weight: combined * combined,
-              coeff: combined,
-              deexcitationCoeff: yC,
+              weight: entry.xWeight + entry.yWeight,
               ...(entry.spin ? { spin: entry.spin } : {}),
             });
           }
-        } else {
-          pairs.push({
-            holeMoIdx: entry.holeMoIdx,
-            particleMoIdx: entry.particleMoIdx,
-            weight: entry.xWeight + entry.yWeight,
-            ...(entry.spin ? { spin: entry.spin } : {}),
-          });
         }
       }
       if (pairs.length > 0) {
-        orcaStateTransitions.set(stateNum, pairs);
+        orcaStateTransitions.set(key, pairs);
       }
     }
 
     // TD-DFT absorption spectrum (supports both ORCA 5 and ORCA 6 formats)
     if (line.includes('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS')) {
       excitedStates.length = 0;
+      matchedOrcaKeys.clear();
+      const resolveOrcaKey = (targetStateNum: number, multHint: OrcaMultiplicity): string | undefined => {
+        const candidates =
+          multHint === 'triplet'
+            ? [`T:${targetStateNum}`, `U:${targetStateNum}`]
+            : [`S:${targetStateNum}`, `U:${targetStateNum}`];
+        for (const ck of candidates) {
+          if (orcaStateTransitions.has(ck) || orcaStateMeta.has(ck)) return ck;
+        }
+        return undefined;
+      };
       let j = i + 1;
       while (j < lines.length && j < i + 12) {
         if (/^\s*\d+\s+(-?\d+\.\d+)/.test(lines[j]) || /^\s*\S+\s*->\s*\S+\s+(-?\d+\.\d+)/.test(lines[j])) {
@@ -391,13 +442,22 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           const fosc = Number(orca6[5]);
           if ([energyEv, wavelengthNm, fosc].every(Number.isFinite)) {
             const stateNum = excitedStates.length + 1;
-            const trs = orcaStateTransitions.get(stateNum);
+            const targetTok = orca6[1].split('->')[1]?.trim() ?? '';
+            const targetStateMatch = targetTok.match(/^(\d+)-/);
+            const targetStateNum = targetStateMatch ? Number(targetStateMatch[1]) : stateNum;
+            const multHint: OrcaMultiplicity = /-\s*3[A-Za-z0-9']*$/i.test(targetTok)
+              ? 'triplet'
+              : 'singlet';
+            const mk = resolveOrcaKey(targetStateNum, multHint);
+            if (mk) matchedOrcaKeys.add(mk);
+            const trs = mk ? orcaStateTransitions.get(mk) : undefined;
             excitedStates.push({
               state: stateNum,
               energyEv,
               wavelengthNm,
               oscillatorStrength: fosc,
               label: orca6[1].replace(/\s+/g, ' '),
+              multiplicity: multHint === 'triplet' ? 'triplet' : 'singlet',
               ...(trs && trs.length > 0 ? { transitions: trs } : {}),
             });
           }
@@ -413,12 +473,15 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           const wavelengthNm = Number(p[2]);
           const fosc = Number(p[3]);
           if ([energyCm, wavelengthNm, fosc].every(Number.isFinite)) {
-            const trs = orcaStateTransitions.get(state);
+            const mk = resolveOrcaKey(state, 'singlet');
+            if (mk) matchedOrcaKeys.add(mk);
+            const trs = mk ? orcaStateTransitions.get(mk) : undefined;
             excitedStates.push({
               state,
               energyEv: energyCm / 8065.54429,
               wavelengthNm,
               oscillatorStrength: fosc,
+              ...(mk?.startsWith('S:') ? { multiplicity: 'singlet' as const } : {}),
               ...(trs && trs.length > 0 ? { transitions: trs } : {}),
             });
           }
@@ -463,25 +526,34 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
   });
 
   // Retain parsed STATE n: blocks even when the absorption spectrum table is absent
-  // (e.g. spin-forbidden triplet calculations or truncated outputs).
+  // or omits spin-forbidden triplets.
   if (orcaStateMeta.size > 0) {
     const existingStates = new Set(excitedStates.map((es) => es.state));
-    const missingStates = Array.from(orcaStateMeta.keys())
-      .filter((s) => !existingStates.has(s))
-      .sort((a, b) => a - b);
-    for (const stateNum of missingStates) {
-      const meta = orcaStateMeta.get(stateNum)!;
-      const trs = orcaStateTransitions.get(stateNum);
+    let nextUnusedState = existingStates.size > 0 ? Math.max(...existingStates) + 1 : 1;
+    const multRank = (m: OrcaMultiplicity) => (m === 'triplet' ? 1 : 0);
+    const missingEntries = Array.from(orcaStateMeta.entries())
+      .filter(([k]) => !matchedOrcaKeys.has(k))
+      .sort((a, b) => multRank(a[1].mult) - multRank(b[1].mult) || a[1].state - b[1].state);
+    for (const [k, meta] of missingEntries) {
+      const trs = orcaStateTransitions.get(k);
+      let assignedState = meta.state;
+      if (existingStates.has(assignedState)) {
+        assignedState = nextUnusedState;
+        nextUnusedState += 1;
+      }
+      existingStates.add(assignedState);
+      if (assignedState >= nextUnusedState) nextUnusedState = assignedState + 1;
       excitedStates.push({
-        state: stateNum,
+        state: assignedState,
         energyEv: meta.energyEv,
         wavelengthNm: meta.wavelengthNm,
         oscillatorStrength: 0,
         ...(meta.label ? { label: meta.label } : {}),
+        ...(meta.mult !== 'unknown' ? { multiplicity: meta.mult } : {}),
         ...(trs && trs.length > 0 ? { transitions: trs } : {}),
       });
     }
-    if (missingStates.length > 0) {
+    if (missingEntries.length > 0) {
       excitedStates.sort((a, b) => a.state - b.state);
     }
   }

@@ -112,6 +112,7 @@ export interface ExcitedState {
   wavelengthNm: number;
   oscillatorStrength: number;
   label?: string;
+  multiplicity?: 'singlet' | 'triplet';
   /** Parsed TD-DFT transition MO pairs (0-based MO indices, weight |c|^2, combined signed amplitude c = X + Y, optional de-excitation amplitude Y, and optional UHF/UKS spin channel). */
   transitions?: Array<{
     holeMoIdx: number;

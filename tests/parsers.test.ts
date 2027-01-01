@@ -66,6 +66,8 @@ import {
   buildTheodoreDataFromExcitedStates,
   computeMoFragmentWeights,
   computeMoFragmentWeightsDetailed,
+  formatExcitedStateTag,
+  MAX_LOWDIN_AO,
   prepareTheodoreMoVectors,
   resolveSpinMoIndex,
 } from '../src/chemistry/theodore.ts';
@@ -147,7 +149,7 @@ import {
   getDefaultChartExportConfig,
 } from '../src/export/chartSvg.ts';
 import { DARK_THEME_PRESETS, LIGHT_THEME_PRESETS } from '../src/themes.ts';
-import { extractIsosurfaceMesh } from '../src/renderer/marchingCubes.ts';
+import { espGridHasUncomputedCorner, extractIsosurfaceMesh } from '../src/renderer/marchingCubes.ts';
 import { TRANSLATIONS, t } from '../src/i18n.ts';
 import {
   ANGSTROM_TO_BOHR,
@@ -4150,4 +4152,689 @@ test('ELF CH4 0° Td symmetry regression: fractional RK4 coordinates and tie-spl
   const volDelta = Math.max(...vols) - Math.min(...vols);
   assert.ok(volDelta < 0.05, `Expected near-equal V(η>=0.03) across CH4 bonds, got ΔV=${volDelta.toExponential(3)} Å³`);
 });
+
+test('ESP scientific audit: Poisson identity (SP/5D/6D/7F/10F/9G/15G), H2O dipole/symmetry, NaN-safe band, and exact mesh-vertex V_s extrema', async () => {
+  const doubleFact = (n: number): number => {
+    let r = 1;
+    for (let i = n; i > 1; i -= 2) r *= i;
+    return r;
+  };
+  const normP = (a: number, l: number, m: number, n: number): number => {
+    const L = l + m + n;
+    return (
+      Math.pow((2 * a) / Math.PI, 0.75) *
+      Math.pow(4 * a, L / 2) /
+      Math.sqrt(doubleFact(2 * l - 1) * doubleFact(2 * m - 1) * doubleFact(2 * n - 1))
+    );
+  };
+  const s3 = Math.sqrt(3);
+  const s5 = Math.sqrt(5);
+  const s7 = Math.sqrt(7);
+  const s15 = Math.sqrt(15);
+  const s35 = Math.sqrt(35);
+  const s353 = Math.sqrt(35 / 3);
+  const F1 = Math.sqrt(6) / 4;
+  const F2 = s15 / 2;
+  const F3 = Math.sqrt(10) / 4;
+  const G1 = Math.sqrt(10) / 4;
+  const G2 = s5 / 4;
+  const G2B = s5 / 2;
+  const G3 = Math.sqrt(70) / 4;
+  const G4 = s35 / 8;
+  const G4B = s35 / 2;
+
+  const evalIndependentRho = (
+    shells: Array<{
+      atomIndex: number;
+      type: 'SP' | 'D' | 'F' | 'G';
+      isSpherical?: boolean;
+      primitives: Array<{ alpha: number; coeff: number; coeffP?: number }>;
+    }>,
+    coeffs: number[],
+    atoms: Array<{ x: number; y: number; z: number }>,
+    ptAng: [number, number, number],
+  ): number => {
+    const px = ptAng[0] * ANGSTROM_TO_BOHR;
+    const py = ptAng[1] * ANGSTROM_TO_BOHR;
+    const pz = ptAng[2] * ANGSTROM_TO_BOHR;
+    const ao: number[] = [];
+    for (const sh of shells) {
+      const a = atoms[sh.atomIndex];
+      const dx = px - a.x * ANGSTROM_TO_BOHR;
+      const dy = py - a.y * ANGSTROM_TO_BOHR;
+      const dz = pz - a.z * ANGSTROM_TO_BOHR;
+      const r2 = dx * dx + dy * dy + dz * dz;
+      const xx = dx * dx;
+      const yy = dy * dy;
+      const zz = dz * dz;
+      if (sh.type === 'SP') {
+        let rs = 0;
+        let rp = 0;
+        for (const p of sh.primitives) {
+          const e = Math.exp(-p.alpha * r2);
+          rs += p.coeff * normP(p.alpha, 0, 0, 0) * e;
+          rp += (p.coeffP ?? 0) * normP(p.alpha, 1, 0, 0) * e;
+        }
+        ao.push(rs, dx * rp, dy * rp, dz * rp);
+      } else if (sh.type === 'D') {
+        let r = 0;
+        for (const p of sh.primitives) r += p.coeff * normP(p.alpha, 2, 0, 0) * Math.exp(-p.alpha * r2);
+        if (sh.isSpherical) {
+          ao.push(0.5 * (2 * zz - xx - yy) * r, s3 * dx * dz * r, s3 * dy * dz * r, 0.5 * s3 * (xx - yy) * r, s3 * dx * dy * r);
+        } else {
+          ao.push(xx * r, yy * r, zz * r, s3 * dx * dy * r, s3 * dx * dz * r, s3 * dy * dz * r);
+        }
+      } else if (sh.type === 'F') {
+        let r = 0;
+        for (const p of sh.primitives) r += p.coeff * normP(p.alpha, 3, 0, 0) * Math.exp(-p.alpha * r2);
+        if (sh.isSpherical) {
+          ao.push(
+            0.5 * dz * (2 * zz - 3 * xx - 3 * yy) * r,
+            F1 * dx * (4 * zz - xx - yy) * r,
+            F1 * dy * (4 * zz - xx - yy) * r,
+            F2 * dz * (xx - yy) * r,
+            s15 * dx * dy * dz * r,
+            F3 * dx * (xx - 3 * yy) * r,
+            F3 * dy * (3 * xx - yy) * r,
+          );
+        } else {
+          ao.push(
+            xx * dx * r, yy * dy * r, zz * dz * r,
+            s5 * dx * yy * r, s5 * xx * dy * r, s5 * xx * dz * r,
+            s5 * dx * zz * r, s5 * dy * zz * r, s5 * yy * dz * r,
+            s15 * dx * dy * dz * r,
+          );
+        }
+      } else {
+        let r = 0;
+        for (const p of sh.primitives) r += p.coeff * normP(p.alpha, 4, 0, 0) * Math.exp(-p.alpha * r2);
+        if (sh.isSpherical) {
+          const w1 = 4 * zz - 3 * xx - 3 * yy;
+          const w2 = 6 * zz - xx - yy;
+          ao.push(
+            0.125 * (8 * zz * zz + 3 * xx * xx + 3 * yy * yy - 24 * xx * zz - 24 * yy * zz + 6 * xx * yy) * r,
+            G1 * dx * dz * w1 * r,
+            G1 * dy * dz * w1 * r,
+            G2 * (xx - yy) * w2 * r,
+            G2B * dx * dy * w2 * r,
+            G3 * dx * dz * (xx - 3 * yy) * r,
+            G3 * dy * dz * (3 * xx - yy) * r,
+            G4 * (xx * xx - 6 * xx * yy + yy * yy) * r,
+            G4B * dx * dy * (xx - yy) * r,
+          );
+        } else {
+          ao.push(
+            xx * xx * r, yy * yy * r, zz * zz * r,
+            s7 * xx * dx * dy * r, s7 * xx * dx * dz * r, s7 * yy * dy * dx * r,
+            s7 * yy * dy * dz * r, s7 * zz * dz * dx * r, s7 * zz * dz * dy * r,
+            s353 * xx * yy * r, s353 * xx * zz * r, s353 * yy * zz * r,
+            s35 * xx * dy * dz * r, s35 * yy * dx * dz * r, s35 * zz * dx * dy * r,
+          );
+        }
+      }
+    }
+    let psi = 0;
+    for (let i = 0; i < ao.length; i += 1) psi += coeffs[i] * ao[i];
+    return 2 * psi * psi;
+  };
+
+  // 1. Independent Poisson identity ∇²(-V_el)/(4π) = ρ(C) across off-center SP, 5D, 6D, 7F, 10F, 9G, 15G pairs
+  const pAtoms = [
+    { element: 'C', x: -0.35, y: 0.12, z: -0.18, effectiveZ: 0 },
+    { element: 'O', x: 0.52, y: -0.27, z: 0.31, effectiveZ: 0 },
+  ];
+  const probeAng: [number, number, number] = [0.21, 0.34, -0.15];
+  const hB = 2e-3;
+  const cB = probeAng.map((v) => v * ANGSTROM_TO_BOHR);
+  const stencil = new Float64Array([
+    cB[0], cB[1], cB[2],
+    cB[0] + hB, cB[1], cB[2], cB[0] - hB, cB[1], cB[2],
+    cB[0], cB[1] + hB, cB[2], cB[0], cB[1] - hB, cB[2],
+    cB[0], cB[1], cB[2] + hB, cB[0], cB[1], cB[2] - hB,
+  ]);
+  for (const [label, shType, isSph, nFn] of [
+    ['SP', 'SP', false, 4],
+    ['5D', 'D', true, 5],
+    ['6D', 'D', false, 6],
+    ['7F', 'F', true, 7],
+    ['10F', 'F', false, 10],
+    ['9G', 'G', true, 9],
+    ['15G', 'G', false, 15],
+  ] as const) {
+    const shells = shType === 'SP'
+      ? [
+          { atomIndex: 0, type: 'SP' as const, primitives: [{ alpha: 1.2, coeff: 0.6, coeffP: 0.5 }, { alpha: 0.4, coeff: 0.5, coeffP: 0.4 }] },
+          { atomIndex: 1, type: 'SP' as const, primitives: [{ alpha: 0.9, coeff: 0.5, coeffP: 0.7 }, { alpha: 0.35, coeff: 0.4, coeffP: 0.3 }] },
+        ]
+      : [
+          { atomIndex: 0, type: shType, isSpherical: isSph, primitives: [{ alpha: 1.1, coeff: 0.7 }, { alpha: 0.45, coeff: 0.4 }] },
+          { atomIndex: 1, type: shType, isSpherical: isSph, primitives: [{ alpha: 0.8, coeff: 0.6 }, { alpha: 0.3, coeff: 0.5 }] },
+        ];
+    const nAo = 2 * nFn;
+    const { S } = computeOverlapMatrix({ shells, mos: [] }, pAtoms);
+    const raw = Array.from({ length: nAo }, (_, i) => Math.sin(i * 2.13 + 0.41) + 0.3 * Math.cos(i * 1.17));
+    let norm2 = 0;
+    for (let i = 0; i < nAo; i += 1) {
+      for (let j = 0; j < nAo; j += 1) norm2 += raw[i] * S[i * nAo + j] * raw[j];
+    }
+    const coeffs = raw.map((v) => v / Math.sqrt(norm2));
+    const basis = { shells, mos: [{ index: 1, energyHa: -0.5, occ: 2, coeffs }] };
+    const pairs = buildHermiteDensityPairs(basis, pAtoms, 60000);
+    assert.ok(pairs && pairs.length > 0);
+    const vs = evaluateExactQmEspPoints(pairs, pAtoms, stencil);
+    const lap = (vs[1] + vs[2] + vs[3] + vs[4] + vs[5] + vs[6] - 6 * vs[0]) / (hB * hB);
+    const rhoPois = lap / (4 * Math.PI);
+    const rhoExact = evalIndependentRho(shells, coeffs, pAtoms, probeAng);
+    const relErr = Math.abs(rhoPois - rhoExact) / Math.max(1e-12, rhoExact);
+    assert.ok(relErr < 2e-5, `Poisson identity failed for ${label}: relErr=${relErr.toExponential(3)}`);
+  }
+
+  // 2. H2O RHF/6-31G(d,p) translation invariance, C2v mirror symmetry, and far-field dipole
+  const water = createWaterElfDemo();
+  const wAtoms = water.frames[0].atoms;
+  const wBasis = water.orbitalBasis!;
+  const wPairs = buildHermiteDensityPairs(wBasis, wAtoms, 60000)!;
+  const shift: [number, number, number] = [3.14159, -2.71828, 1.61803];
+  const wAtomsS = wAtoms.map((a) => ({ ...a, x: a.x + shift[0], y: a.y + shift[1], z: a.z + shift[2] }));
+  const wPairsS = buildHermiteDensityPairs(wBasis, wAtomsS, 60000)!;
+  const probesAng: Array<[number, number, number]> = [
+    [0, 0, 1.4],
+    [0, 0.9, 0.9],
+    [0, 1.4, -1.1],
+    [0, -1.4, -1.1],
+  ];
+  const v0 = evaluateExactQmEspPoints(wPairs, wAtoms, new Float64Array(probesAng.flat().map((v) => v * ANGSTROM_TO_BOHR)));
+  const vS = evaluateExactQmEspPoints(
+    wPairsS,
+    wAtomsS,
+    new Float64Array(probesAng.flatMap((p) => [(p[0] + shift[0]) * ANGSTROM_TO_BOHR, (p[1] + shift[1]) * ANGSTROM_TO_BOHR, (p[2] + shift[2]) * ANGSTROM_TO_BOHR])),
+  );
+  for (let i = 0; i < probesAng.length; i += 1) {
+    assert.ok(Math.abs(v0[i] - vS[i]) < 1e-12, `Translation invariance violated at probe ${i}`);
+  }
+  assert.ok(Math.abs(v0[2] - v0[3]) < 1e-12, `C2v mirror symmetry violated: ${Math.abs(v0[2] - v0[3])}`);
+  const R = 200;
+  const vFar = evaluateExactQmEspPoints(wPairs, wAtoms, new Float64Array([0, 0, R, 0, 0, -R]));
+  const muZD = 0.5 * (vFar[0] - vFar[1]) * R * R * 2.541746473;
+  assert.ok(Math.abs(muZD - (-2.1856)) < 0.002, `Expected far-field dipole ≈ -2.1856 D, got ${muZD}`);
+
+  // 3. Adaptive band completeness: NaN outside band, zero uncomputed corners across [0.0012, 0.0035]
+  const espCube = evaluateEspOnExactDensityGrid(wBasis, wAtoms, 48, true, 0.002);
+  assert.equal(espCube.espSource, 'qm-exact');
+  assert.ok(Number.isNaN(espCube.espColorData![0]), 'Expected uncomputed corner voxel to be NaN, not 0.0');
+  for (const iso of [0.0012, 0.0015, 0.002, 0.0025, 0.003, 0.0035]) {
+    assert.equal(
+      espGridHasUncomputedCorner(espCube, iso),
+      false,
+      `Expected zero uncomputed corners in adaptive ESP band at iso=${iso}`,
+    );
+  }
+
+  // 4. Exact mesh-vertex evaluation returns exact V_s,min / V_s,max matching span (no volumetric band inflation)
+  for (const iso of [0.0012, 0.002, 0.0035]) {
+    const mesh = await runIsosurfaceInWorker(espCube, iso, 1, undefined, {
+      basis: wBasis,
+      atoms: wAtoms,
+      cacheKey: `test-esp-audit-${iso}`,
+    });
+    assert.ok(mesh.vertexCount > 100);
+    assert.ok(mesh.espMin !== undefined && mesh.espMax !== undefined && mesh.espSpan !== undefined);
+    assert.ok(mesh.espMin < -0.04 && mesh.espMax > 0.04, `Unexpected V_s extrema at iso=${iso}: [${mesh.espMin}, ${mesh.espMax}]`);
+    const expectedSpan = Number((Math.max(Math.abs(mesh.espMin), Math.abs(mesh.espMax)) * 0.9).toFixed(4));
+    assert.equal(mesh.espSpan, expectedSpan);
+    if (iso === 0.002) {
+      assert.ok(
+        mesh.espSpan < espCube.espColorRange![1],
+        `Expected exact mesh span (${mesh.espSpan}) tighter than inflated volumetric band (${espCube.espColorRange![1]})`,
+      );
+    }
+  }
+});
+
+test('TheoDORE/TD-DFT audit: ORCA singlet/triplet separation, partial X/Y sign fallback, >32 transitions, Gaussian Opt reset, zero-coeff 1TDM, and 3-frag UHF SP+5D', () => {
+  // 1. ORCA singlet + triplet blocks (triplets true) with ORCA 6 absorption table
+  const orcaST = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+------------------------------------
+STATE  1:  E=   0.200000 au      5.442 eV    43893.5 cm**-1 <S**2> =   0.000000
+   4a ->  5a  :   0.950000 (c= -0.97467943)
+
+TD-DFT/TDA EXCITED STATES (TRIPLETS)
+------------------------------------
+STATE  1:  E=   0.130000 au      3.537 eV    28527.8 cm**-1 <S**2> =   2.000000
+   3a ->  5a  :   0.900000 (c=  0.94868330)
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+-----------------------------------------------------------------------------
+     Transition      Energy     Energy  Wavelength fosc
+                      (eV)      (cm-1)    (nm)
+-----------------------------------------------------------------------------
+  0-1A  ->  1-1A      5.442    43893.5    227.8    0.185000000
+
+ORCA TERMINATED NORMALLY
+`;
+  const dsST = parseOrcaOut(orcaST, 'st.out');
+  assert.equal(dsST.excitedStates.length, 2);
+  const s1 = dsST.excitedStates[0];
+  const t1 = dsST.excitedStates[1];
+  assert.equal(s1.state, 1);
+  assert.equal(s1.transitions?.[0].holeMoIdx, 4, 'Singlet STATE 1 must retain 4a -> 5a');
+  assert.equal(s1.transitions?.[0].particleMoIdx, 5);
+  assert.ok(Math.abs((s1.transitions?.[0].coeff ?? 0) - (-0.97467943)) < 1e-7);
+  assert.equal(t1.state, 2, 'Unmatched triplet must receive a unique state id');
+  assert.equal(t1.label, 'T1');
+  assert.equal(t1.oscillatorStrength, 0);
+  assert.equal(t1.transitions?.[0].holeMoIdx, 3, 'Triplet STATE 1 must retain 3a -> 5a');
+  assert.equal(t1.transitions?.[0].particleMoIdx, 5);
+
+  // Repeated ORCA singlet/triplet Opt step replaces stale entries cleanly
+  const orcaOptST = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+------------------------------------
+STATE  1:  E=   0.210000 au      5.714 eV    46086.0 cm**-1 <S**2> =   0.000000
+   2a ->  5a  :   0.880000 (c=  0.93808315)
+
+TD-DFT/TDA EXCITED STATES (TRIPLETS)
+------------------------------------
+STATE  1:  E=   0.140000 au      3.810 eV    30729.0 cm**-1 <S**2> =   2.000000
+   1a ->  5a  :   0.850000 (c=  0.92195445)
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+------------------------------------
+STATE  1:  E=   0.190000 au      5.170 eV    41699.0 cm**-1 <S**2> =   0.000000
+   4a ->  5a  :   0.920000 (c= -0.95916630)
+
+TD-DFT/TDA EXCITED STATES (TRIPLETS)
+------------------------------------
+STATE  1:  E=   0.125000 au      3.401 eV    27431.0 cm**-1 <S**2> =   2.000000
+   3a ->  5a  :   0.910000 (c=  0.95393920)
+`;
+  const dsOptST = parseOrcaOut(orcaOptST, 'opt_st.out');
+  assert.equal(dsOptST.excitedStates.length, 2);
+  assert.ok(Math.abs(dsOptST.excitedStates[0].energyEv - 5.170) < 1e-3);
+  assert.equal(dsOptST.excitedStates[0].transitions?.[0].holeMoIdx, 4);
+  assert.equal(dsOptST.excitedStates[1].label, 'T1');
+  assert.ok(Math.abs(dsOptST.excitedStates[1].energyEv - 3.401) < 1e-3);
+  assert.equal(dsOptST.excitedStates[1].transitions?.[0].holeMoIdx, 3);
+
+  // 2. ORCA partial-sign X/Y (missing c= on <-) must NOT fabricate +sqrt(yWeight) coeff
+  const orcaPartial = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+------------------------------------
+STATE  1:  E=   0.180000 au      4.898 eV    39505.0 cm**-1 <S**2> =   0.000000
+   4a ->  5a  :   0.810000 (c= -0.90000000)
+   4a <-  5a  :   0.040000
+`;
+  const dsPartial = parseOrcaOut(orcaPartial, 'partial.out');
+  const p0 = dsPartial.excitedStates[0].transitions![0];
+  assert.equal(p0.coeff, undefined, 'Partial X/Y without signed coeff on de-excitation must omit coeff');
+  assert.ok(Math.abs(p0.weight - 0.85) < 1e-9);
+
+  // 3. > 32 transition lines must not be truncated in ORCA or Gaussian
+  const orcaManyLines = Array.from({ length: 40 }, (_, k) =>
+    `  ${String(k).padStart(2)}a -> ${String(k + 40).padStart(2)}a  :   0.025000 (c=  0.15811388)`
+  ).join('\n');
+  const orca40 = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+------------------------------------
+STATE  1:  E=   0.200000 au      5.442 eV    43893.5 cm**-1 <S**2> =   0.000000
+${orcaManyLines}
+`;
+  assert.equal(parseOrcaOut(orca40, 'orca40.out').excitedStates[0].transitions?.length, 40);
+
+  const gaussManyLines = Array.from({ length: 40 }, (_, k) =>
+    `     ${k + 1} ->${k + 41}         0.10000`
+  ).join('\n');
+  const gauss40 = `
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ Excited State   1:      Singlet-A      4.2000 eV  295.20 nm  f=0.1000  <S**2>=0.000
+${gaussManyLines}
+
+ Normal termination of Gaussian 16
+`;
+  assert.equal(parseGaussianLog(gauss40, 'g40.log').excitedStates[0].transitions?.length, 40);
+
+  // 4. Gaussian multi-step excited-state Opt retains only the final converged block
+  const gaussOpt = `
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ Excited State   1:      Singlet-A      4.5000 eV  275.52 nm  f=0.1100  <S**2>=0.000
+      1 -> 2         0.70711
+ Excited State   2:      Singlet-A      5.3000 eV  233.93 nm  f=0.0500  <S**2>=0.000
+      1 -> 3         0.70711
+
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.780000
+ ---------------------------------------------------------------------
+ Excited State   1:      Singlet-A      4.1000 eV  302.40 nm  f=0.1500  <S**2>=0.000
+      1 -> 2         0.70000
+ Excited State   2:      Singlet-A      4.9000 eV  253.03 nm  f=0.0800  <S**2>=0.000
+      1 -> 3         0.70000
+
+ Normal termination of Gaussian 16
+`;
+  const dsGOpt = parseGaussianLog(gaussOpt, 'td_opt.log');
+  assert.equal(dsGOpt.excitedStates.length, 2, 'Gaussian TD-DFT Opt must keep only final step');
+  assert.ok(Math.abs(dsGOpt.excitedStates[0].energyEv - 4.1) < 1e-6);
+  assert.ok(Math.abs(dsGOpt.excitedStates[1].energyEv - 4.9) < 1e-6);
+
+  // Gaussian single-step 50-50 (monotonically numbered triplets + singlets) retains all states
+  const gauss5050 = `
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ Excited State   1:      Triplet-A      3.1000 eV  399.95 nm  f=0.0000  <S**2>=2.000
+      1 -> 2         0.70711
+ Excited State   2:      Singlet-A      4.8000 eV  258.30 nm  f=0.2200  <S**2>=0.000
+      1 -> 2         0.70711
+ Excited State   3:      Triplet-A      5.0500 eV  245.51 nm  f=0.0000  <S**2>=2.000
+      1 -> 3         0.70711
+`;
+  assert.equal(parseGaussianLog(gauss5050, '5050.log').excitedStates.length, 3);
+
+  // 5 & 6. 3-fragment non-orthogonal SP+5D UHF coherent 1TDM vs brute-force D_Lowdin[mu,nu]^2
+  // plus zero-coeff pair must keep coherent1Tdm === true
+  const atoms3 = [
+    { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
+    { element: 'N', x: 1.35, y: 0.25, z: -0.1 },
+    { element: 'O', x: -0.45, y: 1.4, z: 0.35 },
+  ];
+  const shells3 = [
+    { atomIndex: 0, type: 'SP' as const, primitives: [{ alpha: 1.1, coeff: 0.65, coeffP: 0.55 }, { alpha: 0.38, coeff: 0.45, coeffP: 0.35 }] },
+    { atomIndex: 1, type: 'D' as const, isSpherical: true, primitives: [{ alpha: 0.9, coeff: 0.6 }, { alpha: 0.32, coeff: 0.5 }] },
+    { atomIndex: 2, type: 'SP' as const, primitives: [{ alpha: 1.25, coeff: 0.7, coeffP: 0.5 }, { alpha: 0.42, coeff: 0.4, coeffP: 0.45 }] },
+  ];
+  const nAo3 = 4 + 5 + 4;
+  const { S: S3 } = computeOverlapMatrix({ shells: shells3, mos: [] }, atoms3);
+  const Ssqrt3 = symmetricMatrixSqrt(S3, nAo3)!;
+  assert.ok(Ssqrt3);
+
+  const makeOrthoMos = (seed: number, count: number): number[][] => {
+    const out: number[][] = [];
+    for (let m = 0; m < count; m += 1) {
+      const v = new Float64Array(nAo3);
+      for (let i = 0; i < nAo3; i += 1) v[i] = Math.sin((m + 1) * (i + 1) * 1.37 + seed) + 0.25 * Math.cos(i * 2.1 + m);
+      for (const prev of out) {
+        let dot = 0;
+        for (let i = 0; i < nAo3; i += 1) for (let j = 0; j < nAo3; j += 1) dot += prev[i] * S3[i * nAo3 + j] * v[j];
+        for (let i = 0; i < nAo3; i += 1) v[i] -= dot * prev[i];
+      }
+      let n2 = 0;
+      for (let i = 0; i < nAo3; i += 1) for (let j = 0; j < nAo3; j += 1) n2 += v[i] * S3[i * nAo3 + j] * v[j];
+      const inv = 1 / Math.sqrt(n2);
+      out.push(Array.from(v, (x) => x * inv));
+    }
+    return out;
+  };
+  const alphaMos = makeOrthoMos(0.3, 6);
+  const betaMos = makeOrthoMos(1.9, 6);
+  const basis3 = {
+    shells: shells3,
+    mos: [
+      ...alphaMos.map((coeffs, i) => ({ index: i + 1, energyHa: -0.6 + i * 0.2, occ: i < 2 ? 1 : 0, spin: 'Alpha' as const, coeffs })),
+      ...betaMos.map((coeffs, i) => ({ index: i + 1, energyHa: -0.55 + i * 0.2, occ: i < 2 ? 1 : 0, spin: 'Beta' as const, coeffs })),
+    ],
+  };
+  const pairs3 = [
+    { holeMoIdx: 0, particleMoIdx: 2, weight: 0.36, coeff: 0.6, spin: 'Alpha' as const },
+    { holeMoIdx: 1, particleMoIdx: 3, weight: 0.16, coeff: -0.4, spin: 'Alpha' as const },
+    { holeMoIdx: 0, particleMoIdx: 4, weight: 0.25, coeff: 0.5, spin: 'Beta' as const },
+    { holeMoIdx: 1, particleMoIdx: 5, weight: 0.09, coeff: -0.3, spin: 'Beta' as const },
+  ];
+  const atomToFrag3 = [0, 1, 2];
+  const bfFrag3 = [...Array(4).fill(0), ...Array(5).fill(1), ...Array(4).fill(2)];
+  const resBase = analyzeTheodoreWithBasis(basis3, atomToFrag3, [{ state: 1, energyEv: 4.0, pairs: pairs3 }], atoms3, undefined, ['F1', 'F2', 'F3']);
+  assert.equal(resBase.method, 'lowdin');
+  assert.equal(resBase.coherent1Tdm, true);
+
+  // Brute-force D_Lowdin = S^{1/2} (sum c_k u_k v_k^T) S^{1/2}
+  const lowdinVec = (c: number[]) => {
+    const out = new Float64Array(nAo3);
+    for (let i = 0; i < nAo3; i += 1) {
+      let s = 0;
+      for (let j = 0; j < nAo3; j += 1) s += Ssqrt3[i * nAo3 + j] * c[j];
+      out[i] = s;
+    }
+    return out;
+  };
+  const dA = new Float64Array(nAo3 * nAo3);
+  const dB = new Float64Array(nAo3 * nAo3);
+  for (const p of pairs3) {
+    const src = p.spin === 'Alpha' ? alphaMos : betaMos;
+    const dst = p.spin === 'Alpha' ? dA : dB;
+    const u = lowdinVec(src[p.holeMoIdx]);
+    const v = lowdinVec(src[p.particleMoIdx]);
+    for (let mu = 0; mu < nAo3; mu += 1) {
+      for (let nu = 0; nu < nAo3; nu += 1) dst[mu * nAo3 + nu] += p.coeff * u[mu] * v[nu];
+    }
+  }
+  const rawBf = Array.from({ length: 3 }, () => [0, 0, 0]);
+  let totBf = 0;
+  for (let mu = 0; mu < nAo3; mu += 1) {
+    for (let nu = 0; nu < nAo3; nu += 1) {
+      const val = dA[mu * nAo3 + nu] ** 2 + dB[mu * nAo3 + nu] ** 2;
+      rawBf[bfFrag3[mu]][bfFrag3[nu]] += val;
+      totBf += val;
+    }
+  }
+  let maxDelta = 0;
+  for (let x = 0; x < 3; x += 1) {
+    for (let y = 0; y < 3; y += 1) {
+      const diff = Math.abs(resBase.analysis[0].omegaMatrix[x][y] - rawBf[x][y] / totBf);
+      if (diff > maxDelta) maxDelta = diff;
+    }
+  }
+  assert.ok(maxDelta < 1e-13, `3-fragment SP+5D UHF 1TDM mismatch: max|dOmega|=${maxDelta.toExponential(3)}`);
+
+  // Adding a zero-coefficient pair must NOT drop coherent1Tdm to false
+  const pairsWithZero = [
+    ...pairs3,
+    { holeMoIdx: 0, particleMoIdx: 3, weight: 0, coeff: 0, spin: 'Alpha' as const },
+  ];
+  const resZero = analyzeTheodoreWithBasis(basis3, atomToFrag3, [{ state: 1, energyEv: 4.0, pairs: pairsWithZero }], atoms3, undefined, ['F1', 'F2', 'F3']);
+  assert.equal(resZero.coherent1Tdm, true, 'Zero-coeff pair must keep coherent1Tdm === true');
+  for (let x = 0; x < 3; x += 1) {
+    for (let y = 0; y < 3; y += 1) {
+      assert.ok(Math.abs(resZero.analysis[0].omegaMatrix[x][y] - resBase.analysis[0].omegaMatrix[x][y]) < 1e-15);
+    }
+  }
+});
+
+test('TheoDORE descriptors (COH, POS_h/e, PR_h/e, order-invariant Δq), S/T tags, >512 transitions, and C2 fallbackReason', () => {
+  // 1. Exact analytical COH, POS_h/e, PR_h/e, and Δq on 2-fragment reference states
+  const twoMoPairs = [
+    { holeMoIdx: 0, particleMoIdx: 0, weight: 1, coeff: 1 }, // LE(A)
+    { holeMoIdx: 0, particleMoIdx: 1, weight: 1, coeff: 1 }, // CT(A->B)
+  ];
+  const leRes = analyzeTheodoreTransitions([1, 0], [{ state: 1, energyEv: 4.0, pairs: [twoMoPairs[0]] }])[0];
+  assert.ok(Math.abs(leRes.coh - 1) < 1e-12);
+  assert.ok(Math.abs(leRes.prH - 1) < 1e-12 && Math.abs(leRes.prE - 1) < 1e-12);
+  assert.ok(Math.abs(leRes.deltaQ[0]) < 1e-12 && Math.abs(leRes.deltaQ[1]) < 1e-12);
+
+  const ctRes = analyzeTheodoreTransitions([1, 0], [{ state: 2, energyEv: 3.5, pairs: [twoMoPairs[1]] }])[0];
+  assert.ok(Math.abs(ctRes.coh - 1) < 1e-12);
+  assert.ok(Math.abs(ctRes.posH - 1) < 1e-12 && Math.abs(ctRes.posE - 2) < 1e-12);
+  assert.ok(Math.abs(ctRes.deltaQ[0] - 1) < 1e-12 && Math.abs(ctRes.deltaQ[1] + 1) < 1e-12);
+
+  // Symmetric Frenkel exciton: Omega = diag(0.5, 0.5) -> PR = 2, COH = 1
+  const frenkel = analyzeTheodoreTransitions([1, 0], [{
+    state: 3, energyEv: 4.2,
+    pairs: [
+      { holeMoIdx: 0, particleMoIdx: 0, weight: 0.5 },
+      { holeMoIdx: 1, particleMoIdx: 1, weight: 0.5 },
+    ],
+  }])[0];
+  assert.ok(Math.abs(frenkel.pr - 2) < 1e-12);
+  assert.ok(Math.abs(frenkel.coh - 1) < 1e-12);
+
+  // Fully uncorrelated CR+LE: Omega = [[0.25,0.25],[0.25,0.25]] -> PR = 2, COH = 2
+  const crLe = analyzeTheodoreTransitions([0.5, 0.5], [{
+    state: 4, energyEv: 4.5,
+    pairs: [{ holeMoIdx: 0, particleMoIdx: 1, weight: 1 }],
+  }])[0];
+  assert.ok(Math.abs(crLe.pr - 2) < 1e-12);
+  assert.ok(Math.abs(crLe.coh - 2) < 1e-12);
+
+  // 2. Order-invariance and neutrality of per-fragment Δq on a 3-fragment system
+  const atoms3 = [
+    { element: 'C', x: 0.0, y: 0.0, z: 0.0 },
+    { element: 'N', x: 1.5, y: 0.0, z: 0.0 },
+    { element: 'O', x: 3.0, y: 0.0, z: 0.0 },
+  ];
+  const shells3 = [0, 1, 2].map((atomIndex) => ({
+    atomIndex,
+    type: 'S' as const,
+    primitives: [{ alpha: 0.9, coeff: 1 }],
+  }));
+  const basis3 = {
+    shells: shells3,
+    mos: [
+      { index: 1, energyHa: -0.6, occ: 2, coeffs: [1, 0, 0] },
+      { index: 2, energyHa: -0.3, occ: 0, coeffs: [0, 1, 0] },
+      { index: 3, energyHa: -0.1, occ: 0, coeffs: [0, 0, 1] },
+    ],
+  };
+  const tr3 = [{
+    state: 1, energyEv: 3.8,
+    pairs: [
+      { holeMoIdx: 0, particleMoIdx: 1, weight: 0.36, coeff: 0.6 },
+      { holeMoIdx: 0, particleMoIdx: 2, weight: 0.64, coeff: 0.8 },
+    ],
+  }];
+  const rABC = analyzeTheodoreWithBasis(basis3, [0, 1, 2], tr3, atoms3).analysis[0];
+  const rCAB = analyzeTheodoreWithBasis(basis3, [1, 2, 0], tr3, atoms3).analysis[0];
+  assert.ok(Math.abs(rABC.deltaQ.reduce((a, b) => a + b, 0)) < 1e-14);
+  assert.ok(Math.abs(rABC.deltaQ[0] - rCAB.deltaQ[1]) < 1e-13);
+  assert.ok(Math.abs(rABC.deltaQ[1] - rCAB.deltaQ[2]) < 1e-13);
+  assert.ok(Math.abs(rABC.deltaQ[2] - rCAB.deltaQ[0]) < 1e-13);
+
+  // 3. Singlet/Triplet state tags across ORCA & Gaussian 50-50
+  const orcaST = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE  1:  E=   0.200000 au      5.442 eV    43893.5 cm**-1 <S**2> =   0.000000
+   4a ->  5a  :   0.950000 (c= -0.97467943)
+TD-DFT/TDA EXCITED STATES (TRIPLETS)
+STATE  1:  E=   0.130000 au      3.537 eV    28527.8 cm**-1 <S**2> =   2.000000
+   3a ->  5a  :   0.900000 (c=  0.94868330)
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+     Transition      Energy     Energy  Wavelength fosc
+-----------------------------------------------------------------------------
+  0-1A  ->  1-1A      5.442    43893.5    227.8    0.185000000
+`;
+  const parsedOrca = parseOrcaOut(orcaST, 'st.out').excitedStates;
+  assert.equal(formatExcitedStateTag(parsedOrca[0]), 'S1');
+  assert.equal(formatExcitedStateTag(parsedOrca[1]), 'T1');
+
+  const gauss5050 = `
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ Excited State   1:      Triplet-A      3.1000 eV  399.95 nm  f=0.0000  <S**2>=2.000
+      1 -> 2         0.70711
+ Excited State   2:      Singlet-A      4.8000 eV  258.30 nm  f=0.2200  <S**2>=0.000
+      1 -> 2         0.70711
+ Excited State   3:      Triplet-A      5.0500 eV  245.51 nm  f=0.0000  <S**2>=2.000
+      1 -> 3         0.70711
+`;
+  const parsedGauss = parseGaussianLog(gauss5050, '5050.log').excitedStates;
+  assert.equal(formatExcitedStateTag(parsedGauss[0]), 'T1');
+  assert.equal(formatExcitedStateTag(parsedGauss[1]), 'S2');
+  assert.equal(formatExcitedStateTag(parsedGauss[2]), 'T3');
+
+  // 4. >512 transition lines are NOT truncated in ORCA or Gaussian
+  const orca540 = `
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H   0.000000   0.000000   0.000000
+  H   0.000000   0.000000   0.740000
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE  1:  E=   0.200000 au      5.442 eV    43893.5 cm**-1 <S**2> =   0.000000
+${Array.from({ length: 540 }, (_, k) => `  ${k}a -> ${k + 540}a  :   0.001800 (c=  0.04242641)`).join('\n')}
+`;
+  assert.equal(parseOrcaOut(orca540, 'o540.out').excitedStates[0].transitions?.length, 540);
+
+  const gauss540 = `
+                          Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ Excited State   1:      Singlet-A      4.2000 eV  295.20 nm  f=0.1000  <S**2>=0.000
+${Array.from({ length: 540 }, (_, k) => `     ${k + 1} ->${k + 541}         0.02000`).join('\n')}
+`;
+  assert.equal(parseGaussianLog(gauss540, 'g540.log').excitedStates[0].transitions?.length, 540);
+
+  // 5. Honest fallbackReason when Löwdin S^(1/2) is unavailable
+  const noAtomsPrep = prepareTheodoreMoVectors(basis3, undefined);
+  assert.equal(noAtomsPrep.method, 'c2');
+  assert.equal(noAtomsPrep.fallbackReason, 'no-atoms');
+
+  const hugeBasis = {
+    shells: Array.from({ length: MAX_LOWDIN_AO + 1 }, () => ({
+      atomIndex: 0,
+      type: 'S' as const,
+      primitives: [{ alpha: 1.0, coeff: 1.0 }],
+    })),
+    mos: [{ index: 1, energyHa: -0.5, occ: 2, coeffs: new Array(MAX_LOWDIN_AO + 1).fill(0.01) }],
+  };
+  const limitPrep = prepareTheodoreMoVectors(hugeBasis, [{ element: 'H', x: 0, y: 0, z: 0 }]);
+  assert.equal(limitPrep.method, 'c2');
+  assert.equal(limitPrep.fallbackReason, 'ao-limit');
+});
+
 

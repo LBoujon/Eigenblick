@@ -20,6 +20,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { getElement, resolveAtomicCharges } from '../chemistry/elements';
+import { HARTREE_TO_KCAL } from '../chemistry/units';
 import { DEMOS, type DemoEntry } from '../demos';
 import { t } from '../i18n';
 import {
@@ -166,6 +167,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const [ctxMenu, setCtxMenu] = useState<SceneContextMenuInfo | null>(null);
   const [cameraSlots, setCameraSlots] = useState<Array<CameraPose | null>>([null, null, null]);
   const [liveEspRange, setLiveEspRange] = useState<[number, number] | null>(null);
+  const [liveEspExtrema, setLiveEspExtrema] = useState<[number, number] | null>(null);
   const lastFitKeyRef = useRef('');
 
   const callbacksRef = useRef({ onAtomClick, onAtomsMoveEnd, onAddAtomEmpty, onBoxSelectEnd });
@@ -197,7 +199,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       onProjectedLabels: (next) => setLabels(next),
       onContextMenu: (info) => setCtxMenu(info),
       onCameraStart: () => setCtxMenu(null),
-      onEspRangeChange: (range) => setLiveEspRange(range),
+      onEspRangeChange: (range, extrema) => {
+        setLiveEspRange(range);
+        setLiveEspExtrema(extrema ?? null);
+      },
     });
     sceneRef.current = scene;
     return () => {
@@ -775,6 +780,16 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
             <span>0.000</span>
             <span>+{(liveEspRange ?? cube.espColorRange!)[1].toFixed(3)}</span>
           </div>
+          {liveEspExtrema && (
+            <div
+              className="esp-colorbar-ticks mono-sm"
+              style={{ opacity: 0.8, fontSize: '0.66rem', marginTop: 2 }}
+              title={`V_s,min = ${(liveEspExtrema[0] * HARTREE_TO_KCAL).toFixed(1)} kcal/mol · V_s,max = ${(liveEspExtrema[1] * HARTREE_TO_KCAL).toFixed(1)} kcal/mol`}
+            >
+              <span>V<sub>s</sub>: {liveEspExtrema[0].toFixed(3)}</span>
+              <span>{liveEspExtrema[1] >= 0 ? `+${liveEspExtrema[1].toFixed(3)}` : liveEspExtrema[1].toFixed(3)}</span>
+            </div>
+          )}
           <div className="esp-colorbar-note">
             {cube.espSource === 'qm-exact' || cube.title.includes('exact QM')
               ? t(lang, 'espExactQmNote')
