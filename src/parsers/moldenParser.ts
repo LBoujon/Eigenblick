@@ -1,5 +1,5 @@
 import { computeFormula, getElement, normalizeSymbol } from '../chemistry/elements';
-import { countBasisFunctions, evaluateMoGrid, findHomoIndex } from '../chemistry/moEvaluator';
+import { computeFrontierOrbitals, countBasisFunctions, evaluateMoGrid } from '../chemistry/moEvaluator';
 import { BOHR_TO_ANGSTROM, HARTREE_TO_EV } from '../chemistry/units';
 import type { Atom, ChemDataset, GtoPrimitive, GtoShell, GtoShellType, MolecularOrbital, OrbitalBasis } from '../types';
 
@@ -207,7 +207,8 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
     throw new Error('No atoms found in .molden file.');
   }
 
-  const homoIndex = findHomoIndex(mos);
+  const frontier = computeFrontierOrbitals(mos);
+  const homoIndex = frontier.homoIndex;
   const orbitalBasis: OrbitalBasis | undefined =
     shells.length > 0 && mos.length > 0
       ? { shells, mos, homoIndex, sphericalD }
@@ -227,7 +228,7 @@ export function parseMolden(text: string, fileName = 'orbital.molden'): ChemData
   }
 
   const homoEv = homoIndex !== undefined ? mos[homoIndex].energyHa * HARTREE_TO_EV : undefined;
-  const lumoIdx = homoIndex !== undefined && homoIndex + 1 < mos.length ? homoIndex + 1 : undefined;
+  const lumoIdx = frontier.lumoIndex;
   const lumoEv = lumoIdx !== undefined ? mos[lumoIdx].energyHa * HARTREE_TO_EV : undefined;
   const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
 

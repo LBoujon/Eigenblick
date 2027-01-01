@@ -863,8 +863,22 @@ export function RightInfoSidebar({
                         const raw = Number(e.target.value);
                         const next = elfActive ? raw : Math.min(64, raw);
                         setMoGridSize(next);
-                        if (elfActive && onEvaluateElf) onEvaluateElf(next, true);
-                        else if (espActive && onEvaluateEsp) onEvaluateEsp(Math.min(64, next), settings.espDisplayMode, true);
+                        if (elfActive && onEvaluateElf) {
+                          onEvaluateElf(next, true);
+                        } else if (espActive && onEvaluateEsp) {
+                          onEvaluateEsp(Math.min(64, next), settings.espDisplayMode, true);
+                        } else if (
+                          settings.showIso &&
+                          dataset.cube?.kind === 'mo' &&
+                          orbitalBasis &&
+                          onSelectMo
+                        ) {
+                          const activeMoIdx = orbitalBasis.mos.findIndex((mo, idx) => {
+                            const tag = formatMoTag(idx, orbitalBasis.homoIndex, orbitalBasis.mos);
+                            return dataset.cube?.title.startsWith(`${tag} (MO ${mo.index},`);
+                          });
+                          if (activeMoIdx >= 0) onSelectMo(activeMoIdx, Math.min(64, next));
+                        }
                       }}
                     >
                       <option value={22}>22³</option>

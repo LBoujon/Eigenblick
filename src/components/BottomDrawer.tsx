@@ -13,7 +13,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { formatMoTag } from '../chemistry/moEvaluator';
+import { computeFrontierOrbitals, formatMoTag } from '../chemistry/moEvaluator';
 import { formatExcitedStateTag } from '../chemistry/theodore';
 import { convertEnergy, energyUnitLabel, formatEnergy, HARTREE_TO_EV } from '../chemistry/units';
 import {
@@ -295,13 +295,33 @@ export function BottomDrawer({
   const moData = useMemo(() => {
     const basis = dataset.orbitalBasis;
     if (!basis || basis.mos.length === 0) return null;
-    const homoIdx = basis.homoIndex ?? basis.mos.reduce((acc, m, i) => (m.occ > 0 ? i : acc), -1);
-    const total = basis.mos.length;
-    const start = moWindow >= 999 || homoIdx < 0 ? 0 : Math.max(0, homoIdx - moWindow);
-    const end = moWindow >= 999 || homoIdx < 0 ? total - 1 : Math.min(total - 1, homoIdx + 1 + moWindow);
+    const frontier = computeFrontierOrbitals(basis.mos);
+    const selectedIndices: number[] = [];
+    if (moWindow >= 999) {
+      for (let i = 0; i < basis.mos.length; i += 1) selectedIndices.push(i);
+    } else if (frontier.hasBeta) {
+      for (const spin of ['Alpha', 'Beta'] as const) {
+        const spinIndices: number[] = [];
+        for (let i = 0; i < basis.mos.length; i += 1) {
+          const sp: 'Alpha' | 'Beta' = basis.mos[i].spin === 'Beta' ? 'Beta' : 'Alpha';
+          if (sp === spin) spinIndices.push(i);
+        }
+        const hGlobal = spin === 'Alpha' ? frontier.homoAlphaIndex : frontier.homoBetaIndex;
+        const hLocal = hGlobal !== undefined ? spinIndices.indexOf(hGlobal) : -1;
+        const s0 = hLocal < 0 ? 0 : Math.max(0, hLocal - moWindow);
+        const s1 = hLocal < 0 ? spinIndices.length - 1 : Math.min(spinIndices.length - 1, hLocal + 1 + moWindow);
+        for (let k = s0; k <= s1; k += 1) selectedIndices.push(spinIndices[k]);
+      }
+      selectedIndices.sort((a, b) => a - b);
+    } else {
+      const homoIdx = frontier.homoIndex ?? basis.homoIndex ?? -1;
+      const start = homoIdx < 0 ? 0 : Math.max(0, homoIdx - moWindow);
+      const end = homoIdx < 0 ? basis.mos.length - 1 : Math.min(basis.mos.length - 1, homoIdx + 1 + moWindow);
+      for (let i = start; i <= end; i += 1) selectedIndices.push(i);
+    }
 
-    const slice = basis.mos.slice(start, end + 1).map((mo, localIdx) => {
-      const arrIdx = start + localIdx;
+    const slice = selectedIndices.map((arrIdx) => {
+      const mo = basis.mos[arrIdx];
       const eEv = mo.energyHa * HARTREE_TO_EV;
       const tag = formatMoTag(arrIdx, basis.homoIndex, basis.mos);
       return {
@@ -355,9 +375,18 @@ export function BottomDrawer({
     const virtPositioned = layoutColumn(virtLevels, PAD.left + PLOT_W * 0.72, 120);
     const allLevels = [...occPositioned, ...virtPositioned];
 
-    const homoItem = allLevels.find((l) => l.isHomo) ?? null;
-    const lumoItem = allLevels.find((l) => l.isLumo) ?? null;
-    const gapEv = homoItem && lumoItem ? lumoItem.eEv - homoItem.eEv : dataset.summary.homoLumoGapEv;
+    const homoA = allLevels.find((l) => l.tag === 'HOMOα') ?? null;
+    const lumoA = allLevels.find((l) => l.tag === 'LUMOα') ?? null;
+    const homoB = allLevels.find((l) => l.tag === 'HOMOβ') ?? null;
+    const lumoB = allLevels.find((l) => l.tag === 'LUMOβ') ?? null;
+    const homoItem = allLevels.find((l) => l.tag === 'HOMO') ?? homoA ?? homoB ?? null;
+    const lumoItem =
+      allLevels.find((l) => l.tag === 'LUMO') ??
+      (homoItem === homoA ? lumoA : homoItem === homoB ? lumoB : null);
+    const gapEv =
+      homoItem && lumoItem && (homoItem.mo.spin ?? 'Alpha') === (lumoItem.mo.spin ?? 'Alpha')
+        ? lumoItem.eEv - homoItem.eEv
+        : dataset.summary.homoLumoGapEv;
 
     return {
       allLevels,

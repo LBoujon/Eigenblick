@@ -109,6 +109,67 @@ export function findHomoIndexBySpin(mos: MolecularOrbital[], spin: 'Alpha' | 'Be
   return homo >= 0 ? homo : undefined;
 }
 
+export interface FrontierOrbitalsResult {
+  homoIndex?: number;
+  lumoIndex?: number;
+  homoAlphaIndex?: number;
+  lumoAlphaIndex?: number;
+  homoBetaIndex?: number;
+  lumoBetaIndex?: number;
+  hasBeta: boolean;
+}
+
+/**
+ * Finds HOMO and LUMO indices strictly within the same spin channel.
+ * For open-shell UHF/UKS orbitals, prefers Alpha as the primary frontier pair
+ * (falling back to Beta only if Alpha has no occupied orbitals) so LUMO never
+ * leaks from the opposite spin block.
+ */
+export function computeFrontierOrbitals(mos: MolecularOrbital[]): FrontierOrbitalsResult {
+  const hasBeta = mos.some((m) => m.spin === 'Beta');
+  if (!hasBeta) {
+    const homoIndex = findHomoIndex(mos);
+    let lumoIndex: number | undefined;
+    if (homoIndex !== undefined) {
+      for (let i = homoIndex + 1; i < mos.length; i += 1) {
+        if (mos[i].occ <= 0) {
+          lumoIndex = i;
+          break;
+        }
+      }
+    }
+    return { homoIndex, lumoIndex, hasBeta: false };
+  }
+
+  const findPair = (spin: 'Alpha' | 'Beta'): [number | undefined, number | undefined] => {
+    const h = findHomoIndexBySpin(mos, spin);
+    let l: number | undefined;
+    if (h !== undefined) {
+      for (let i = h + 1; i < mos.length; i += 1) {
+        const moSpin: 'Alpha' | 'Beta' = mos[i].spin === 'Beta' ? 'Beta' : 'Alpha';
+        if (moSpin === spin && mos[i].occ <= 0) {
+          l = i;
+          break;
+        }
+      }
+    }
+    return [h, l];
+  };
+
+  const [homoAlphaIndex, lumoAlphaIndex] = findPair('Alpha');
+  const [homoBetaIndex, lumoBetaIndex] = findPair('Beta');
+  const useAlpha = homoAlphaIndex !== undefined;
+  return {
+    homoIndex: useAlpha ? homoAlphaIndex : homoBetaIndex,
+    lumoIndex: useAlpha ? lumoAlphaIndex : lumoBetaIndex,
+    homoAlphaIndex,
+    lumoAlphaIndex,
+    homoBetaIndex,
+    lumoBetaIndex,
+    hasBeta: true,
+  };
+}
+
 export function formatMoTag(moIndex: number, homoIndex?: number, mos?: MolecularOrbital[]): string {
   if (mos && mos.some((m) => m.spin === 'Beta')) {
     const mo = mos[moIndex];

@@ -27,6 +27,7 @@ import { parseMolden } from '../src/parsers/moldenParser.ts';
 import { parseOrcaOut } from '../src/parsers/orcaParser.ts';
 import {
   classifyElfBasinCube,
+  computeFrontierOrbitals,
   countBasisFunctions,
   ELF_BASIN_BOND,
   ELF_BASIN_CORE,
@@ -4836,5 +4837,262 @@ ${Array.from({ length: 540 }, (_, k) => `     ${k + 1} ->${k + 541}         0.02
   assert.equal(limitPrep.method, 'c2');
   assert.equal(limitPrep.fallbackReason, 'ao-limit');
 });
+
+test('Isosurface audit: Jacobian world-space normals on left-handed/skewed/anisotropic cubes, full 96^3/128^3 resolution, boundary slice, and NaN safety', () => {
+  const makeGaussCube = (
+    nx: number,
+    ny: number,
+    nz: number,
+    ax: [number, number, number],
+    ay: [number, number, number],
+    az: [number, number, number],
+    origin: [number, number, number],
+    sign = 1,
+  ) => {
+    const data = new Float32Array(nx * ny * nz);
+    for (let i = 0; i < nx; i += 1) {
+      for (let j = 0; j < ny; j += 1) {
+        for (let k = 0; k < nz; k += 1) {
+          const x = origin[0] + i * ax[0] + j * ay[0] + k * az[0];
+          const y = origin[1] + i * ax[1] + j * ay[1] + k * az[1];
+          const z = origin[2] + i * ax[2] + j * ay[2] + k * az[2];
+          data[(i * ny + j) * nz + k] = sign * Math.exp(-(x * x + y * y + z * z));
+        }
+      }
+    }
+    return { title: 'gauss', atoms: [], nx, ny, nz, origin, ax, ay, az, data, maxAbs: 1, hasNegative: sign < 0 };
+  };
+
+  const checkOrientation = (cube: ReturnType<typeof makeGaussCube>, label: string, sign: 1 | -1 = 1) => {
+    const m = extractIsosurfaceMesh(cube, 0.35, sign);
+    assert.ok(m.vertexCount > 500, `${label}: expected non-empty mesh`);
+    let badTri = 0;
+    const tris = m.vertexCount / 3;
+    for (let t = 0; t < tris; t += 1) {
+      const i = t * 9;
+      const ax = m.positions[i], ay = m.positions[i + 1], az = m.positions[i + 2];
+      const bx = m.positions[i + 3], by = m.positions[i + 4], bz = m.positions[i + 5];
+      const cx = m.positions[i + 6], cy = m.positions[i + 7], cz = m.positions[i + 8];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      const fx = e1y * e2z - e1z * e2y;
+      const fy = e1z * e2x - e1x * e2z;
+      const fz = e1x * e2y - e1y * e2x;
+      const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3;
+      if (fx * mx + fy * my + fz * mz < 0) badTri += 1;
+    }
+    let flippedNorm = 0;
+    for (let v = 0; v < m.vertexCount; v += 1) {
+      const px = m.positions[v * 3], py = m.positions[v * 3 + 1], pz = m.positions[v * 3 + 2];
+      const nx = m.normals[v * 3], ny = m.normals[v * 3 + 1], nz = m.normals[v * 3 + 2];
+      assert.ok(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz));
+      assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz));
+      if (px * nx + py * ny + pz * nz < 0) flippedNorm += 1;
+    }
+    assert.equal(badTri, 0, `${label}: expected 0 inverted triangles, got ${badTri}/${tris}`);
+    assert.equal(flippedNorm, 0, `${label}: expected 0 flipped normals, got ${flippedNorm}/${m.vertexCount}`);
+  };
+
+  checkOrientation(makeGaussCube(24, 24, 24, [0.2, 0, 0], [0, 0.2, 0], [0, 0, 0.2], [-2.3, -2.3, -2.3], 1), 'isotropic +1', 1);
+  checkOrientation(makeGaussCube(24, 24, 24, [0.2, 0, 0], [0, 0.2, 0], [0, 0, 0.2], [-2.3, -2.3, -2.3], -1), 'isotropic -1', -1);
+  checkOrientation(makeGaussCube(24, 24, 24, [-0.2, 0, 0], [0, 0.2, 0], [0, 0, 0.2], [2.3, -2.3, -2.3], 1), 'left-handed');
+  checkOrientation(makeGaussCube(16, 32, 32, [0.36, 0, 0], [0, 0.12, 0], [0, 0, 0.12], [-2.7, -1.86, -1.86], 1), 'anisotropic 3:1:1');
+  checkOrientation(makeGaussCube(24, 24, 24, [0.2, 0, 0], [0.15, 0.12, 0], [0, 0.1, 0.16], [-4.0, -2.6, -1.9], 1), 'skewed non-ortho');
+
+  // NaN voxel inside a crossing cell must be skipped without producing any NaN vertex/normal
+  const nanCube = makeGaussCube(16, 16, 16, [0.25, 0, 0], [0, 0.25, 0], [0, 0, 0.25], [-1.8, -1.8, -1.8], 1);
+  nanCube.data[(8 * 16 + 8) * 16 + 11] = Number.NaN;
+  const nanMesh = extractIsosurfaceMesh(nanCube, 0.35, 1);
+  assert.ok(nanMesh.vertexCount > 100);
+  for (let i = 0; i < nanMesh.positions.length; i += 1) {
+    assert.ok(Number.isFinite(nanMesh.positions[i]));
+    assert.ok(Number.isFinite(nanMesh.normals[i]));
+  }
+
+  // Full 64^3 -> 96^3 -> 128^3 ELF isosurface resolution must increase strictly (no silent downsampling)
+  const w = createWaterElfDemo();
+  const c64 = evaluateElfGrid(w.orbitalBasis!, w.frames[0].atoms, 64);
+  const c96 = evaluateElfGrid(w.orbitalBasis!, w.frames[0].atoms, 96);
+  const c128 = evaluateElfGrid(w.orbitalBasis!, w.frames[0].atoms, 128);
+  const t64 = extractIsosurfaceMesh(c64, 0.80, 1, 'basins').vertexCount / 3;
+  const t96 = extractIsosurfaceMesh(c96, 0.80, 1, 'basins').vertexCount / 3;
+  const t128 = extractIsosurfaceMesh(c128, 0.80, 1, 'basins').vertexCount / 3;
+  assert.ok(t96 > t64 * 1.5, `Expected 96^3 (${t96} tris) > 1.5x 64^3 (${t64} tris)`);
+  assert.ok(t128 > t96 * 1.5, `Expected 128^3 (${t128} tris) > 1.5x 96^3 (${t96} tris)`);
+});
+
+test('HOMO-LUMO audit: UHF frontier detection never crosses spin channels in FCHK/Molden and H2O HOMO/LUMO integrate to 1', () => {
+  const HARTREE_EV = 27.211386245988;
+  const BOHR_PER_ANG = 1 / 0.529177210903;
+
+  // 1) Pure helper: closed-shell RHF
+  const rhfFrontier = computeFrontierOrbitals([
+    { index: 1, energyHa: -0.5, occ: 2, coeffs: [1] },
+    { index: 2, energyHa: -0.3, occ: 2, coeffs: [1] },
+    { index: 3, energyHa: 0.2, occ: 0, coeffs: [1] },
+  ]);
+  assert.equal(rhfFrontier.hasBeta, false);
+  assert.equal(rhfFrontier.homoIndex, 1);
+  assert.equal(rhfFrontier.lumoIndex, 2);
+
+  // 2) Pure helper: UHF with Alpha virtuals
+  const uhfFrontier = computeFrontierOrbitals([
+    { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha', coeffs: [1] },
+    { index: 2, energyHa: 0.15, occ: 0, spin: 'Alpha', coeffs: [1] },
+    { index: 3, energyHa: -0.4, occ: 1, spin: 'Beta', coeffs: [1] },
+    { index: 4, energyHa: 0.3, occ: 0, spin: 'Beta', coeffs: [1] },
+  ]);
+  assert.equal(uhfFrontier.hasBeta, true);
+  assert.equal(uhfFrontier.homoAlphaIndex, 0);
+  assert.equal(uhfFrontier.lumoAlphaIndex, 1);
+  assert.equal(uhfFrontier.homoBetaIndex, 2);
+  assert.equal(uhfFrontier.lumoBetaIndex, 3);
+  assert.equal(uhfFrontier.homoIndex, 0);
+  assert.equal(uhfFrontier.lumoIndex, 1);
+
+  // 3) Pure helper: UHF where Alpha has no virtuals (must NOT grab HOMOβ as LUMO)
+  const uhfNoAlphaVirt = computeFrontierOrbitals([
+    { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha', coeffs: [1] },
+    { index: 2, energyHa: -0.1, occ: 1, spin: 'Alpha', coeffs: [1] },
+    { index: 3, energyHa: -0.4, occ: 1, spin: 'Beta', coeffs: [1] },
+    { index: 4, energyHa: 0.2, occ: 0, spin: 'Beta', coeffs: [1] },
+  ]);
+  assert.equal(uhfNoAlphaVirt.homoAlphaIndex, 1);
+  assert.equal(uhfNoAlphaVirt.lumoAlphaIndex, undefined);
+  assert.equal(uhfNoAlphaVirt.homoIndex, 1);
+  assert.equal(uhfNoAlphaVirt.lumoIndex, undefined);
+  assert.equal(uhfNoAlphaVirt.homoBetaIndex, 2);
+  assert.equal(uhfNoAlphaVirt.lumoBetaIndex, 3);
+
+  // 4) Pure helper: Beta-only occupied fallback
+  const betaOnlyFrontier = computeFrontierOrbitals([
+    { index: 1, energyHa: 0.1, occ: 0, spin: 'Alpha', coeffs: [1] },
+    { index: 2, energyHa: -0.4, occ: 1, spin: 'Beta', coeffs: [1] },
+    { index: 3, energyHa: 0.25, occ: 0, spin: 'Beta', coeffs: [1] },
+  ]);
+  assert.equal(betaOnlyFrontier.homoAlphaIndex, undefined);
+  assert.equal(betaOnlyFrontier.homoIndex, 1);
+  assert.equal(betaOnlyFrontier.lumoIndex, 2);
+
+  // 5) parseFchk: minimal UHF with nAlpha === nAlphaMo (no Alpha virtuals)
+  const fchkUhf = [
+    'Minimal UHF no alpha virtual',
+    'SP        UHF                                                       STO-3G',
+    'Number of atoms                            I                2',
+    'Number of electrons                        I                3',
+    'Number of alpha electrons                  I                2',
+    'Number of beta electrons                   I                1',
+    'Number of basis functions                  I                2',
+    'Atomic numbers                             I   N=           2',
+    '            1            1',
+    'Current cartesian coordinates              R   N=           6',
+    '  0.00000000E+00  0.00000000E+00  0.00000000E+00  1.40000000E+00  0.00000000E+00',
+    '  0.00000000E+00',
+    'Shell types                                I   N=           2',
+    '            0            0',
+    'Number of primitives per shell             I   N=           2',
+    '            1            1',
+    'Shell to atom map                          I   N=           2',
+    '            1            2',
+    'Primitive exponents                        R   N=           2',
+    '  1.00000000E+00  1.00000000E+00',
+    'Contraction coefficients                   R   N=           2',
+    '  1.00000000E+00  1.00000000E+00',
+    'Alpha Orbital Energies                     R   N=           2',
+    ' -5.00000000E-01 -1.00000000E-01',
+    'Beta Orbital Energies                      R   N=           2',
+    ' -4.00000000E-01  2.00000000E-01',
+    'Alpha MO coefficients                      R   N=           4',
+    '  1.00000000E+00  0.00000000E+00  0.00000000E+00  1.00000000E+00',
+    'Beta MO coefficients                       R   N=           4',
+    '  1.00000000E+00  0.00000000E+00  0.00000000E+00  1.00000000E+00',
+    'Total Energy                               R    -1.00000000E+00',
+  ].join('\n');
+  const fchkDs = parseFchk(fchkUhf, 'uhf_no_alpha_virt.fchk');
+  assert.equal(fchkDs.orbitalBasis?.homoIndex, 1);
+  assert.ok(fchkDs.summary.homoEv !== undefined);
+  assert.ok(Math.abs(fchkDs.summary.homoEv - (-0.1 * HARTREE_EV)) < 1e-3);
+  assert.equal(fchkDs.summary.lumoEv, undefined);
+  assert.equal(fchkDs.summary.homoLumoGapEv, undefined);
+
+  // 6) parseMolden: UHF [α_occ, α_virt, β_occ, β_virt] must open HOMOα and compute Alpha gap
+  const moldenUhf = [
+    '[Molden Format]',
+    '[Atoms] AU',
+    'H 1 1 0.0 0.0 0.0',
+    'H 2 1 1.4 0.0 0.0',
+    '[GTO]',
+    '1 0',
+    's 1 1.0',
+    '  1.0 1.0',
+    '',
+    '2 0',
+    's 1 1.0',
+    '  1.0 1.0',
+    '',
+    '[MO]',
+    'Sym= A',
+    'Ene= -0.50',
+    'Spin= Alpha',
+    'Occup= 1.0',
+    '1 1.0',
+    '2 0.0',
+    'Sym= A',
+    'Ene= 0.15',
+    'Spin= Alpha',
+    'Occup= 0.0',
+    '1 0.0',
+    '2 1.0',
+    'Sym= A',
+    'Ene= -0.40',
+    'Spin= Beta',
+    'Occup= 1.0',
+    '1 1.0',
+    '2 0.0',
+    'Sym= A',
+    'Ene= 0.30',
+    'Spin= Beta',
+    'Occup= 0.0',
+    '1 0.0',
+    '2 1.0',
+  ].join('\n');
+  const moldenDs = parseMolden(moldenUhf, 'uhf_order.molden');
+  assert.equal(moldenDs.orbitalBasis?.homoIndex, 0);
+  assert.ok(moldenDs.cube?.title.startsWith('HOMOα'), `Expected cube title to start with HOMOα, got ${moldenDs.cube?.title}`);
+  assert.ok(moldenDs.summary.homoEv !== undefined && Math.abs(moldenDs.summary.homoEv - (-0.5 * HARTREE_EV)) < 1e-3);
+  assert.ok(moldenDs.summary.lumoEv !== undefined && Math.abs(moldenDs.summary.lumoEv - (0.15 * HARTREE_EV)) < 1e-3);
+  assert.ok(
+    moldenDs.summary.homoLumoGapEv !== undefined &&
+      Math.abs(moldenDs.summary.homoLumoGapEv - (0.65 * HARTREE_EV)) < 1e-3,
+  );
+
+  // 7) H2O RHF/6-31G(d,p) HOMO and LUMO normalization & boundary decay at 48^3
+  const w = createWaterElfDemo();
+  const homoIdx = w.orbitalBasis!.homoIndex!;
+  for (const idx of [homoIdx, homoIdx + 1]) {
+    const cube = evaluateMoGrid(w.orbitalBasis!, w.frames[0].atoms, idx, 48);
+    const det =
+      cube.ax[0] * (cube.ay[1] * cube.az[2] - cube.ay[2] * cube.az[1]) -
+      cube.ax[1] * (cube.ay[0] * cube.az[2] - cube.ay[2] * cube.az[0]) +
+      cube.ax[2] * (cube.ay[0] * cube.az[1] - cube.ay[1] * cube.az[0]);
+    const dvBohr = Math.abs(det) * BOHR_PER_ANG ** 3;
+    let norm = 0;
+    let bMax = 0;
+    for (let i = 0; i < cube.nx; i += 1) {
+      for (let j = 0; j < cube.ny; j += 1) {
+        for (let k = 0; k < cube.nz; k += 1) {
+          const val = cube.data[(i * cube.ny + j) * cube.nz + k];
+          norm += val * val * dvBohr;
+          if (i === 0 || i === cube.nx - 1 || j === 0 || j === cube.ny - 1 || k === 0 || k === cube.nz - 1) {
+            bMax = Math.max(bMax, Math.abs(val));
+          }
+        }
+      }
+    }
+    assert.ok(norm >= 0.99 && norm <= 1.01, `MO ${idx} norm ${norm.toFixed(4)} outside [0.99, 1.01]`);
+    assert.ok(bMax < 0.005, `MO ${idx} boundary max ${bMax.toFixed(5)} >= 0.005`);
+  }
+});
+
 
 

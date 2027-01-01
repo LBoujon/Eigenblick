@@ -246,17 +246,83 @@ function gridToWorld(cube: CubeVolume, fx: number, fy: number, fz: number): Vec3
   ];
 }
 
-function computeGradient(cube: CubeVolume, ix: number, iy: number, iz: number): Vec3 {
-  const gx = sampleGrid(cube, ix + 1, iy, iz) - sampleGrid(cube, ix - 1, iy, iz);
-  const gy = sampleGrid(cube, ix, iy + 1, iz) - sampleGrid(cube, ix, iy - 1, iz);
-  const gz = sampleGrid(cube, ix, iy, iz + 1) - sampleGrid(cube, ix, iy, iz - 1);
-  return [gx, gy, gz];
+function computeInvTransposeJacobian(
+  cube: CubeVolume,
+): { c0: Vec3; c1: Vec3; c2: Vec3; invDet: number } | null {
+  const [ax0, ax1, ax2] = cube.ax;
+  const [ay0, ay1, ay2] = cube.ay;
+  const [az0, az1, az2] = cube.az;
+  const c0: Vec3 = [
+    ay1 * az2 - ay2 * az1,
+    ay2 * az0 - ay0 * az2,
+    ay0 * az1 - ay1 * az0,
+  ];
+  const c1: Vec3 = [
+    az1 * ax2 - az2 * ax1,
+    az2 * ax0 - az0 * ax2,
+    az0 * ax1 - az1 * ax0,
+  ];
+  const c2: Vec3 = [
+    ax1 * ay2 - ax2 * ay1,
+    ax2 * ay0 - ax0 * ay2,
+    ax0 * ay1 - ax1 * ay0,
+  ];
+  const det = ax0 * c0[0] + ax1 * c0[1] + ax2 * c0[2];
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-18) return null;
+  return { c0, c1, c2, invDet: 1 / det };
+}
+
+function computeGradient(
+  cube: CubeVolume,
+  ix: number,
+  iy: number,
+  iz: number,
+  invJT: { c0: Vec3; c1: Vec3; c2: Vec3; invDet: number } | null,
+): Vec3 {
+  const gx =
+    cube.nx < 2
+      ? 0
+      : ix === 0
+        ? sampleGrid(cube, 1, iy, iz) - sampleGrid(cube, 0, iy, iz)
+        : ix === cube.nx - 1
+          ? sampleGrid(cube, cube.nx - 1, iy, iz) - sampleGrid(cube, cube.nx - 2, iy, iz)
+          : 0.5 * (sampleGrid(cube, ix + 1, iy, iz) - sampleGrid(cube, ix - 1, iy, iz));
+  const gy =
+    cube.ny < 2
+      ? 0
+      : iy === 0
+        ? sampleGrid(cube, ix, 1, iz) - sampleGrid(cube, ix, 0, iz)
+        : iy === cube.ny - 1
+          ? sampleGrid(cube, ix, cube.ny - 1, iz) - sampleGrid(cube, ix, cube.ny - 2, iz)
+          : 0.5 * (sampleGrid(cube, ix, iy + 1, iz) - sampleGrid(cube, ix, iy - 1, iz));
+  const gz =
+    cube.nz < 2
+      ? 0
+      : iz === 0
+        ? sampleGrid(cube, ix, iy, 1) - sampleGrid(cube, ix, iy, 0)
+        : iz === cube.nz - 1
+          ? sampleGrid(cube, ix, iy, cube.nz - 1) - sampleGrid(cube, ix, iy, cube.nz - 2)
+          : 0.5 * (sampleGrid(cube, ix, iy, iz + 1) - sampleGrid(cube, ix, iy, iz - 1));
+  if (!invJT) return [gx, gy, gz];
+  const { c0, c1, c2, invDet } = invJT;
+  return [
+    (gx * c0[0] + gy * c1[0] + gz * c2[0]) * invDet,
+    (gx * c0[1] + gy * c1[1] + gz * c2[1]) * invDet,
+    (gx * c0[2] + gy * c1[2] + gz * c2[2]) * invDet,
+  ];
+}
+
+function buildSampleIndices(n: number, step: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < n; i += step) out.push(i);
+  if (n > 0 && out[out.length - 1] !== n - 1) out.push(n - 1);
+  return out;
 }
 
 /**
  * Generates smooth watertight triangle meshes for a given scalar isovalue lobe
  * (sign = +1 for positive lobe, -1 for negative lobe) using Kuhn Marching Tetrahedra
- * with central-difference gradient normals and optional ESP or ELF-basin vertex colors.
+ * with exact world-space Jacobian gradient normals and optional ESP or ELF-basin vertex colors.
  */
 export function extractIsosurfaceMesh(
   cube: CubeVolume,
@@ -266,6 +332,7 @@ export function extractIsosurfaceMesh(
 ): IsosurfaceMeshData {
   const iso = Math.max(1e-5, Math.abs(isovalue));
   const { nx, ny, nz, data, espColorData, espColorRange, elfBasinData } = cube;
+  const invJT = computeInvTransposeJacobian(cube);
   const hasEspColors = Boolean(espColorData && espColorData.length === data.length && espColorRange);
   const hasElfBasinColors = Boolean(
     !hasEspColors &&
@@ -353,33 +420,48 @@ export function extractIsosurfaceMesh(
   const cornerGrad: Vec3[] = new Array(8);
   const cornerGrid: Vec3[] = new Array(8);
 
-  // Step through voxel cells; downsample subtly if volume is very large (>68^3)
+  // Preserve full voxel resolution up to 136^3 (covers 64^3, 96^3, and 128^3 ELF grids);
+  // downsample only very large external .cube files while keeping boundary planes intact.
   const maxDim = Math.max(nx, ny, nz);
-  const step = maxDim > 68 ? 2 : 1;
+  const step = maxDim > 136 ? 2 : 1;
+  const xs = buildSampleIndices(nx, step);
+  const ys = buildSampleIndices(ny, step);
+  const zs = buildSampleIndices(nz, step);
 
-  for (let ix = 0; ix < nx - step; ix += step) {
-    for (let iy = 0; iy < ny - step; iy += step) {
-      for (let iz = 0; iz < nz - step; iz += step) {
+  for (let ixi = 0; ixi < xs.length - 1; ixi += 1) {
+    const ix0 = xs[ixi];
+    const ix1 = xs[ixi + 1];
+    for (let iyi = 0; iyi < ys.length - 1; iyi += 1) {
+      const iy0 = ys[iyi];
+      const iy1 = ys[iyi + 1];
+      for (let izi = 0; izi < zs.length - 1; izi += 1) {
+        const iz0 = zs[izi];
+        const iz1 = zs[izi + 1];
         let minV = Infinity;
         let maxV = -Infinity;
+        let hasNonFinite = false;
         for (let c = 0; c < 8; c += 1) {
           const [ox, oy, oz] = CORNER_OFFSETS[c];
-          const v = val(ix + ox * step, iy + oy * step, iz + oz * step);
+          const v = val(ox ? ix1 : ix0, oy ? iy1 : iy0, oz ? iz1 : iz0);
+          if (!Number.isFinite(v)) {
+            hasNonFinite = true;
+            break;
+          }
           cornerVals[c] = v;
           if (v < minV) minV = v;
           if (v > maxV) maxV = v;
         }
-        // Quick reject cell if iso not spanned
-        if (maxV < iso || minV >= iso) continue;
+        // Quick reject cell if NaN/Inf present or iso not spanned
+        if (hasNonFinite || maxV < iso || minV >= iso) continue;
 
         for (let c = 0; c < 8; c += 1) {
           const [ox, oy, oz] = CORNER_OFFSETS[c];
-          const gx = ix + ox * step;
-          const gy = iy + oy * step;
-          const gz = iz + oz * step;
+          const gx = ox ? ix1 : ix0;
+          const gy = oy ? iy1 : iy0;
+          const gz = oz ? iz1 : iz0;
           cornerGrid[c] = [gx, gy, gz];
           cornerPos[c] = gridToWorld(cube, gx, gy, gz);
-          cornerGrad[c] = computeGradient(cube, gx, gy, gz);
+          cornerGrad[c] = computeGradient(cube, gx, gy, gz, invJT);
         }
 
         for (let ti = 0; ti < 6; ti += 1) {
@@ -431,7 +513,7 @@ export function extractIsosurfaceMesh(
   // Apply gentle volume-preserving Taubin smoothing to remove Kuhn Marching Tetrahedra
   // diagonal staircase artifacts without altering scalar/ESP values or colors.
   if (vertexCount >= 9 && vertexCount <= 360000) {
-    smoothIsosurfaceMesh(positions, normals, vertexCount, 2);
+    smoothIsosurfaceMesh(positions, normals, vertexCount, 2, colors);
   }
 
   return {
@@ -452,6 +534,7 @@ function smoothIsosurfaceMesh(
   normals: Float32Array,
   vertexCount: number,
   iterations: number,
+  colors?: Float32Array,
 ): void {
   const triCount = Math.floor(vertexCount / 3);
   if (triCount < 3) return;
@@ -587,5 +670,39 @@ function smoothIsosurfaceMesh(
     normals[i * 3] = uNorm[uid * 3];
     normals[i * 3 + 1] = uNorm[uid * 3 + 1];
     normals[i * 3 + 2] = uNorm[uid * 3 + 2];
+  }
+
+  // Re-orient any sliver triangle flipped by Taubin smoothing (keeping vertex colors synced)
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = t * 9;
+    const i1 = i0 + 3;
+    const i2 = i0 + 6;
+    const e1x = positions[i1] - positions[i0];
+    const e1y = positions[i1 + 1] - positions[i0 + 1];
+    const e1z = positions[i1 + 2] - positions[i0 + 2];
+    const e2x = positions[i2] - positions[i0];
+    const e2y = positions[i2 + 1] - positions[i0 + 1];
+    const e2z = positions[i2 + 2] - positions[i0 + 2];
+    const fx = e1y * e2z - e1z * e2y;
+    const fy = e1z * e2x - e1x * e2z;
+    const fz = e1x * e2y - e1y * e2x;
+    const anx = normals[i0] + normals[i1] + normals[i2];
+    const any = normals[i0 + 1] + normals[i1 + 1] + normals[i2 + 1];
+    const anz = normals[i0 + 2] + normals[i1 + 2] + normals[i2 + 2];
+    if (fx * anx + fy * any + fz * anz < 0) {
+      for (let k = 0; k < 3; k += 1) {
+        const tp = positions[i1 + k];
+        positions[i1 + k] = positions[i2 + k];
+        positions[i2 + k] = tp;
+        const tn = normals[i1 + k];
+        normals[i1 + k] = normals[i2 + k];
+        normals[i2 + k] = tn;
+        if (colors) {
+          const tc = colors[i1 + k];
+          colors[i1 + k] = colors[i2 + k];
+          colors[i2 + k] = tc;
+        }
+      }
+    }
   }
 }
