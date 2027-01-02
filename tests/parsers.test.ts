@@ -5839,6 +5839,330 @@ test('regression: remaining audit fixes (ROHF FCHK/ELF, dipole, irrep MOs, ORCA 
   checkFlatBaseline(uvSvg.svg, uvSvg.layout.padT + uvSvg.layout.plotH, 'UV dark state');
 });
 
+test('ELF refutation 1: H2O RHF/6-31G(d,p) grid-parity convergence and SO(3) rotational invariance', () => {
+  const w = createWaterElfDemo();
+  const atoms = w.frames[0].atoms;
+  const basis = w.orbitalBasis!;
+
+  const c28 = evaluateElfGrid(basis, atoms, 28);
+  const c33 = evaluateElfGrid(basis, atoms, 33);
+  const c48 = evaluateElfGrid(basis, atoms, 48);
+  const c64 = evaluateElfGrid(basis, atoms, 64);
+
+  const l28 = c28.elfBasinSummary!.lone.electrons;
+  const l33 = c33.elfBasinSummary!.lone.electrons;
+  const l48 = c48.elfBasinSummary!.lone.electrons;
+  const l64 = c64.elfBasinSummary!.lone.electrons;
+  assert.ok(Math.abs(l28 - l33) < 0.15, `Even/odd parity jump |lone(28)-lone(33)| = ${Math.abs(l28 - l33).toFixed(4)} >= 0.15`);
+  assert.ok(Math.abs(l48 - l64) < 0.06, `Convergence |lone(48)-lone(64)| = ${Math.abs(l48 - l64).toFixed(4)} >= 0.06`);
+
+  // Rigid SO(3) rotation by 37° around (1,1,1)/sqrt(3)
+  const l = Math.sqrt(3);
+  const ax = 1 / l, ay = 1 / l, az = 1 / l;
+  const th = (37 * Math.PI) / 180;
+  const cos = Math.cos(th), sin = Math.sin(th), omc = 1 - cos;
+  const R = [
+    [omc * ax * ax + cos, omc * ax * ay - sin * az, omc * ax * az + sin * ay],
+    [omc * ax * ay + sin * az, omc * ay * ay + cos, omc * ay * az - sin * ax],
+    [omc * ax * az - sin * ay, omc * ay * az + sin * ax, omc * az * az + cos],
+  ];
+  const s3 = Math.sqrt(3);
+  const M6: number[][] = Array.from({ length: 6 }, () => new Array(6).fill(0));
+  const rowPairs: Array<[number, number, number]> = [
+    [0, 0, 1], [1, 1, 1], [2, 2, 1],
+    [0, 1, s3], [0, 2, s3], [1, 2, s3],
+  ];
+  for (let rIdx = 0; rIdx < 6; rIdx += 1) {
+    const [a, b, scR] = rowPairs[rIdx];
+    for (let p = 0; p < 3; p += 1) {
+      for (let q = 0; q < 3; q += 1) {
+        const coeff = scR * R[a][p] * R[b][q];
+        if (p === q) M6[rIdx][p] += coeff;
+        else {
+          const lo = Math.min(p, q), hi = Math.max(p, q);
+          const col = lo === 0 && hi === 1 ? 3 : lo === 0 && hi === 2 ? 4 : 5;
+          M6[rIdx][col] += coeff / s3;
+        }
+      }
+    }
+  }
+  const rotAtoms = atoms.map((a) => ({
+    ...a,
+    x: R[0][0] * a.x + R[0][1] * a.y + R[0][2] * a.z,
+    y: R[1][0] * a.x + R[1][1] * a.y + R[1][2] * a.z,
+    z: R[2][0] * a.x + R[2][1] * a.y + R[2][2] * a.z,
+  }));
+  const rotMos = basis.mos.map((mo) => {
+    const c = mo.coeffs.slice();
+    let off = 0;
+    for (const sh of basis.shells) {
+      if (sh.type === 'S') off += 1;
+      else if (sh.type === 'P') {
+        const v = [c[off], c[off + 1], c[off + 2]];
+        for (let i = 0; i < 3; i += 1) c[off + i] = R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2];
+        off += 3;
+      } else if (sh.type === 'SP') {
+        const v = [c[off + 1], c[off + 2], c[off + 3]];
+        for (let i = 0; i < 3; i += 1) c[off + 1 + i] = R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2];
+        off += 4;
+      } else if (sh.type === 'D' && !sh.isSpherical) {
+        const v = c.slice(off, off + 6);
+        for (let i = 0; i < 6; i += 1) {
+          let sum = 0;
+          for (let j = 0; j < 6; j += 1) sum += M6[i][j] * v[j];
+          c[off + i] = sum;
+        }
+        off += 6;
+      }
+    }
+    return { ...mo, coeffs: c };
+  });
+  const cRot48 = evaluateElfGrid({ ...basis, mos: rotMos }, rotAtoms, 48);
+  const lRot48 = cRot48.elfBasinSummary!.lone.electrons;
+  assert.ok(Math.abs(lRot48 - l48) < 0.05, `SO(3) invariance |lone(48,R)-lone(48,I)| = ${Math.abs(lRot48 - l48).toFixed(4)} >= 0.05`);
+});
+
+test('ELF refutation 2: exact charge conservation, zero core teleportation (LiF/Li2), diffuse box, and external basin.cube consistency', () => {
+  // 2A: Coarse even grid H2O N=18 must retain C(O1) and exact sum(basins) === assignedElectrons
+  const w = createWaterElfDemo();
+  const c18 = evaluateElfGrid(w.orbitalBasis!, w.frames[0].atoms, 18);
+  const s18 = c18.elfBasinSummary!;
+  assert.equal(s18.core.count, 1);
+  const sumB18 = (s18.basins ?? []).reduce((acc, b) => acc + b.electrons, 0);
+  assert.ok(Math.abs(sumB18 - (s18.assignedElectrons ?? 0)) < 1e-9);
+
+  // 2B: Equilibrium LiF at N=18, 24, 28 must retain both C(Li1) and C(F2) without teleporting F 1s^2 into Li
+  const lifAtoms = [{ element: 'Li', x: 0, y: 0, z: 0 }, { element: 'F', x: 1.564, y: 0, z: 0 }];
+  const lifBasis = {
+    shells: [
+      { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 2.7, coeff: 1 }] },
+      { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 22.0, coeff: 1 }] },
+    ],
+    mos: [
+      { index: 1, energyHa: -2.4, occ: 2, coeffs: [1, 0] },
+      { index: 2, energyHa: -26.0, occ: 2, coeffs: [0, 1] },
+    ],
+  };
+  for (const n of [18, 24, 28]) {
+    const c = evaluateElfGrid(lifBasis, lifAtoms, n);
+    const s = c.elfBasinSummary!;
+    assert.equal(s.core.count, 2, `LiF N=${n}: expected 2 core basins`);
+    const cLi = s.basins!.find((b) => b.label === 'C(Li1)');
+    const cF = s.basins!.find((b) => b.label === 'C(F2)');
+    assert.ok(cLi && cF, `LiF N=${n}: both C(Li1) and C(F2) must exist`);
+    assert.ok(Math.abs(cLi!.electrons - 2.0) < 0.05, `LiF N=${n}: C(Li1)=${cLi!.electrons}`);
+    assert.ok(Math.abs(cF!.electrons - 2.0) < 0.05, `LiF N=${n}: C(F2)=${cF!.electrons}`);
+    const sumB = s.basins!.reduce((acc, b) => acc + b.electrons, 0);
+    assert.ok(Math.abs(sumB - (s.assignedElectrons ?? 0)) < 1e-9);
+  }
+
+  // 2C: Overlapping core spheres (compressed Li2, d=1.30 Å < 2*0.85 Å) must conserve 4.000 e without cross-subtraction
+  const cLi2 = evaluateElfGrid(
+    {
+      shells: [
+        { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 4.0, coeff: 1 }] },
+        { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 4.0, coeff: 1 }] },
+      ],
+      mos: [
+        { index: 1, energyHa: -2.0, occ: 2, coeffs: [1, 0] },
+        { index: 2, energyHa: -2.0, occ: 2, coeffs: [0, 1] },
+      ],
+    },
+    [{ element: 'Li', x: -0.65, y: 0, z: 0 }, { element: 'Li', x: 0.65, y: 0, z: 0 }],
+    28,
+  );
+  assert.ok(Math.abs(cLi2.elfBasinSummary!.totalElectrons - 4.0) < 0.01);
+
+  // 2D: Diffuse shell (alpha=0.025 Bohr^-2, 1.000 e exact) adapts bounding box and reports exterior residual
+  const cDiff = evaluateElfGrid(
+    {
+      shells: [{ atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 0.025, coeff: 1 }] }],
+      mos: [{ index: 1, energyHa: -0.1, occ: 1, spin: 'Alpha' as const, coeffs: [1] }],
+    },
+    [{ element: 'H', x: 0, y: 0, z: 0 }],
+    41,
+  );
+  assert.equal(cDiff.elfBasinSummary!.expectedElectrons, 1);
+  assert.ok(Math.abs(cDiff.elfBasinSummary!.totalElectrons - 1.0) < 0.01);
+  assert.ok((cDiff.elfBasinSummary!.exteriorElectrons ?? 1) < 0.01);
+
+  // 2E: External basin.cube integration preserves cusp-corrected total electrons on H2O N=28
+  const c28 = evaluateElfGrid(w.orbitalBasis!, w.frames[0].atoms, 28);
+  const extIds = new Float32Array(c28.data.length);
+  for (let i = 0; i < c28.data.length; i += 1) extIds[i] = c28.elfBasinData![i];
+  const extVol = { ...c28, data: extIds };
+  const extCls = classifyElfBasinCube(w.frames[0].atoms, c28, extVol);
+  const extSum = summarizeExternalElfBasinCube(w.frames[0].atoms, c28, extVol, extCls, c28.elfDensityData!);
+  assert.ok(Math.abs(extSum.totalElectrons - c28.elfBasinSummary!.totalElectrons) < 1e-4);
+});
+
+test('ELF refutation 3: limiting cases (singlet NOONs, spin-resolved η_α/η_β, 2H labels, and stretched C-C bridge)', () => {
+  // 3A: Singlet fractional NOONs [1.80, 0.20] must match explicit S=0 Alpha=Beta=[0.90, 0.10] identically
+  const h2Atoms = [{ element: 'H', x: 0, y: 0, z: -0.37 }, { element: 'H', x: 0, y: 0, z: 0.37 }];
+  const s12 = Math.exp(-0.25 * (0.74 / 0.529177210903) ** 2);
+  const cP = 1 / Math.sqrt(2 * (1 + s12));
+  const cM = 1 / Math.sqrt(2 * (1 - s12));
+  const shH2 = [
+    { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 0.5, coeff: 1 }] },
+    { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 0.5, coeff: 1 }] },
+  ];
+  const noonElf = evaluateElfGrid(
+    {
+      shells: shH2,
+      mos: [
+        { index: 1, energyHa: -0.6, occ: 1.8, coeffs: [cP, cP] },
+        { index: 2, energyHa: 0.2, occ: 0.2, coeffs: [cM, -cM] },
+      ],
+    },
+    h2Atoms,
+    21,
+  );
+  const explicitS0 = evaluateElfGrid(
+    {
+      shells: shH2,
+      mos: [
+        { index: 1, energyHa: -0.6, occ: 0.9, spin: 'Alpha' as const, coeffs: [cP, cP] },
+        { index: 2, energyHa: 0.2, occ: 0.1, spin: 'Alpha' as const, coeffs: [cM, -cM] },
+        { index: 3, energyHa: -0.6, occ: 0.9, spin: 'Beta' as const, coeffs: [cP, cP] },
+        { index: 4, energyHa: 0.2, occ: 0.1, spin: 'Beta' as const, coeffs: [cM, -cM] },
+      ],
+    },
+    h2Atoms,
+    21,
+  );
+  let maxNoonDiff = 0;
+  for (let i = 0; i < noonElf.data.length; i += 1) {
+    const d = Math.abs(noonElf.data[i] - explicitS0.data[i]);
+    if (d > maxNoonDiff) maxNoonDiff = d;
+  }
+  assert.ok(maxNoonDiff < 1e-6, `Singlet NOON max|Δη|=${maxNoonDiff} >= 1e-6`);
+
+  // Singlet NOON spin-channel symmetry: η_α ≡ η_β ≡ η_total
+  const noonBasis = {
+    shells: shH2,
+    mos: [
+      { index: 1, energyHa: -0.6, occ: 1.8, coeffs: [cP, cP] },
+      { index: 2, energyHa: 0.2, occ: 0.2, coeffs: [cM, -cM] },
+    ],
+  };
+  const noonA = evaluateElfGrid(noonBasis, h2Atoms, 21, { spinChannel: 'alpha' });
+  const noonB = evaluateElfGrid(noonBasis, h2Atoms, 21, { spinChannel: 'beta' });
+  let maxNoonAlphaDiff = 0;
+  let maxNoonBetaDiff = 0;
+  for (let i = 0; i < noonElf.data.length; i += 1) {
+    const da = Math.abs(noonA.data[i] - noonElf.data[i]);
+    const db = Math.abs(noonB.data[i] - noonElf.data[i]);
+    if (da > maxNoonAlphaDiff) maxNoonAlphaDiff = da;
+    if (db > maxNoonBetaDiff) maxNoonBetaDiff = db;
+  }
+  assert.ok(maxNoonAlphaDiff < 1e-6, `Singlet NOON max|η_α - η_total|=${maxNoonAlphaDiff} >= 1e-6`);
+  assert.ok(maxNoonBetaDiff < 1e-6, `Singlet NOON max|η_β - η_total|=${maxNoonBetaDiff} >= 1e-6`);
+
+  // Spin-resolved η_α / η_β channels on open-shell doublet (2α, 1β)
+  const uhfBasis = {
+    shells: shH2,
+    mos: [
+      { index: 1, energyHa: -0.6, occ: 1, spin: 'Alpha' as const, coeffs: [cP, cP] },
+      { index: 2, energyHa: -0.1, occ: 1, spin: 'Alpha' as const, coeffs: [cM, -cM] },
+      { index: 3, energyHa: -0.5, occ: 1, spin: 'Beta' as const, coeffs: [cP, cP] },
+    ],
+  };
+  const elfTot = evaluateElfGrid(uhfBasis, h2Atoms, 21, { spinChannel: 'total' });
+  const elfA = evaluateElfGrid(uhfBasis, h2Atoms, 21, { spinChannel: 'alpha' });
+  const elfB = evaluateElfGrid(uhfBasis, h2Atoms, 21, { spinChannel: 'beta' });
+  assert.equal(elfA.elfBasinSummary!.spinChannel, 'alpha');
+  assert.equal(elfB.elfBasinSummary!.spinChannel, 'beta');
+  assert.ok(Math.abs(elfA.elfBasinSummary!.totalElectrons - 2.0) < 0.05);
+  assert.ok(Math.abs(elfB.elfBasinSummary!.totalElectrons - 1.0) < 0.05);
+
+  // Spin-channel closure: ρ_α(r) + ρ_β(r) = ρ_total(r) and <N_α> + <N_β> = <N_total>
+  let maxRhoClosureDiff = 0;
+  for (let i = 0; i < elfTot.elfDensityData!.length; i += 1) {
+    const diff = Math.abs(
+      (elfA.elfDensityData![i] + elfB.elfDensityData![i]) - elfTot.elfDensityData![i],
+    );
+    if (diff > maxRhoClosureDiff) maxRhoClosureDiff = diff;
+  }
+  assert.ok(maxRhoClosureDiff < 1e-6, `UHF spin density closure max|ρ_α+ρ_β-ρ_tot|=${maxRhoClosureDiff}`);
+  const spinPopDiff = Math.abs(
+    (elfA.elfBasinSummary!.totalElectrons + elfB.elfBasinSummary!.totalElectrons) -
+      elfTot.elfBasinSummary!.totalElectrons,
+  );
+  assert.ok(spinPopDiff < 1e-4, `UHF spin population closure |<N_α>+<N_β>-<N_tot>|=${spinPopDiff}`);
+
+  // 3B: Two unbonded H radicals at d=3.0 Å must label distinctly as V(H1) and V(H2)
+  const h2Rad = evaluateElfGrid(
+    {
+      shells: shH2,
+      mos: [
+        { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1, 0] },
+        { index: 2, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [0, 1] },
+      ],
+    },
+    [{ element: 'H', x: -1.5, y: 0, z: 0 }, { element: 'H', x: 1.5, y: 0, z: 0 }],
+    25,
+  );
+  const hLabels = new Set((h2Rad.elfBasinSummary!.basins ?? []).map((b) => b.label));
+  assert.ok(hLabels.has('V(H1)') && hLabels.has('V(H2)'), `Expected V(H1) and V(H2), got [${[...hLabels].join(', ')}]`);
+
+  // 3C: Stretched C-C bond crossing 1.24*(rA+rB) = 1.885 Å retains disynaptic V(C1,C2) bridge
+  for (const d of [1.86, 1.95]) {
+    const cc = evaluateElfGrid(
+      {
+        shells: [
+          { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+          { atomIndex: 0, type: 'P' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+          { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+          { atomIndex: 1, type: 'P' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+        ],
+        mos: [{ index: 1, energyHa: -0.5, occ: 2, coeffs: [0.45, 0.45, 0, 0, 0.45, -0.45, 0, 0] }],
+      },
+      [
+        { element: 'C', x: -d / 2, y: 0, z: 0, effectiveZ: 4 },
+        { element: 'C', x: d / 2, y: 0, z: 0, effectiveZ: 4 },
+      ],
+      29,
+    );
+    const hasBond = (cc.elfBasinSummary!.basins ?? []).some((b) => b.kind === 'bond' && b.label === 'V(C1,C2)');
+    assert.ok(hasBond, `Stretched C-C at d=${d} Å must retain disynaptic V(C1,C2) bond basin`);
+  }
+
+  // 3C negative control: genuinely dissociated triplet C-C diradical (same-spin Pauli node at midpoint)
+  // inside the extended window (d = 2.45 Å => d/(rA+rB) = 1.61 ∈ (1.24, 1.80]) must NOT collapse into V(C1,C2)
+  const dDissoc = 2.45;
+  const ccBroken = evaluateElfGrid(
+    {
+      shells: [
+        { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+        { atomIndex: 0, type: 'P' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+        { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+        { atomIndex: 1, type: 'P' as const, primitives: [{ alpha: 0.6, coeff: 1 }] },
+      ],
+      mos: [
+        { index: 1, energyHa: -0.45, occ: 1, spin: 'Alpha' as const, coeffs: [0.65, 0.65, 0, 0, 0, 0, 0, 0] },
+        { index: 2, energyHa: -0.45, occ: 1, spin: 'Alpha' as const, coeffs: [0, 0, 0, 0, 0.65, -0.65, 0, 0] },
+      ],
+    },
+    [
+      { element: 'C', x: -dDissoc / 2, y: 0, z: 0, effectiveZ: 4 },
+      { element: 'C', x: dDissoc / 2, y: 0, z: 0, effectiveZ: 4 },
+    ],
+    29,
+  );
+  const midIdx =
+    (Math.floor(ccBroken.nx / 2) * ccBroken.ny + Math.floor(ccBroken.ny / 2)) * ccBroken.nz +
+    Math.floor(ccBroken.nz / 2);
+  assert.ok(ccBroken.data[midIdx] < 0.05, `Expected Pauli dissociation node at midpoint, got η=${ccBroken.data[midIdx]}`);
+  const brokenBasins = ccBroken.elfBasinSummary!.basins ?? [];
+  const hasFalseBond = brokenBasins.some((b) => b.kind === 'bond');
+  const brokenLabels = new Set(brokenBasins.map((b) => b.label));
+  assert.ok(
+    !hasFalseBond && brokenLabels.has('V(C1)') && brokenLabels.has('V(C2)'),
+    `Dissociated C-C diradical at d=${dDissoc} Å must yield monosynaptic V(C1)/V(C2), got [${[...brokenLabels].join(', ')}]`,
+  );
+});
+
+
 
 
 

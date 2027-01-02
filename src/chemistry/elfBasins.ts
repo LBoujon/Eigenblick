@@ -22,6 +22,9 @@ export interface SimpleBondSegment {
   invLen2: number;
   aIsH: boolean;
   bIsH: boolean;
+  iIdx?: number;
+  jIdx?: number;
+  isExtended?: boolean;
 }
 
 /** Sparse fractional weights for voxels falling on numerically ambiguous saddle ridges. */
@@ -41,6 +44,14 @@ export interface ElfBasinClassifyOptions {
    * that physical electron density is split across basins. Set to 0 to disable. Default: 1e-4.
    */
   tieSplitEps?: number;
+  /**
+   * Optional sub-voxel (3×3×3) quadrature callback on valence–valence separatrix voxels to eliminate
+   * O(h) staircase quantization across high-density basin boundaries (e.g. V(O) vs V(O,H) near heavy cores).
+   * Receives world coordinates (Å) of each sub-point and returns exact ρ(q) ≥ 0.
+   */
+  evalSubVoxelRhoAng?: (wx: number, wy: number, wz: number) => number;
+  /** Raw voxel density array used to screen which separatrix voxels warrant 27-point sub-voxel integration. */
+  voxelDensityForSeparatrix?: Float32Array;
 }
 
 /**
@@ -97,23 +108,83 @@ export function elfCoreRadiusAng(zNum: number, effectiveZ?: number): number {
   return baseR;
 }
 
+interface InvertedGridAxes {
+  ox: number;
+  oy: number;
+  oz: number;
+  i00: number; i01: number; i02: number;
+  i10: number; i11: number; i12: number;
+  i20: number; i21: number; i22: number;
+  valid: boolean;
+}
+
+function invertGridAxes(
+  cube: Pick<CubeVolume, 'origin' | 'ax' | 'ay' | 'az'>,
+): InvertedGridAxes {
+  const { origin, ax, ay, az } = cube;
+  const m00 = ax[0], m01 = ay[0], m02 = az[0];
+  const m10 = ax[1], m11 = ay[1], m12 = az[1];
+  const m20 = ax[2], m21 = ay[2], m22 = az[2];
+  const c00 = m11 * m22 - m12 * m21;
+  const c01 = -(m10 * m22 - m12 * m20);
+  const c02 = m10 * m21 - m11 * m20;
+  const det = m00 * c00 + m01 * c01 + m02 * c02;
+  if (Math.abs(det) < 1e-18) {
+    return {
+      ox: origin[0], oy: origin[1], oz: origin[2],
+      i00: 0, i01: 0, i02: 0,
+      i10: 0, i11: 0, i12: 0,
+      i20: 0, i21: 0, i22: 0,
+      valid: false,
+    };
+  }
+  const invDet = 1 / det;
+  return {
+    ox: origin[0],
+    oy: origin[1],
+    oz: origin[2],
+    i00: c00 * invDet,
+    i01: -(m01 * m22 - m02 * m21) * invDet,
+    i02: (m01 * m12 - m02 * m11) * invDet,
+    i10: c01 * invDet,
+    i11: (m00 * m22 - m02 * m20) * invDet,
+    i12: -(m00 * m12 - m02 * m10) * invDet,
+    i20: c02 * invDet,
+    i21: -(m00 * m21 - m01 * m20) * invDet,
+    i22: (m00 * m11 - m01 * m10) * invDet,
+    valid: true,
+  };
+}
+
 function sampleCubeTrilinear(
   cube: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
   px: number,
   py: number,
   pz: number,
+  preInv?: InvertedGridAxes,
 ): number {
-  const { nx, ny, nz, origin, ax, ay, az, data } = cube;
-  const fx = (px - origin[0]) / (ax[0] || 1);
-  const fy = (py - origin[1]) / (ay[1] || 1);
-  const fz = (pz - origin[2]) / (az[2] || 1);
-  if (fx < 0 || fy < 0 || fz < 0 || fx > nx - 1 || fy > ny - 1 || fz > nz - 1) return 0;
-  const x0 = Math.min(nx - 2, Math.max(0, Math.floor(fx)));
-  const y0 = Math.min(ny - 2, Math.max(0, Math.floor(fy)));
-  const z0 = Math.min(nz - 2, Math.max(0, Math.floor(fz)));
-  const tx = Math.min(1, Math.max(0, fx - x0));
-  const ty = Math.min(1, Math.max(0, fy - y0));
-  const tz = Math.min(1, Math.max(0, fz - z0));
+  const { nx, ny, nz, data } = cube;
+  if (nx < 2 || ny < 2 || nz < 2) return 0;
+  const inv = preInv ?? invertGridAxes(cube);
+  if (!inv.valid) return 0;
+  const dx = px - inv.ox;
+  const dy = py - inv.oy;
+  const dz = pz - inv.oz;
+  const fx = inv.i00 * dx + inv.i01 * dy + inv.i02 * dz;
+  const fy = inv.i10 * dx + inv.i11 * dy + inv.i12 * dz;
+  const fz = inv.i20 * dx + inv.i21 * dy + inv.i22 * dz;
+  if (fx < -1e-6 || fy < -1e-6 || fz < -1e-6 || fx > nx - 1 + 1e-6 || fy > ny - 1 + 1e-6 || fz > nz - 1 + 1e-6) {
+    return 0;
+  }
+  const fxc = Math.max(0, Math.min(nx - 1, fx));
+  const fyc = Math.max(0, Math.min(ny - 1, fy));
+  const fzc = Math.max(0, Math.min(nz - 1, fz));
+  const x0 = Math.min(nx - 2, Math.max(0, Math.floor(fxc)));
+  const y0 = Math.min(ny - 2, Math.max(0, Math.floor(fyc)));
+  const z0 = Math.min(nz - 2, Math.max(0, Math.floor(fzc)));
+  const tx = Math.min(1, Math.max(0, fxc - x0));
+  const ty = Math.min(1, Math.max(0, fyc - y0));
+  const tz = Math.min(1, Math.max(0, fzc - z0));
   const strideX = ny * nz;
   const strideY = nz;
   const at = (ix: number, iy: number, iz: number) => data[ix * strideX + iy * strideY + iz];
@@ -135,18 +206,18 @@ export function detectRadialCoreRadiiAng(
   gridStepAng: number,
 ): number[] {
   const minCoreR = 0.55 * gridStepAng;
-  const isOrthoGrid =
-    Math.abs(cube.ax[1]) < 1e-6 &&
-    Math.abs(cube.ax[2]) < 1e-6 &&
-    Math.abs(cube.ay[0]) < 1e-6 &&
-    Math.abs(cube.ay[2]) < 1e-6 &&
-    Math.abs(cube.az[0]) < 1e-6 &&
-    Math.abs(cube.az[1]) < 1e-6;
-  const canDetectFineMin = isOrthoGrid && gridStepAng > 1e-4 && gridStepAng <= 0.14;
-  const rays: Array<[number, number, number]> = [
-    [1, 0, 0], [-1, 0, 0],
-    [0, 1, 0], [0, -1, 0],
-    [0, 0, 1], [0, 0, -1],
+  const inv = invertGridAxes(cube);
+  const canDetectFineMin = inv.valid && gridStepAng > 1e-4 && gridStepAng <= 0.14;
+  // 14-direction octahedral + cubic spherical average for SO(3) rotation resilience
+  const s3 = 1 / Math.sqrt(3);
+  const rays: Array<[number, number, number, number]> = [
+    [1, 0, 0, 1 / 15], [-1, 0, 0, 1 / 15],
+    [0, 1, 0, 1 / 15], [0, -1, 0, 1 / 15],
+    [0, 0, 1, 1 / 15], [0, 0, -1, 1 / 15],
+    [s3, s3, s3, 9 / 120], [s3, s3, -s3, 9 / 120],
+    [s3, -s3, s3, 9 / 120], [s3, -s3, -s3, 9 / 120],
+    [-s3, s3, s3, 9 / 120], [-s3, s3, -s3, 9 / 120],
+    [-s3, -s3, s3, 9 / 120], [-s3, -s3, -s3, 9 / 120],
   ];
 
   return atoms.map((a) => {
@@ -157,8 +228,8 @@ export function detectRadialCoreRadiiAng(
 
     const rLo = Math.max(minCoreR, 0.45 * physR);
     const rHi = 1.55 * physR;
-    const dr = Math.max(0.015, 0.35 * gridStepAng);
-    const nSteps = Math.max(6, Math.round((rHi - rLo) / dr));
+    const dr = Math.max(0.012, 0.3 * gridStepAng);
+    const nSteps = Math.max(8, Math.round((rHi - rLo) / dr));
     const radii = new Float64Array(nSteps + 1);
     const profile = new Float64Array(nSteps + 1);
 
@@ -166,20 +237,19 @@ export function detectRadialCoreRadiiAng(
       const r = rLo + (s / nSteps) * (rHi - rLo);
       radii[s] = r;
       let avg = 0;
-      for (let d = 0; d < 6; d += 1) {
-        avg += sampleCubeTrilinear(
+      for (let d = 0; d < rays.length; d += 1) {
+        avg += rays[d][3] * sampleCubeTrilinear(
           cube,
           a.x + r * rays[d][0],
           a.y + r * rays[d][1],
           a.z + r * rays[d][2],
+          inv,
         );
       }
-      profile[s] = avg / 6;
+      profile[s] = avg;
     }
 
     let bestR = physR;
-    // Prioritize the outermost core–valence radial valley (for Period 3+ atoms with
-    // multiple core shells, inner core–core troughs can be deeper than the outer core–valence minimum).
     for (let s = nSteps - 1; s >= 1; s -= 1) {
       const v = profile[s];
       if (v < profile[s - 1] - 1e-4 && v <= profile[s + 1] && v < 0.72) {
@@ -191,7 +261,12 @@ export function detectRadialCoreRadiiAng(
   });
 }
 
-export function buildBondSegments(atoms: Atom[], minCoreR = 0, customCoreRadii?: readonly number[]): {
+export function buildBondSegments(
+  atoms: Atom[],
+  minCoreR = 0,
+  customCoreRadii?: readonly number[],
+  includeExtendedBridges = false,
+): {
   atomInfo: Array<{ x: number; y: number; z: number; zNum: number; zEff: number; coreR: number; coreR2: number }>;
   bonds: SimpleBondSegment[];
 } {
@@ -215,8 +290,9 @@ export function buildBondSegments(atoms: Atom[], minCoreR = 0, customCoreRadii?:
       const vy = atoms[j].y - atoms[i].y;
       const vz = atoms[j].z - atoms[i].z;
       const d2 = vx * vx + vy * vy + vz * vz;
-      const maxD = (covRadii[i] + covRadii[j]) * 1.24;
-      if (d2 > 0.16 && d2 <= maxD * maxD) {
+      const stdMaxD = (covRadii[i] + covRadii[j]) * 1.24;
+      const extMaxD = includeExtendedBridges ? (covRadii[i] + covRadii[j]) * 1.80 : stdMaxD;
+      if (d2 > 0.16 && d2 <= extMaxD * extMaxD) {
         const len = Math.sqrt(d2);
         bonds.push({
           ax: atoms[i].x,
@@ -229,6 +305,9 @@ export function buildBondSegments(atoms: Atom[], minCoreR = 0, customCoreRadii?:
           invLen2: 1 / d2,
           aIsH: atomInfo[i].zNum === 1,
           bIsH: atomInfo[j].zNum === 1,
+          iIdx: i,
+          jIdx: j,
+          isExtended: d2 > stdMaxD * stdMaxD,
         });
       }
     }
@@ -242,6 +321,8 @@ function classifyPointSynaptic(
   pz: number,
   atomInfo: Array<{ x: number; y: number; z: number; zNum: number; coreR2: number }>,
   bonds: SimpleBondSegment[],
+  cube?: Pick<CubeVolume, 'nx' | 'ny' | 'nz' | 'origin' | 'ax' | 'ay' | 'az' | 'data'>,
+  invAxes?: InvertedGridAxes,
 ): number {
   for (let i = 0; i < atomInfo.length; i += 1) {
     const a = atomInfo[i];
@@ -260,6 +341,26 @@ function classifyPointSynaptic(
     const ry = py - seg.ay;
     const rz = pz - seg.az;
     const t = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
+    if (seg.isExtended) {
+      // Stretched covalent / transition-state bridge (1.24 < d/(rA+rB) <= 1.80):
+      // require genuine interatomic attractor placement (never atomic/lone-pair ends)
+      // plus sustained localization along the interatomic segment.
+      if (t < 0.22 || t > 0.78) continue;
+      const qx = rx - t * seg.vx;
+      const qy = ry - t * seg.vy;
+      const qz = rz - t * seg.vz;
+      const maxExtPerp = Math.min(0.52, Math.max(0.36, 0.30 * seg.len));
+      if (qx * qx + qy * qy + qz * qz > maxExtPerp * maxExtPerp) continue;
+      if (cube) {
+        const etaPeak = sampleCubeTrilinear(cube, px, py, pz, invAxes);
+        if (etaPeak < 0.35) continue;
+        const e1 = sampleCubeTrilinear(cube, seg.ax + 0.30 * seg.vx, seg.ay + 0.30 * seg.vy, seg.az + 0.30 * seg.vz, invAxes);
+        const e2 = sampleCubeTrilinear(cube, seg.ax + 0.50 * seg.vx, seg.ay + 0.50 * seg.vy, seg.az + 0.50 * seg.vz, invAxes);
+        const e3 = sampleCubeTrilinear(cube, seg.ax + 0.70 * seg.vx, seg.ay + 0.70 * seg.vy, seg.az + 0.70 * seg.vz, invAxes);
+        if (Math.min(e1, e2, e3) < Math.max(0.22, 0.42 * etaPeak)) continue;
+      }
+      return ELF_BASIN_BOND;
+    }
     const hasH = seg.aIsH || seg.bIsH;
     const tMin = seg.aIsH ? -0.65 : hasH ? 0.15 : 0.2;
     const tMax = seg.bIsH ? 1.65 : hasH ? 0.85 : 0.8;
@@ -268,8 +369,6 @@ function classifyPointSynaptic(
     const qy = ry - t * seg.vy;
     const qz = rz - t * seg.vz;
     const perp2 = qx * qx + qy * qy + qz * qz;
-    // Tighter perpendicular cylinder for heavy-heavy bonds prevents polar/hypervalent lone pairs
-    // (e.g. equatorial V(Cl) in ClF3 or F lone-pair shells in SF6) from misclassifying as bond attractors.
     const maxPerp = hasH ? 0.92 : Math.min(0.68, Math.max(0.45, 0.4 * seg.len));
     if (perp2 <= maxPerp * maxPerp) {
       return ELF_BASIN_BOND;
@@ -349,13 +448,17 @@ function buildSynapticLabel(
   atoms: Atom[],
   bonds: SimpleBondSegment[],
   atomPairs: Array<[number, number]>,
+  explicitAtomIdx?: number,
 ): string {
   const atomTag = (idx: number) => `${atoms[idx].element}${idx + 1}`;
-  if (kind === 'core' || kind === 'lone') {
+  if (kind === 'core') {
+    if (explicitAtomIdx !== undefined && explicitAtomIdx >= 0 && explicitAtomIdx < atoms.length) {
+      return `C(${atomTag(explicitAtomIdx)})`;
+    }
     let bestA = 0;
     let bestD2 = Infinity;
     for (let a = 0; a < atoms.length; a += 1) {
-      if (getElement(atoms[a].element).z <= 1) continue;
+      if (getElement(atoms[a].element).z <= 2) continue;
       const dx = pos[0] - atoms[a].x;
       const dy = pos[1] - atoms[a].y;
       const dz = pos[2] - atoms[a].z;
@@ -365,10 +468,53 @@ function buildSynapticLabel(
         bestA = a;
       }
     }
-    return kind === 'core' ? `C(${atomTag(bestA)})` : `V(${atomTag(bestA)})`;
+    return `C(${atomTag(bestA)})`;
   }
 
-  // Disynaptic bond basin: find closest bond segment
+  if (kind === 'lone') {
+    // Exclude only H atoms that are covalently bonded to a heavy atom so lone pairs on X
+    // never mislabel as V(H), while unbonded H radicals / H- hydrides label accurately as V(Hi).
+    const bondedH = new Set<number>();
+    for (let b = 0; b < bonds.length; b += 1) {
+      const seg = bonds[b];
+      if (seg.isExtended) continue;
+      const i = seg.iIdx;
+      const j = seg.jIdx;
+      if (i !== undefined && j !== undefined) {
+        if (seg.aIsH && !seg.bIsH) bondedH.add(i);
+        if (seg.bIsH && !seg.aIsH) bondedH.add(j);
+      }
+    }
+    let bestA = -1;
+    let bestD2 = Infinity;
+    for (let a = 0; a < atoms.length; a += 1) {
+      if (bondedH.has(a)) continue;
+      const dx = pos[0] - atoms[a].x;
+      const dy = pos[1] - atoms[a].y;
+      const dz = pos[2] - atoms[a].z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestA = a;
+      }
+    }
+    if (bestA < 0) {
+      bestA = 0;
+      for (let a = 0; a < atoms.length; a += 1) {
+        const dx = pos[0] - atoms[a].x;
+        const dy = pos[1] - atoms[a].y;
+        const dz = pos[2] - atoms[a].z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestA = a;
+        }
+      }
+    }
+    return `V(${atomTag(bestA)})`;
+  }
+
+  // Disynaptic bond basin: find closest bond/bridge segment (prefer standard covalent unless peak sits inside an extended bridge)
   let bestB = -1;
   let bestDist2 = Infinity;
   for (let b = 0; b < bonds.length; b += 1) {
@@ -377,6 +523,7 @@ function buildSynapticLabel(
     const ry = pos[1] - seg.ay;
     const rz = pos[2] - seg.az;
     const tRaw = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
+    if (seg.isExtended && (tRaw < 0.15 || tRaw > 0.85)) continue;
     const t = Math.max(0, Math.min(1, tRaw));
     const qx = rx - t * seg.vx;
     const qy = ry - t * seg.vy;
@@ -405,6 +552,9 @@ export function buildIndividualElfBasins(
   densityData: Float32Array,
   rootIds?: Int32Array,
   tieWeights?: ElfBasinTieWeights,
+  coreOwners?: Int16Array,
+  exactCoreElectronsByAtom?: Float64Array,
+  coreRadii?: readonly number[],
 ): ElfIndividualBasin[] {
   const { nx, ny, nz, origin, ax, ay, az, data } = cube;
   const strideX = ny * nz;
@@ -412,19 +562,8 @@ export function buildIndividualElfBasins(
   const dV_bohr3 = cubeVoxelVolumeBohr3(cube);
   const dV_ang3 = dV_bohr3 * (BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM * BOHR_TO_ANGSTROM);
 
-  const { bonds } = buildBondSegments(atoms);
-  const covRadii = atoms.map((a) => getElement(a.element).covalentRadius);
-  const atomPairs: Array<[number, number]> = [];
-  for (let i = 0; i < atoms.length; i += 1) {
-    for (let j = i + 1; j < atoms.length; j += 1) {
-      const dx = atoms[j].x - atoms[i].x;
-      const dy = atoms[j].y - atoms[i].y;
-      const dz = atoms[j].z - atoms[i].z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      const maxD = (covRadii[i] + covRadii[j]) * 1.24;
-      if (d2 > 0.16 && d2 <= maxD * maxD) atomPairs.push([i, j]);
-    }
-  }
+  const { bonds } = buildBondSegments(atoms, 0, coreRadii, true);
+  const atomPairs: Array<[number, number]> = bonds.map((b) => [b.iIdx ?? 0, b.jIdx ?? 0]);
 
   type Acc = {
     kind: 'core' | 'lone' | 'bond';
@@ -433,8 +572,32 @@ export function buildIndividualElfBasins(
     totalVoxels: number;
     peakElf: number;
     peakPos: Vec3;
+    coreAtomIdx?: number;
   };
   const map = new Map<string, Acc>();
+  const invAxes = invertGridAxes(cube);
+
+  // Seed physical heavy-atom core basins even when 0 discrete grid vertices fall inside R_core
+  // on coarse/even meshes, preventing core electron loss or cross-atom core teleportation.
+  if (coreRadii) {
+    for (let ai = 0; ai < atoms.length; ai += 1) {
+      const rCore = coreRadii[ai] ?? 0;
+      if (rCore <= 0) continue;
+      const nucElf = sampleCubeTrilinear(cube, atoms[ai].x, atoms[ai].y, atoms[ai].z, invAxes);
+      const exactE = exactCoreElectronsByAtom ? exactCoreElectronsByAtom[ai] : 0;
+      if (nucElf >= 0.03 || exactE > 1e-4) {
+        map.set(`core:atom:${ai}`, {
+          kind: 'core',
+          electrons: 0,
+          voxels: 0,
+          totalVoxels: 0,
+          peakElf: Math.max(0.95, nucElf),
+          peakPos: [atoms[ai].x, atoms[ai].y, atoms[ai].z],
+          coreAtomIdx: ai,
+        });
+      }
+    }
+  }
 
   for (let ix = 0; ix < nx; ix += 1) {
     const bx = origin[0] + ix * ax[0];
@@ -481,16 +644,21 @@ export function buildIndividualElfBasins(
 
         let key = '';
         let kind: 'core' | 'lone' | 'bond' = 'bond';
+        let coreAtomIdx: number | undefined;
         if (code === ELF_BASIN_CORE) {
           kind = 'core';
+          const ownedAtom = coreOwners && coreOwners[idx] >= 0 ? coreOwners[idx] : -1;
           const rid = rootIds && rootIds[idx] >= 0 ? rootIds[idx] : -1;
-          if (rid >= 0) {
+          if (ownedAtom >= 0) {
+            key = `core:atom:${ownedAtom}`;
+            coreAtomIdx = ownedAtom;
+          } else if (rid >= 0) {
             key = `core:root:${rid}`;
           } else {
             let bestA = 0;
             let bestD2 = Infinity;
             for (let a = 0; a < atoms.length; a += 1) {
-              if (getElement(atoms[a].element).z <= 1) continue;
+              if (getElement(atoms[a].element).z <= 2) continue;
               const dx = px - atoms[a].x;
               const dy = py - atoms[a].y;
               const dz = pz - atoms[a].z;
@@ -500,7 +668,8 @@ export function buildIndividualElfBasins(
                 bestA = a;
               }
             }
-            key = `core:${bestA}`;
+            key = `core:atom:${bestA}`;
+            coreAtomIdx = bestA;
           }
         } else {
           kind = code === ELF_BASIN_LONE ? 'lone' : 'bond';
@@ -510,7 +679,7 @@ export function buildIndividualElfBasins(
 
         let acc = map.get(key);
         if (!acc) {
-          acc = { kind, electrons: 0, voxels: 0, totalVoxels: 0, peakElf: -1, peakPos: [px, py, pz] };
+          acc = { kind, electrons: 0, voxels: 0, totalVoxels: 0, peakElf: -1, peakPos: [px, py, pz], coreAtomIdx };
           map.set(key, acc);
         }
         if (rho > 0) acc.electrons += rho * dV_bohr3;
@@ -524,16 +693,32 @@ export function buildIndividualElfBasins(
     }
   }
 
+  // Override discrete core electron sums with exact analytical multi-center core quadrature when provided
+  if (exactCoreElectronsByAtom) {
+    for (let ai = 0; ai < exactCoreElectronsByAtom.length; ai += 1) {
+      const acc = map.get(`core:atom:${ai}`);
+      if (acc) {
+        acc.electrons = exactCoreElectronsByAtom[ai];
+        if (acc.totalVoxels === 0 && coreRadii && coreRadii[ai] > 0) {
+          const sphVol = (4 / 3) * Math.PI * Math.pow(coreRadii[ai], 3);
+          acc.totalVoxels = sphVol / Math.max(1e-9, dV_ang3);
+          acc.voxels = acc.totalVoxels;
+        }
+      }
+    }
+  }
+
   const kept: Array<[string, Acc]> = [];
   const dropped: Array<[string, Acc]> = [];
   for (const entry of map.entries()) {
     const [, acc] = entry;
-    if (acc.electrons >= 0.08 || acc.peakElf >= 0.65) kept.push(entry);
+    if (acc.kind === 'core' || acc.electrons >= 0.08 || acc.peakElf >= 0.65) kept.push(entry);
     else dropped.push(entry);
   }
 
   // Fold negligible sub-threshold fragments into the nearest kept basin of the same class
-  // so sum(summary.basins.electrons) remains coherent with class totals in integrateElfBasinPopulations.
+  // (or nearest kept valence basin if no basin of the exact same class exists)
+  // so sum(summary.basins.electrons) matches assignedElectrons to machine precision.
   for (const [, dAcc] of dropped) {
     let bestTarget: Acc | null = null;
     let bestD2 = Infinity;
@@ -546,6 +731,19 @@ export function buildIndividualElfBasins(
       if (d2 < bestD2) {
         bestD2 = d2;
         bestTarget = kAcc;
+      }
+    }
+    if (!bestTarget) {
+      for (const [, kAcc] of kept) {
+        if (kAcc.kind === 'core') continue;
+        const dx = dAcc.peakPos[0] - kAcc.peakPos[0];
+        const dy = dAcc.peakPos[1] - kAcc.peakPos[1];
+        const dz = dAcc.peakPos[2] - kAcc.peakPos[2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestTarget = kAcc;
+        }
       }
     }
     if (bestTarget) {
@@ -563,7 +761,7 @@ export function buildIndividualElfBasins(
   });
 
   for (const [, acc] of sorted) {
-    const label = buildSynapticLabel(acc.kind, acc.peakPos, atoms, bonds, atomPairs);
+    const label = buildSynapticLabel(acc.kind, acc.peakPos, atoms, bonds, atomPairs, acc.coreAtomIdx);
     results.push({
       id: results.length + 1,
       kind: acc.kind,
@@ -601,6 +799,7 @@ export function classifyElfBasinsWithCounts(
   counts: { core: number; lone: number; bond: number };
   roots: Int32Array;
   coreRadii: number[];
+  coreOwners: Int16Array;
   tieWeights?: ElfBasinTieWeights;
 } {
   const useFractionalCoords = options?.useFractionalCoords ?? true;
@@ -610,22 +809,27 @@ export function classifyElfBasinsWithCounts(
   const out = new Uint8Array(total);
   const emptyRoots = new Int32Array(total);
   emptyRoots.fill(-1);
+  const coreOwners = new Int16Array(total);
+  coreOwners.fill(-1);
   if (total === 0) {
-    return { basins: out, counts: { core: 0, lone: 0, bond: 0 }, roots: emptyRoots, coreRadii: [] };
+    return {
+      basins: out,
+      counts: { core: 0, lone: 0, bond: 0 },
+      roots: emptyRoots,
+      coreRadii: [],
+      coreOwners,
+    };
   }
   const gridStepAng = Math.min(
     Math.hypot(ax[0], ax[1], ax[2]),
     Math.hypot(ay[0], ay[1], ay[2]),
     Math.hypot(az[0], az[1], az[2]),
   );
+  const invAxes = invertGridAxes(cube);
   const coreRadii = customCoreRadii
     ? [...customCoreRadii]
     : detectRadialCoreRadiiAng(atoms, cube, gridStepAng);
-  const { atomInfo, bonds } = buildBondSegments(atoms, 0.55 * gridStepAng, coreRadii);
-  let coreAtomCount = 0;
-  for (let i = 0; i < atomInfo.length; i += 1) {
-    if (atomInfo[i].coreR2 > 0) coreAtomCount += 1;
-  }
+  const { atomInfo, bonds } = buildBondSegments(atoms, 0.55 * gridStepAng, coreRadii, true);
 
   const nbDx: number[] = [];
   const nbDy: number[] = [];
@@ -670,25 +874,41 @@ export function classifyElfBasinsWithCounts(
         const px = cx + iz * az[0];
         const py = cy + iz * az[1];
         const pz = cz + iz * az[2];
+        let bestCoreAtom = -1;
+        let bestNormD2 = Infinity;
         for (let ai = 0; ai < atomInfo.length; ai += 1) {
           const a = atomInfo[ai];
           if (a.coreR2 <= 0) continue;
           const dx = px - a.x;
           const dy = py - a.y;
           const dz = pz - a.z;
-          if (dx * dx + dy * dy + dz * dz <= a.coreR2) {
-            isCoreVoxel[idx] = 1;
-            out[idx] = ELF_BASIN_CORE;
-            atomHasCoreVoxel[ai] = 1;
-            break;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 <= a.coreR2) {
+            const normD2 = d2 / a.coreR2;
+            if (normD2 < bestNormD2) {
+              bestNormD2 = normD2;
+              bestCoreAtom = ai;
+            }
           }
+        }
+        if (bestCoreAtom >= 0) {
+          isCoreVoxel[idx] = 1;
+          coreOwners[idx] = bestCoreAtom;
+          out[idx] = ELF_BASIN_CORE;
+          atomHasCoreVoxel[bestCoreAtom] = 1;
         }
       }
     }
   }
-  coreAtomCount = 0;
+  let coreAtomCount = 0;
   for (let ai = 0; ai < atomInfo.length; ai += 1) {
-    if (atomHasCoreVoxel[ai]) coreAtomCount += 1;
+    if (atomHasCoreVoxel[ai]) {
+      coreAtomCount += 1;
+    } else if (atomInfo[ai].coreR2 > 0) {
+      // Preserve heavy-atom core count even when 0 discrete grid nodes hit R_core on coarse/even grids
+      const nucElf = sampleCubeTrilinear(cube, atomInfo[ai].x, atomInfo[ai].y, atomInfo[ai].z, invAxes);
+      if (nucElf >= 0.03) coreAtomCount += 1;
+    }
   }
 
   const parent = new Int32Array(total);
@@ -754,7 +974,7 @@ export function classifyElfBasinsWithCounts(
       const px = origin[0] + rix * ax[0] + riy * ay[0] + riz * az[0];
       const py = origin[1] + rix * ax[1] + riy * ay[1] + riz * az[1];
       const pz = origin[2] + rix * ax[2] + riy * ay[2] + riz * az[2];
-      cls = classifyPointSynaptic(px, py, pz, atomInfo, bonds);
+      cls = classifyPointSynaptic(px, py, pz, atomInfo, bonds, cube, invAxes);
       attractorClass.set(root, cls);
     }
     out[idx] = cls;
@@ -821,7 +1041,9 @@ export function classifyElfBasinsWithCounts(
         const rx = pos[0] - seg.ax;
         const ry = pos[1] - seg.ay;
         const rz = pos[2] - seg.az;
-        const t = Math.max(0, Math.min(1, (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2));
+        const tRaw = (rx * seg.vx + ry * seg.vy + rz * seg.vz) * seg.invLen2;
+        if (seg.isExtended && (tRaw < 0.15 || tRaw > 0.85)) continue;
+        const t = Math.max(0, Math.min(1, tRaw));
         const qx = rx - t * seg.vx;
         const qy = ry - t * seg.vy;
         const qz = rz - t * seg.vz;
@@ -891,8 +1113,6 @@ export function classifyElfBasinsWithCounts(
       attractorClass.get(u1) === ELF_BASIN_LONE &&
       attractorClass.get(u2) === ELF_BASIN_LONE;
 
-    // Well-separated lone-pair attractors on the same heavy atom (e.g. H2O V(O1)
-    // ~1.0 A apart with Δη ≈ 0.019) are genuine topological domains, not grid jitter.
     const sameOwnerFarTol = bothLone ? 0.012 : 0.045;
     const shouldMerge = sameOwner
       ? saddle >= minPeak - sameOwnerFarTol || (d2 <= mergeDist2 && saddle >= minPeak - 0.09)
@@ -913,9 +1133,6 @@ export function classifyElfBasinsWithCounts(
     mergedRoots.add(canon);
   }
 
-  // Build merged valence attractor centroids (averages even-grid symmetric split peaks,
-  // while preserving the highest-ELF canonical peak for toroidal/ring basins whose
-  // geometric centroid falls into an empty/low-ELF hole on the symmetry axis).
   const mergedValenceRoots: Array<{
     root: number;
     cls: number;
@@ -926,7 +1143,7 @@ export function classifyElfBasinsWithCounts(
   const rootMembers = new Map<number, Array<{ root: number; pos: [number, number, number] }>>();
   for (const [origRoot] of attractorClass.entries()) {
     const canon = findUf(origRoot);
-    if (data[canon] < 0.5) continue;
+    if (data[canon] < 0.35) continue;
     const cls = attractorClass.get(canon);
     if (cls !== ELF_BASIN_LONE && cls !== ELF_BASIN_BOND) continue;
     const pos = rootPos.get(origRoot)!;
@@ -934,16 +1151,7 @@ export function classifyElfBasinsWithCounts(
     if (list) list.push({ root: origRoot, pos });
     else rootMembers.set(canon, [{ root: origRoot, pos }]);
   }
-  const isOrthoForCentroid =
-    Math.abs(ax[1]) < 1e-6 &&
-    Math.abs(ax[2]) < 1e-6 &&
-    Math.abs(ay[0]) < 1e-6 &&
-    Math.abs(ay[2]) < 1e-6 &&
-    Math.abs(az[0]) < 1e-6 &&
-    Math.abs(az[1]) < 1e-6 &&
-    Math.abs(ax[0]) > 1e-9 &&
-    Math.abs(ay[1]) > 1e-9 &&
-    Math.abs(az[2]) > 1e-9;
+
   for (const [root, members] of rootMembers.entries()) {
     let sx = 0, sy = 0, sz = 0;
     for (const m of members) {
@@ -955,66 +1163,99 @@ export function classifyElfBasinsWithCounts(
     let cx = sx * inv;
     let cy = sy * inv;
     let cz = sz * inv;
-    if (members.length > 1 && isOrthoForCentroid) {
-      const ixC = Math.round((cx - origin[0]) / ax[0]);
-      const iyC = Math.round((cy - origin[1]) / ay[1]);
-      const izC = Math.round((cz - origin[2]) / az[2]);
-      if (ixC >= 0 && ixC < nx && iyC >= 0 && iyC < ny && izC >= 0 && izC < nz) {
-        const centroidElf = data[ixC * strideX + iyC * strideY + izC];
-        if (centroidElf < data[root] - 0.08) {
-          const canonPos = rootPos.get(root)!;
-          cx = canonPos[0];
-          cy = canonPos[1];
-          cz = canonPos[2];
+    if (members.length > 1 && invAxes.valid) {
+      const centroidElf = sampleCubeTrilinear(cube, cx, cy, cz, invAxes);
+      if (centroidElf < data[root] - 0.08) {
+        const canonPos = rootPos.get(root)!;
+        cx = canonPos[0];
+        cy = canonPos[1];
+        cz = canonPos[2];
+      }
+    }
+
+    // Polish merged discrete peak to its true continuous sub-voxel critical point (∇η = 0)
+    // so even-grid off-plane lattice shifts (e.g. H2O N=28 y=-0.13 Å) vanish before RK4 capture.
+    if (invAxes.valid && nx >= 4 && ny >= 4 && nz >= 4) {
+      const baseX = cx;
+      const baseY = cy;
+      const baseZ = cz;
+      const maxDrift2 = Math.pow(1.15 * gridStepAng, 2);
+      const pEps = 0.2 * gridStepAng;
+      const inv2PEps = 1 / (2 * pEps);
+      let pStep = 0.22 * gridStepAng;
+      let curVal = sampleCubeTrilinear(cube, cx, cy, cz, invAxes);
+      for (let ps = 0; ps < 14; ps += 1) {
+        const gx = (sampleCubeTrilinear(cube, cx + pEps, cy, cz, invAxes) - sampleCubeTrilinear(cube, cx - pEps, cy, cz, invAxes)) * inv2PEps;
+        const gy = (sampleCubeTrilinear(cube, cx, cy + pEps, cz, invAxes) - sampleCubeTrilinear(cube, cx, cy - pEps, cz, invAxes)) * inv2PEps;
+        const gz = (sampleCubeTrilinear(cube, cx, cy, cz + pEps, invAxes) - sampleCubeTrilinear(cube, cx, cy, cz - pEps, invAxes)) * inv2PEps;
+        const gl = Math.hypot(gx, gy, gz);
+        if (gl < 1e-5) break;
+        const nxP = cx + pStep * (gx / gl);
+        const nyP = cy + pStep * (gy / gl);
+        const nzP = cz + pStep * (gz / gl);
+        const drift2 = (nxP - baseX) ** 2 + (nyP - baseY) ** 2 + (nzP - baseZ) ** 2;
+        if (drift2 > maxDrift2) break;
+        const nVal = sampleCubeTrilinear(cube, nxP, nyP, nzP, invAxes);
+        if (nVal >= curVal - 1e-7) {
+          cx = nxP;
+          cy = nyP;
+          cz = nzP;
+          curVal = nVal;
+        } else {
+          pStep *= 0.5;
         }
       }
     }
+
+    const refinedCls = classifyPointSynaptic(cx, cy, cz, atomInfo, bonds, cube, invAxes);
+    const finalCls = refinedCls === ELF_BASIN_CORE ? attractorClass.get(root)! : refinedCls;
+    attractorClass.set(root, finalCls);
+
     mergedValenceRoots.push({
       root,
-      cls: attractorClass.get(root)!,
+      cls: finalCls,
       x: cx,
       y: cy,
       z: cz,
     });
   }
 
-  // Refine discrete 26-neighbor watershed assignments using trilinear RK4 gradient ascent
-  // on orthogonal grids. Eliminates grid-aligned tie-break bias (e.g. CH4 Td (100) planes)
-  // while keeping fast watershed attractor discovery and union-find saddle merging.
-  const isOrthoGrid =
-    Math.abs(ax[1]) < 1e-6 &&
-    Math.abs(ax[2]) < 1e-6 &&
-    Math.abs(ay[0]) < 1e-6 &&
-    Math.abs(ay[2]) < 1e-6 &&
-    Math.abs(az[0]) < 1e-6 &&
-    Math.abs(az[1]) < 1e-6;
-
+  // Continuous RK4 gradient-ascent refinement supporting both orthogonal and general invertible
+  // non-orthogonal grids, full boundary coverage (0..n-1), adaptive ridge step-halving,
+  // core-sphere inward-trajectory capture (preventing core-to-lone-pair hijacking),
+  // and unstable-manifold saddle continuation.
   let tieWeights: ElfBasinTieWeights | undefined;
 
-  if (isOrthoGrid && mergedValenceRoots.length >= 2 && nx >= 4 && ny >= 4 && nz >= 4) {
-    // Note: fractional-index RK4 below assumes an orthogonal, uniformly spaced grid.
-    // Non-Cartesian axis vectors would require an explicit fractional <-> physical transform.
+  if (invAxes.valid && mergedValenceRoots.length >= 2 && nx >= 4 && ny >= 4 && nz >= 4) {
     const ox = origin[0];
     const oy = origin[1];
     const oz = origin[2];
-    const dxG = ax[0];
-    const dyG = ay[1];
-    const dzG = az[2];
-    const invDx = 1 / dxG;
-    const invDy = 1 / dyG;
-    const invDz = 1 / dzG;
     const nxM = nx - 1.0001;
     const nyM = ny - 1.0001;
     const nzM = nz - 1.0001;
-    const step = 0.45 * gridStepAng;
-    const eps = 0.25 * gridStepAng;
-    const inv2Eps = 1 / (2 * eps);
-    const epsFx = eps * invDx;
-    const epsFy = eps * invDy;
-    const epsFz = eps * invDz;
-    const stepFx = step * invDx;
-    const stepFy = step * invDy;
-    const stepFz = step * invDz;
+    const step = 0.42 * gridStepAng;
+    const epsFrac = 0.25;
+    const inv2EpsFrac = 1 / (2 * epsFrac);
+    const epsWorld = 0.25 * gridStepAng;
+    const inv2EpsWorld = 1 / (2 * epsWorld);
+
+    // Core centers for smooth radial zero-flux projection (g·r_hat >= 0 inside 1.35*R_core)
+    // so unresolved nuclear 1s spikes (η≈1) on coarse grids never bleed radially inward across [0, h]
+    // without introducing a discrete grid-parity-dependent isCoreVoxel=0 step cliff.
+    const activeCores: Array<{ x: number; y: number; z: number; zoneR2: number; coreR2: number }> = [];
+    for (let ai = 0; ai < atomInfo.length; ai += 1) {
+      const a = atomInfo[ai];
+      if (a.coreR2 <= 0) continue;
+      activeCores.push({
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        zoneR2: a.coreR2 * 1.85,
+        coreR2: a.coreR2,
+      });
+    }
+    const nCores = activeCores.length;
+
     const nAtt = mergedValenceRoots.length;
     const attR = new Int32Array(nAtt);
     const attC = new Uint8Array(nAtt);
@@ -1027,15 +1268,19 @@ export function classifyElfBasinsWithCounts(
     const attCapR2 = new Float64Array(nAtt);
     const attD2Buf = new Float64Array(nAtt);
     const tieMap: ElfBasinTieWeights = new Map();
+
     for (let ai = 0; ai < nAtt; ai += 1) {
       attR[ai] = mergedValenceRoots[ai].root;
       attC[ai] = mergedValenceRoots[ai].cls;
       attX[ai] = mergedValenceRoots[ai].x;
       attY[ai] = mergedValenceRoots[ai].y;
       attZ[ai] = mergedValenceRoots[ai].z;
-      attFx[ai] = (attX[ai] - ox) * invDx;
-      attFy[ai] = (attY[ai] - oy) * invDy;
-      attFz[ai] = (attZ[ai] - oz) * invDz;
+      const rdx = attX[ai] - ox;
+      const rdy = attY[ai] - oy;
+      const rdz = attZ[ai] - oz;
+      attFx[ai] = invAxes.i00 * rdx + invAxes.i01 * rdy + invAxes.i02 * rdz;
+      attFy[ai] = invAxes.i10 * rdx + invAxes.i11 * rdy + invAxes.i12 * rdz;
+      attFz[ai] = invAxes.i20 * rdx + invAxes.i21 * rdy + invAxes.i22 * rdz;
     }
     for (let ai = 0; ai < nAtt; ai += 1) {
       let minD2 = Infinity;
@@ -1078,114 +1323,224 @@ export function classifyElfBasinsWithCounts(
       return c0 + (c1 - c0) * tz;
     };
 
-    const sampleEta = (px: number, py: number, pz: number): number =>
-      sampleEtaFrac((px - ox) * invDx, (py - oy) * invDy, (pz - oz) * invDz);
+    const sampleEtaWorld = (px: number, py: number, pz: number): number => {
+      const rdx = px - ox;
+      const rdy = py - oy;
+      const rdz = pz - oz;
+      return sampleEtaFrac(
+        invAxes.i00 * rdx + invAxes.i01 * rdy + invAxes.i02 * rdz,
+        invAxes.i10 * rdx + invAxes.i11 * rdy + invAxes.i12 * rdz,
+        invAxes.i20 * rdx + invAxes.i21 * rdy + invAxes.i22 * rdz,
+      );
+    };
 
-    // Scale RK4 step budget with grid spacing so outer valence tails (>= 3.2 Å)
-    // converge reliably on both coarse and fine grids without premature stall.
-    const maxSteps = Math.max(36, Math.min(180, Math.ceil(3.2 / Math.max(1e-4, step))));
-    for (let ix = 1; ix < nx - 1; ix += 1) {
-      const baseX = ox + ix * dxG;
+    const isOrthoFast =
+      Math.abs(ax[1]) < 1e-6 &&
+      Math.abs(ax[2]) < 1e-6 &&
+      Math.abs(ay[0]) < 1e-6 &&
+      Math.abs(ay[2]) < 1e-6 &&
+      Math.abs(az[0]) < 1e-6 &&
+      Math.abs(az[1]) < 1e-6;
+
+    const projectOutInwardCore = (wx: number, wy: number, wz: number, gx: number, gy: number, gz: number): [number, number, number] => {
+      let rxG = gx;
+      let ryG = gy;
+      let rzG = gz;
+      for (let ci = 0; ci < nCores; ci += 1) {
+        const c = activeCores[ci];
+        const dx = wx - c.x;
+        const dy = wy - c.y;
+        const dz = wz - c.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > 1e-10 && d2 <= c.zoneR2) {
+          const invR = 1 / Math.sqrt(d2);
+          const rx = dx * invR;
+          const ry = dy * invR;
+          const rz = dz * invR;
+          const gRad = rxG * rx + ryG * ry + rzG * rz;
+          if (gRad < 0) {
+            rxG -= gRad * rx;
+            ryG -= gRad * ry;
+            rzG -= gRad * rz;
+            const gTan = Math.hypot(rxG, ryG, rzG);
+            const push = Math.max(1e-3, 0.22 * gTan);
+            rxG += push * rx;
+            ryG += push * ry;
+            rzG += push * rz;
+          }
+        }
+      }
+      return [rxG, ryG, rzG];
+    };
+
+    const fracUnitDir = (fx: number, fy: number, fz: number, outDir: Float64Array): number => {
+      const dfx = (sampleEtaFrac(fx + epsFrac, fy, fz) - sampleEtaFrac(fx - epsFrac, fy, fz)) * inv2EpsFrac;
+      const dfy = (sampleEtaFrac(fx, fy + epsFrac, fz) - sampleEtaFrac(fx, fy - epsFrac, fz)) * inv2EpsFrac;
+      const dfz = (sampleEtaFrac(fx, fy, fz + epsFrac) - sampleEtaFrac(fx, fy, fz - epsFrac)) * inv2EpsFrac;
+      let gx: number;
+      let gy: number;
+      let gz: number;
+      if (isOrthoFast) {
+        gx = dfx * invAxes.i00;
+        gy = dfy * invAxes.i11;
+        gz = dfz * invAxes.i22;
+      } else {
+        gx = invAxes.i00 * dfx + invAxes.i10 * dfy + invAxes.i20 * dfz;
+        gy = invAxes.i01 * dfx + invAxes.i11 * dfy + invAxes.i21 * dfz;
+        gz = invAxes.i02 * dfx + invAxes.i12 * dfy + invAxes.i22 * dfz;
+      }
+      if (nCores > 0) {
+        const wx = ox + fx * ax[0] + fy * ay[0] + fz * az[0];
+        const wy = oy + fx * ax[1] + fy * ay[1] + fz * az[1];
+        const wz = oz + fx * ax[2] + fy * ay[2] + fz * az[2];
+        [gx, gy, gz] = projectOutInwardCore(wx, wy, wz, gx, gy, gz);
+      }
+      const len = Math.hypot(gx, gy, gz);
+      if (len < 1e-12) {
+        outDir[0] = 0; outDir[1] = 0; outDir[2] = 0;
+        return 0;
+      }
+      const ux = gx / len;
+      const uy = gy / len;
+      const uz = gz / len;
+      if (isOrthoFast) {
+        outDir[0] = ux * invAxes.i00;
+        outDir[1] = uy * invAxes.i11;
+        outDir[2] = uz * invAxes.i22;
+      } else {
+        outDir[0] = invAxes.i00 * ux + invAxes.i01 * uy + invAxes.i02 * uz;
+        outDir[1] = invAxes.i10 * ux + invAxes.i11 * uy + invAxes.i12 * uz;
+        outDir[2] = invAxes.i20 * ux + invAxes.i21 * uy + invAxes.i22 * uz;
+      }
+      return len;
+    };
+
+    const dir1 = new Float64Array(3);
+    const dir2 = new Float64Array(3);
+    const dir3 = new Float64Array(3);
+    const dir4 = new Float64Array(3);
+
+    const maxSteps = Math.max(40, Math.min(180, Math.ceil(4.2 / Math.max(1e-4, step))));
+
+    const traceFromFrac = (
+      sfx: number,
+      sfy: number,
+      sfz: number,
+      budget: number,
+    ): { captured: number; endFx: number; endFy: number; endFz: number; endVal: number } => {
+      let fx = sfx;
+      let fy = sfy;
+      let fz = sfz;
+      let prev = sampleEtaFrac(fx, fy, fz);
+      let curStep = step;
+      let halvings = 0;
+      const maxHalvings = prev >= 0.22 ? 3 : 0;
+      const gradStop = prev >= 0.22 ? 1e-4 : 8e-4;
+
+      for (let s = 0; s < budget; s += 1) {
+        if (prev >= 0.75) {
+          const wx = ox + fx * ax[0] + fy * ay[0] + fz * az[0];
+          const wy = oy + fx * ax[1] + fy * ay[1] + fz * az[1];
+          const wz = oz + fx * ax[2] + fy * ay[2] + fz * az[2];
+          for (let ai = 0; ai < nAtt; ai += 1) {
+            const ddx = wx - attX[ai];
+            const ddy = wy - attY[ai];
+            const ddz = wz - attZ[ai];
+            if (ddx * ddx + ddy * ddy + ddz * ddz <= attCapR2[ai]) {
+              return { captured: ai, endFx: fx, endFy: fy, endFz: fz, endVal: prev };
+            }
+          }
+        }
+
+        const l1 = fracUnitDir(fx, fy, fz, dir1);
+        if (l1 < gradStop) break;
+
+        const fx2 = fx + 0.5 * curStep * dir1[0];
+        const fy2 = fy + 0.5 * curStep * dir1[1];
+        const fz2 = fz + 0.5 * curStep * dir1[2];
+        if (fracUnitDir(fx2, fy2, fz2, dir2) < 1e-12) {
+          dir2[0] = dir1[0]; dir2[1] = dir1[1]; dir2[2] = dir1[2];
+        }
+
+        const fx3 = fx + 0.5 * curStep * dir2[0];
+        const fy3 = fy + 0.5 * curStep * dir2[1];
+        const fz3 = fz + 0.5 * curStep * dir2[2];
+        if (fracUnitDir(fx3, fy3, fz3, dir3) < 1e-12) {
+          dir3[0] = dir2[0]; dir3[1] = dir2[1]; dir3[2] = dir2[2];
+        }
+
+        const fx4 = fx + curStep * dir3[0];
+        const fy4 = fy + curStep * dir3[1];
+        const fz4 = fz + curStep * dir3[2];
+        if (fracUnitDir(fx4, fy4, fz4, dir4) < 1e-12) {
+          dir4[0] = dir3[0]; dir4[1] = dir3[1]; dir4[2] = dir3[2];
+        }
+
+        const s6 = curStep / 6;
+        const nfx = Math.max(0, Math.min(nxM, fx + s6 * (dir1[0] + 2 * dir2[0] + 2 * dir3[0] + dir4[0])));
+        const nfy = Math.max(0, Math.min(nyM, fy + s6 * (dir1[1] + 2 * dir2[1] + 2 * dir3[1] + dir4[1])));
+        const nfz = Math.max(0, Math.min(nzM, fz + s6 * (dir1[2] + 2 * dir2[2] + 2 * dir3[2] + dir4[2])));
+        const vNext = sampleEtaFrac(nfx, nfy, nfz);
+        if (vNext < prev - 1e-6) {
+          if (halvings < maxHalvings) {
+            curStep *= 0.5;
+            halvings += 1;
+            continue;
+          }
+          break;
+        }
+        fx = nfx;
+        fy = nfy;
+        fz = nfz;
+        prev = vNext;
+      }
+      return { captured: -1, endFx: fx, endFy: fy, endFz: fz, endVal: prev };
+    };
+
+    for (let ix = 0; ix < nx; ix += 1) {
+      const bx = ox + ix * ax[0];
+      const by = oy + ix * ax[1];
+      const bz = oz + ix * ax[2];
       const offX = ix * strideX;
-      for (let iy = 1; iy < ny - 1; iy += 1) {
-        const baseY = oy + iy * dyG;
+      for (let iy = 0; iy < ny; iy += 1) {
+        const cxW = bx + iy * ay[0];
+        const cyW = by + iy * ay[1];
+        const czW = bz + iy * ay[2];
         const offXY = offX + iy * strideY;
-        for (let iz = 1; iz < nz - 1; iz += 1) {
+        for (let iz = 0; iz < nz; iz += 1) {
           const idx = offXY + iz;
           const v0 = data[idx];
           if (v0 < 0.03 || isCoreVoxel[idx]) continue;
           const curCls = out[idx];
           if (curCls !== ELF_BASIN_LONE && curCls !== ELF_BASIN_BOND) continue;
 
-          let prev = v0;
+          const startWx = cxW + iz * az[0];
+          const startWy = cyW + iz * az[1];
+          const startWz = czW + iz * az[2];
+
           let captured = -1;
           let endX = 0;
           let endY = 0;
           let endZ = 0;
-          let endFx = 0;
-          let endFy = 0;
-          let endFz = 0;
+          let prev = v0;
 
           if (useFractionalCoords) {
-            // Integrate directly in fractional grid-index coordinates (fx, fy, fz) so symmetric
-            // voxels never suffer origin+i*dx cancellation or Math.floor cell-boundary jumps.
-            let fx = ix;
-            let fy = iy;
-            let fz = iz;
-            for (let s = 0; s < maxSteps; s += 1) {
-              if (prev >= 0.8) {
-                for (let ai = 0; ai < nAtt; ai += 1) {
-                  const ddx = (fx - attFx[ai]) * dxG;
-                  const ddy = (fy - attFy[ai]) * dyG;
-                  const ddz = (fz - attFz[ai]) * dzG;
-                  if (ddx * ddx + ddy * ddy + ddz * ddz <= attCapR2[ai]) {
-                    captured = ai;
-                    break;
-                  }
-                }
-                if (captured >= 0) break;
-              }
-              const g1x = (sampleEtaFrac(fx + epsFx, fy, fz) - sampleEtaFrac(fx - epsFx, fy, fz)) * inv2Eps;
-              const g1y = (sampleEtaFrac(fx, fy + epsFy, fz) - sampleEtaFrac(fx, fy - epsFy, fz)) * inv2Eps;
-              const g1z = (sampleEtaFrac(fx, fy, fz + epsFz) - sampleEtaFrac(fx, fy, fz - epsFz)) * inv2Eps;
-              const l1 = Math.hypot(g1x, g1y, g1z);
-              if (l1 < 1e-3) break;
-              const d1x = g1x / l1;
-              const d1y = g1y / l1;
-              const d1z = g1z / l1;
-
-              const fx2 = fx + 0.5 * stepFx * d1x;
-              const fy2 = fy + 0.5 * stepFy * d1y;
-              const fz2 = fz + 0.5 * stepFz * d1z;
-              const g2x = (sampleEtaFrac(fx2 + epsFx, fy2, fz2) - sampleEtaFrac(fx2 - epsFx, fy2, fz2)) * inv2Eps;
-              const g2y = (sampleEtaFrac(fx2, fy2 + epsFy, fz2) - sampleEtaFrac(fx2, fy2 - epsFy, fz2)) * inv2Eps;
-              const g2z = (sampleEtaFrac(fx2, fy2, fz2 + epsFz) - sampleEtaFrac(fx2, fy2, fz2 - epsFz)) * inv2Eps;
-              const l2 = Math.hypot(g2x, g2y, g2z) || 1;
-              const d2x = g2x / l2;
-              const d2y = g2y / l2;
-              const d2z = g2z / l2;
-
-              const fx3 = fx + 0.5 * stepFx * d2x;
-              const fy3 = fy + 0.5 * stepFy * d2y;
-              const fz3 = fz + 0.5 * stepFz * d2z;
-              const g3x = (sampleEtaFrac(fx3 + epsFx, fy3, fz3) - sampleEtaFrac(fx3 - epsFx, fy3, fz3)) * inv2Eps;
-              const g3y = (sampleEtaFrac(fx3, fy3 + epsFy, fz3) - sampleEtaFrac(fx3, fy3 - epsFy, fz3)) * inv2Eps;
-              const g3z = (sampleEtaFrac(fx3, fy3, fz3 + epsFz) - sampleEtaFrac(fx3, fy3, fz3 - epsFz)) * inv2Eps;
-              const l3 = Math.hypot(g3x, g3y, g3z) || 1;
-              const d3x = g3x / l3;
-              const d3y = g3y / l3;
-              const d3z = g3z / l3;
-
-              const fx4 = fx + stepFx * d3x;
-              const fy4 = fy + stepFy * d3y;
-              const fz4 = fz + stepFz * d3z;
-              const g4x = (sampleEtaFrac(fx4 + epsFx, fy4, fz4) - sampleEtaFrac(fx4 - epsFx, fy4, fz4)) * inv2Eps;
-              const g4y = (sampleEtaFrac(fx4, fy4 + epsFy, fz4) - sampleEtaFrac(fx4, fy4 - epsFy, fz4)) * inv2Eps;
-              const g4z = (sampleEtaFrac(fx4, fy4, fz4 + epsFz) - sampleEtaFrac(fx4, fy4, fz4 - epsFz)) * inv2Eps;
-              const l4 = Math.hypot(g4x, g4y, g4z) || 1;
-              const d4x = g4x / l4;
-              const d4y = g4y / l4;
-              const d4z = g4z / l4;
-
-              const nfx = fx + (stepFx / 6) * (d1x + 2 * d2x + 2 * d3x + d4x);
-              const nfy = fy + (stepFy / 6) * (d1y + 2 * d2y + 2 * d3y + d4y);
-              const nfz = fz + (stepFz / 6) * (d1z + 2 * d2z + 2 * d3z + d4z);
-              const vNext = sampleEtaFrac(nfx, nfy, nfz);
-              if (vNext < prev - 1e-5) break;
-              fx = nfx;
-              fy = nfy;
-              fz = nfz;
-              prev = vNext;
-            }
-            endFx = fx;
-            endFy = fy;
-            endFz = fz;
+            const res = traceFromFrac(ix, iy, iz, maxSteps);
+            captured = res.captured;
+            prev = res.endVal;
+            endX = ox + res.endFx * ax[0] + res.endFy * ay[0] + res.endFz * az[0];
+            endY = oy + res.endFx * ax[1] + res.endFy * ay[1] + res.endFz * az[1];
+            endZ = oz + res.endFx * ax[2] + res.endFy * ay[2] + res.endFz * az[2];
           } else {
-            let x = baseX;
-            let y = baseY;
-            let z = oz + iz * dzG;
+            let x = startWx;
+            let y = startWy;
+            let z = startWz;
+            let curStep = step;
+            let halvings = 0;
+            const maxHalvings = v0 >= 0.22 ? 3 : 0;
+            const gradStop = v0 >= 0.22 ? 1e-4 : 8e-4;
             for (let s = 0; s < maxSteps; s += 1) {
-              if (prev >= 0.8) {
+              if (prev >= 0.75) {
                 for (let ai = 0; ai < nAtt; ai += 1) {
                   const ddx = x - attX[ai];
                   const ddy = y - attY[ai];
@@ -1197,53 +1552,60 @@ export function classifyElfBasinsWithCounts(
                 }
                 if (captured >= 0) break;
               }
-              const g1x = (sampleEta(x + eps, y, z) - sampleEta(x - eps, y, z)) * inv2Eps;
-              const g1y = (sampleEta(x, y + eps, z) - sampleEta(x, y - eps, z)) * inv2Eps;
-              const g1z = (sampleEta(x, y, z + eps) - sampleEta(x, y, z - eps)) * inv2Eps;
+              const g1x = (sampleEtaWorld(x + epsWorld, y, z) - sampleEtaWorld(x - epsWorld, y, z)) * inv2EpsWorld;
+              const g1y = (sampleEtaWorld(x, y + epsWorld, z) - sampleEtaWorld(x, y - epsWorld, z)) * inv2EpsWorld;
+              const g1z = (sampleEtaWorld(x, y, z + epsWorld) - sampleEtaWorld(x, y, z - epsWorld)) * inv2EpsWorld;
               const l1 = Math.hypot(g1x, g1y, g1z);
-              if (l1 < 1e-3) break;
+              if (l1 < gradStop) break;
               const d1x = g1x / l1;
               const d1y = g1y / l1;
               const d1z = g1z / l1;
 
-              const x2 = x + 0.5 * step * d1x;
-              const y2 = y + 0.5 * step * d1y;
-              const z2 = z + 0.5 * step * d1z;
-              const g2x = (sampleEta(x2 + eps, y2, z2) - sampleEta(x2 - eps, y2, z2)) * inv2Eps;
-              const g2y = (sampleEta(x2, y2 + eps, z2) - sampleEta(x2, y2 - eps, z2)) * inv2Eps;
-              const g2z = (sampleEta(x2, y2, z2 + eps) - sampleEta(x2, y2, z2 - eps)) * inv2Eps;
+              const x2 = x + 0.5 * curStep * d1x;
+              const y2 = y + 0.5 * curStep * d1y;
+              const z2 = z + 0.5 * curStep * d1z;
+              const g2x = (sampleEtaWorld(x2 + epsWorld, y2, z2) - sampleEtaWorld(x2 - epsWorld, y2, z2)) * inv2EpsWorld;
+              const g2y = (sampleEtaWorld(x2, y2 + epsWorld, z2) - sampleEtaWorld(x2, y2 - epsWorld, z2)) * inv2EpsWorld;
+              const g2z = (sampleEtaWorld(x2, y2, z2 + epsWorld) - sampleEtaWorld(x2, y2, z2 - epsWorld)) * inv2EpsWorld;
               const l2 = Math.hypot(g2x, g2y, g2z) || 1;
               const d2x = g2x / l2;
               const d2y = g2y / l2;
               const d2z = g2z / l2;
 
-              const x3 = x + 0.5 * step * d2x;
-              const y3 = y + 0.5 * step * d2y;
-              const z3 = z + 0.5 * step * d2z;
-              const g3x = (sampleEta(x3 + eps, y3, z3) - sampleEta(x3 - eps, y3, z3)) * inv2Eps;
-              const g3y = (sampleEta(x3, y3 + eps, z3) - sampleEta(x3, y3 - eps, z3)) * inv2Eps;
-              const g3z = (sampleEta(x3, y3, z3 + eps) - sampleEta(x3, y3, z3 - eps)) * inv2Eps;
+              const x3 = x + 0.5 * curStep * d2x;
+              const y3 = y + 0.5 * curStep * d2y;
+              const z3 = z + 0.5 * curStep * d2z;
+              const g3x = (sampleEtaWorld(x3 + epsWorld, y3, z3) - sampleEtaWorld(x3 - epsWorld, y3, z3)) * inv2EpsWorld;
+              const g3y = (sampleEtaWorld(x3, y3 + epsWorld, z3) - sampleEtaWorld(x3, y3 - epsWorld, z3)) * inv2EpsWorld;
+              const g3z = (sampleEtaWorld(x3, y3, z3 + epsWorld) - sampleEtaWorld(x3, y3, z3 - epsWorld)) * inv2EpsWorld;
               const l3 = Math.hypot(g3x, g3y, g3z) || 1;
               const d3x = g3x / l3;
               const d3y = g3y / l3;
               const d3z = g3z / l3;
 
-              const x4 = x + step * d3x;
-              const y4 = y + step * d3y;
-              const z4 = z + step * d3z;
-              const g4x = (sampleEta(x4 + eps, y4, z4) - sampleEta(x4 - eps, y4, z4)) * inv2Eps;
-              const g4y = (sampleEta(x4, y4 + eps, z4) - sampleEta(x4, y4 - eps, z4)) * inv2Eps;
-              const g4z = (sampleEta(x4, y4, z4 + eps) - sampleEta(x4, y4, z4 - eps)) * inv2Eps;
+              const x4 = x + curStep * d3x;
+              const y4 = y + curStep * d3y;
+              const z4 = z + curStep * d3z;
+              const g4x = (sampleEtaWorld(x4 + epsWorld, y4, z4) - sampleEtaWorld(x4 - epsWorld, y4, z4)) * inv2EpsWorld;
+              const g4y = (sampleEtaWorld(x4, y4 + epsWorld, z4) - sampleEtaWorld(x4, y4 - epsWorld, z4)) * inv2EpsWorld;
+              const g4z = (sampleEtaWorld(x4, y4, z4 + epsWorld) - sampleEtaWorld(x4, y4, z4 - epsWorld)) * inv2EpsWorld;
               const l4 = Math.hypot(g4x, g4y, g4z) || 1;
               const d4x = g4x / l4;
               const d4y = g4y / l4;
               const d4z = g4z / l4;
 
-              const nxPos = x + (step / 6) * (d1x + 2 * d2x + 2 * d3x + d4x);
-              const nyPos = y + (step / 6) * (d1y + 2 * d2y + 2 * d3y + d4y);
-              const nzPos = z + (step / 6) * (d1z + 2 * d2z + 2 * d3z + d4z);
-              const vNext = sampleEta(nxPos, nyPos, nzPos);
-              if (vNext < prev - 1e-5) break;
+              const nxPos = x + (curStep / 6) * (d1x + 2 * d2x + 2 * d3x + d4x);
+              const nyPos = y + (curStep / 6) * (d1y + 2 * d2y + 2 * d3y + d4y);
+              const nzPos = z + (curStep / 6) * (d1z + 2 * d2z + 2 * d3z + d4z);
+              const vNext = sampleEtaWorld(nxPos, nyPos, nzPos);
+              if (vNext < prev - 1e-6) {
+                if (halvings < maxHalvings) {
+                  curStep *= 0.5;
+                  halvings += 1;
+                  continue;
+                }
+                break;
+              }
               x = nxPos;
               y = nyPos;
               z = nzPos;
@@ -1261,9 +1623,9 @@ export function classifyElfBasinsWithCounts(
             let bestA = -1;
             let bestD2 = Infinity;
             for (let ai = 0; ai < nAtt; ai += 1) {
-              const ddx = useFractionalCoords ? (endFx - attFx[ai]) * dxG : endX - attX[ai];
-              const ddy = useFractionalCoords ? (endFy - attFy[ai]) * dyG : endY - attY[ai];
-              const ddz = useFractionalCoords ? (endFz - attFz[ai]) * dzG : endZ - attZ[ai];
+              const ddx = endX - attX[ai];
+              const ddy = endY - attY[ai];
+              const ddz = endZ - attZ[ai];
               const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
               attD2Buf[ai] = d2;
               if (d2 < bestD2) {
@@ -1274,8 +1636,6 @@ export function classifyElfBasinsWithCounts(
             if (bestA >= 0) {
               parent[idx] = attR[bestA];
               out[idx] = attC[bestA];
-              // Numerical tie-resolution policy on ambiguous saddle ridges (does not affect
-              // early attractor captures and preserves total electron count exactly).
               if (tieSplitEps > 0) {
                 let tieCount = 0;
                 const thresh = bestD2 + tieSplitEps;
@@ -1298,13 +1658,145 @@ export function classifyElfBasinsWithCounts(
         }
       }
     }
+    // Sub-voxel (3x3x3) density-weighted quadrature on high-density valence–valence separatrix voxels:
+    // eliminates O(h) staircase quantization when high-density voxel centers near heavy cores
+    // shift across the zero-flux separatrix under even/odd grid parity or SO(3) molecular rotations.
+    const sepRho = options?.voxelDensityForSeparatrix;
+    const evalSubRho = options?.evalSubVoxelRhoAng;
+    if (sepRho && sepRho.length === total && useFractionalCoords) {
+      const dVBohr = cubeVoxelVolumeBohr3(cube);
+      const minSepCharge = 2.5e-4;
+      const subOff = [-1 / 3, 0, 1 / 3];
+      const subWeights = new Float64Array(nAtt);
+
+      const resolveSubPoint = (sfx: number, sfy: number, sfz: number): number => {
+        const res = traceFromFrac(sfx, sfy, sfz, maxSteps);
+        if (res.captured >= 0) return res.captured;
+        if (res.endVal < 0.35) return -1;
+        const ex = ox + res.endFx * ax[0] + res.endFy * ay[0] + res.endFz * az[0];
+        const ey = oy + res.endFx * ax[1] + res.endFy * ay[1] + res.endFz * az[1];
+        const ez = oz + res.endFx * ax[2] + res.endFy * ay[2] + res.endFz * az[2];
+        let bestA = -1;
+        let bestD2 = Infinity;
+        for (let ai = 0; ai < nAtt; ai += 1) {
+          const d2 = (ex - attX[ai]) ** 2 + (ey - attY[ai]) ** 2 + (ez - attZ[ai]) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestA = ai;
+          }
+        }
+        return bestA;
+      };
+
+      const sepVoxels: Array<[number, number, number, number]> = [];
+      for (let ix = 0; ix < nx; ix += 1) {
+        const offX = ix * strideX;
+        for (let iy = 0; iy < ny; iy += 1) {
+          const offXY = offX + iy * strideY;
+          for (let iz = 0; iz < nz; iz += 1) {
+            const idx = offXY + iz;
+            const cls = out[idx];
+            if (cls !== ELF_BASIN_LONE && cls !== ELF_BASIN_BOND) continue;
+            if (sepRho[idx] * dVBohr < minSepCharge) continue;
+            const myRoot = parent[idx];
+            let straddles = tieMap.has(idx);
+            if (!straddles) {
+              for (let k = 0; k < nNb; k += 1) {
+                const jx = ix + nbDx[k];
+                if (jx < 0 || jx >= nx) continue;
+                const jy = iy + nbDy[k];
+                if (jy < 0 || jy >= ny) continue;
+                const jz = iz + nbDz[k];
+                if (jz < 0 || jz >= nz) continue;
+                const nbIdx = jx * strideX + jy * strideY + jz;
+                const nbCls = out[nbIdx];
+                if ((nbCls === ELF_BASIN_LONE || nbCls === ELF_BASIN_BOND) && parent[nbIdx] !== myRoot) {
+                  straddles = true;
+                  break;
+                }
+              }
+            }
+            if (straddles) sepVoxels.push([ix, iy, iz, idx]);
+          }
+        }
+      }
+
+      for (let vi = 0; vi < sepVoxels.length; vi += 1) {
+        const [ix, iy, iz, idx] = sepVoxels[vi];
+        subWeights.fill(0);
+        let wSum = 0;
+        for (let sx = 0; sx < 3; sx += 1) {
+          const sfx = ix + subOff[sx];
+          if (sfx < 0 || sfx > nxM) continue;
+          for (let sy = 0; sy < 3; sy += 1) {
+            const sfy = iy + subOff[sy];
+            if (sfy < 0 || sfy > nyM) continue;
+            for (let sz = 0; sz < 3; sz += 1) {
+              const sfz = iz + subOff[sz];
+              if (sfz < 0 || sfz > nzM) continue;
+              const wx = ox + sfx * ax[0] + sfy * ay[0] + sfz * az[0];
+              const wy = oy + sfx * ax[1] + sfy * ay[1] + sfz * az[1];
+              const wz = oz + sfx * ax[2] + sfy * ay[2] + sfz * az[2];
+              let insideCore = false;
+              for (let ci = 0; ci < nCores; ci += 1) {
+                const c = activeCores[ci];
+                const d2 = (wx - c.x) ** 2 + (wy - c.y) ** 2 + (wz - c.z) ** 2;
+                if (d2 <= c.coreR2) {
+                  insideCore = true;
+                  break;
+                }
+              }
+              if (insideCore) continue;
+              const ai = resolveSubPoint(sfx, sfy, sfz);
+              if (ai < 0) continue;
+              const w = evalSubRho ? Math.max(0, evalSubRho(wx, wy, wz)) : 1;
+              if (w > 0) {
+                subWeights[ai] += w;
+                wSum += w;
+              }
+            }
+          }
+        }
+        if (wSum > 0) {
+          let bestA = -1;
+          let bestW = -1;
+          let nonZero = 0;
+          for (let ai = 0; ai < nAtt; ai += 1) {
+            if (subWeights[ai] > 0) {
+              nonZero += 1;
+              if (subWeights[ai] > bestW) {
+                bestW = subWeights[ai];
+                bestA = ai;
+              }
+            }
+          }
+          if (bestA >= 0) {
+            parent[idx] = attR[bestA];
+            out[idx] = attC[bestA];
+            if (nonZero > 1) {
+              const invW = 1 / wSum;
+              const entries: Array<{ root: number; cls: number; weight: number }> = [];
+              for (let ai = 0; ai < nAtt; ai += 1) {
+                if (subWeights[ai] > 0) {
+                  entries.push({ root: attR[ai], cls: attC[ai], weight: subWeights[ai] * invW });
+                }
+              }
+              tieMap.set(idx, entries);
+            } else {
+              tieMap.delete(idx);
+            }
+          }
+        }
+      }
+    }
+
     if (tieMap.size > 0) tieWeights = tieMap;
   }
 
   let loneAttractors = 0;
   let bondAttractors = 0;
   for (const root of mergedRoots) {
-    if (data[root] < 0.5) continue;
+    if (data[root] < 0.35) continue;
     const cls = attractorClass.get(root);
     if (cls === ELF_BASIN_LONE) loneAttractors += 1;
     else if (cls === ELF_BASIN_BOND) bondAttractors += 1;
@@ -1319,6 +1811,7 @@ export function classifyElfBasinsWithCounts(
     },
     roots: parent,
     coreRadii,
+    coreOwners,
     tieWeights,
   };
 }

@@ -61,9 +61,15 @@ export interface ElfIndividualBasin {
 export interface ElfBasinSummary {
   /** Total density integral over the entire Cartesian box (incl. η < 0.03 exterior tail). */
   totalElectrons: number;
+  /** Exact analytical occupied-orbital electron count sum_m n_m when evaluated from an OrbitalBasis. */
+  expectedElectrons?: number;
+  /** Electron charge leaked outside the finite volumetric bounding box: max(0, expectedElectrons - totalElectrons). */
+  exteriorElectrons?: number;
+  /** Evaluated spin channel ('total' Kohout–Savin ELF, or Becke–Edgecombe spin-resolved 'alpha' / 'beta'). */
+  spinChannel?: 'total' | 'alpha' | 'beta';
   /** Sum of electrons assigned to Core + Lone + Bond basins (η >= 0.03). */
   assignedElectrons?: number;
-  /** Unassigned exterior density integral where η < 0.03. */
+  /** Unassigned exterior density integral inside the box where η < 0.03. */
   unassignedElectrons?: number;
   core: ElfBasinStats;
   lone: ElfBasinStats;
@@ -187,6 +193,8 @@ export interface OrbitalBasis {
   mos: MolecularOrbital[];
   homoIndex?: number; // 0-based index into mos
   sphericalD?: boolean;
+  /** Spin multiplicity (2S + 1) when known; distinguishes singlet fractional NOONs (1) from ROHF (>1). */
+  multiplicity?: number;
 }
 
 export type TerminationStatus = 'normal' | 'error' | 'unknown';

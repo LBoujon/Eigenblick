@@ -241,7 +241,13 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
     nBasisFromShells === nBasis &&
     mos.every((mo) => mo.coeffs.length === nBasisFromShells);
   const orbitalBasis: OrbitalBasis | undefined = basisAligned
-    ? { shells, mos, homoIndex, sphericalD }
+    ? {
+        shells,
+        mos,
+        homoIndex,
+        sphericalD,
+        ...(multiplicity !== undefined ? { multiplicity } : {}),
+      }
     : undefined;
 
   let cube = undefined;
