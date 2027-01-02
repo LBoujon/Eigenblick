@@ -88,11 +88,23 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       if (geoms.length > 0) geoms[geoms.length - 1].energy = val;
     }
 
-    // Orbital energies (ORCA 5 & 6: NO OCC E(Eh) E(eV)) — overwrite with latest SCF block
+    // Orbital energies (ORCA 5 & 6: NO OCC E(Eh) E(eV), including SPIN UP & SPIN DOWN) — overwrite with latest SCF block
     if (line.trim() === 'ORBITAL ENERGIES') {
       let j = i + 1;
       let blockHomo: number | undefined;
       let blockLumo: number | undefined;
+      let chanHomo: number | undefined;
+      let chanLumo: number | undefined;
+      const flushChannel = () => {
+        if (chanHomo !== undefined) {
+          blockHomo = blockHomo === undefined ? chanHomo : Math.max(blockHomo, chanHomo);
+        }
+        if (chanLumo !== undefined) {
+          blockLumo = blockLumo === undefined ? chanLumo : Math.min(blockLumo, chanLumo);
+        }
+        chanHomo = undefined;
+        chanLumo = undefined;
+      };
       while (j < lines.length && !/^\s*NO\s+OCC\s+E\(Eh\)/i.test(lines[j])) {
         if (j > i + 6) break;
         j += 1;
@@ -100,21 +112,53 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       j += 1;
       while (j < lines.length) {
         const ol = lines[j].trim();
-        if (!ol || ol.startsWith('---') || ol.startsWith('*') || ol.startsWith('SPIN DOWN')) break;
+        if (ol.startsWith('---')) break;
+        if (ol.startsWith('*')) {
+          if (/^\*\s*only the first\b/i.test(ol)) {
+            j += 1;
+            continue;
+          }
+          break;
+        }
+        if (!ol) {
+          // Look ahead for SPIN DOWN ORBITALS separated by blank line(s)
+          let peek = j + 1;
+          while (peek < lines.length && !lines[peek].trim()) peek += 1;
+          if (peek < lines.length && /^SPIN\s+DOWN/i.test(lines[peek].trim())) {
+            j = peek;
+            continue;
+          }
+          break;
+        }
+        if (/^SPIN\s+DOWN/i.test(ol)) {
+          flushChannel();
+          j += 1;
+          while (j < lines.length && !/^\s*NO\s+OCC\s+E\(Eh\)/i.test(lines[j])) {
+            if (lines[j].trim().startsWith('---') || lines[j].trim().startsWith('*')) break;
+            j += 1;
+          }
+          j += 1;
+          continue;
+        }
+        if (/^NO\s+OCC\s+E\(Eh\)/i.test(ol) || /^SPIN\s+UP/i.test(ol)) {
+          j += 1;
+          continue;
+        }
         const p = ol.split(/\s+/);
         if (p.length >= 4 && /^\d+$/.test(p[0])) {
           const occ = Number(p[1]);
           const ev = Number(p[3]);
           if (Number.isFinite(occ) && Number.isFinite(ev)) {
             if (occ > 0.5) {
-              blockHomo = ev;
-            } else if (blockLumo === undefined) {
-              blockLumo = ev;
+              chanHomo = ev;
+            } else if (chanLumo === undefined) {
+              chanLumo = ev;
             }
           }
         }
         j += 1;
       }
+      flushChannel();
       if (blockHomo !== undefined) homoEv = blockHomo;
       if (blockLumo !== undefined) lumoEv = blockLumo;
     }
@@ -133,7 +177,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     const gM = line.match(/Final Gibbs free energy\s+(?:\.+\s+)?(-?\d+\.\d+)\s+Eh/i);
     if (gM) gibbsFreeEnergy = Number(gM[1]);
 
-    // Dipole moment
+    // Dipole moment (ORCA 5 & 6: a.u. line or Debye components line)
     const dVec = line.match(/Total Dipole Moment\s*:\s*(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)/);
     if (dVec) {
       dipoleVector = [
@@ -141,6 +185,9 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
         Number(dVec[2]) * 2.541746473,
         Number(dVec[3]) * 2.541746473,
       ];
+      if (dipoleDebye === undefined) {
+        dipoleDebye = Math.hypot(dipoleVector[0], dipoleVector[1], dipoleVector[2]);
+      }
     }
     const dMag = line.match(/Magnitude \(Debye\)\s*:\s*(-?\d+\.\d+)/);
     if (dMag) dipoleDebye = Number(dMag[1]);
@@ -161,6 +208,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
     // Vibrational frequencies
     if (line.includes('VIBRATIONAL FREQUENCIES')) {
       rawFreqs.length = 0;
+      irByMode.clear();
       let j = i + 1;
       while (j < lines.length && !/^\s*\d+:\s+/.test(lines[j])) j += 1;
       while (j < lines.length) {
@@ -173,6 +221,7 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
 
     // IR spectrum
     if (line.includes('IR SPECTRUM')) {
+      irByMode.clear();
       let j = i + 1;
       while (j < lines.length && !/^\s*\d+:\s+/.test(lines[j])) j += 1;
       while (j < lines.length) {
@@ -333,12 +382,19 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
           const left0 = Number(tm[1]);
           const arrow = tm[3];
           const right0 = Number(tm[4]);
-          const weight = Math.abs(Number(tm[6]));
+          const rawWeight = Number(tm[6]);
           const signedCoeff = tm[7] !== undefined ? Number(tm[7]) : undefined;
           const spinChar = (tm[2] || tm[5]).toLowerCase();
           const spin: 'Alpha' | 'Beta' | undefined =
             spinChar === 'b' ? 'Beta' : spinChar === 'a' ? 'Alpha' : undefined;
-          if (Number.isInteger(left0) && Number.isInteger(right0) && left0 >= 0 && right0 >= 0 && weight > 0) {
+          if (
+            Number.isInteger(left0) &&
+            Number.isInteger(right0) &&
+            left0 >= 0 &&
+            right0 >= 0 &&
+            Number.isFinite(rawWeight) &&
+            rawWeight !== 0
+          ) {
             const isDeexc = arrow === '<-';
             const hole0 = isDeexc && left0 > right0 ? right0 : left0;
             const part0 = isDeexc && left0 > right0 ? left0 : right0;
@@ -349,12 +405,12 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
               pairMap.set(pairKey, entry);
             }
             if (isDeexc) {
-              entry.yWeight += weight;
+              entry.yWeight += rawWeight;
               if (signedCoeff !== undefined && Number.isFinite(signedCoeff)) {
                 entry.yCoeff = (entry.yCoeff ?? 0) + signedCoeff;
               }
             } else {
-              entry.xWeight += weight;
+              entry.xWeight += rawWeight;
               if (signedCoeff !== undefined && Number.isFinite(signedCoeff)) {
                 entry.xCoeff = (entry.xCoeff ?? 0) + signedCoeff;
               }
@@ -365,8 +421,8 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       }
       const pairs: NonNullable<ExcitedState['transitions']> = [];
       for (const entry of pairMap.values()) {
-        const hasX = entry.xWeight > 0 || (entry.xCoeff !== undefined && entry.xCoeff !== 0);
-        const hasY = entry.yWeight > 0 || (entry.yCoeff !== undefined && entry.yCoeff !== 0);
+        const hasX = entry.xWeight !== 0 || (entry.xCoeff !== undefined && entry.xCoeff !== 0);
+        const hasY = entry.yWeight !== 0 || (entry.yCoeff !== undefined && entry.yCoeff !== 0);
         if (!hasY) {
           pairs.push({
             holeMoIdx: entry.holeMoIdx,
@@ -393,12 +449,15 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
               });
             }
           } else {
-            pairs.push({
-              holeMoIdx: entry.holeMoIdx,
-              particleMoIdx: entry.particleMoIdx,
-              weight: entry.xWeight + entry.yWeight,
-              ...(entry.spin ? { spin: entry.spin } : {}),
-            });
+            const combinedWeight = entry.xWeight + entry.yWeight;
+            if (combinedWeight !== 0) {
+              pairs.push({
+                holeMoIdx: entry.holeMoIdx,
+                particleMoIdx: entry.particleMoIdx,
+                weight: combinedWeight,
+                ...(entry.spin ? { spin: entry.spin } : {}),
+              });
+            }
           }
         }
       }
@@ -407,8 +466,11 @@ export function parseOrcaOut(text: string, fileName = 'orca.out'): ChemDataset {
       }
     }
 
-    // TD-DFT absorption spectrum (supports both ORCA 5 and ORCA 6 formats)
-    if (line.includes('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS')) {
+    // Spin-free TD-DFT absorption spectrum (supports ORCA 5 & 6; exclude SOC-corrected tables so they don't overwrite spin-free states)
+    if (
+      line.includes('ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS') &&
+      !/\bSOC\b/i.test(line)
+    ) {
       excitedStates.length = 0;
       matchedOrcaKeys.clear();
       const resolveOrcaKey = (targetStateNum: number, multHint: OrcaMultiplicity): string | undefined => {

@@ -188,7 +188,9 @@ function espValueToLinearRgb(v: number, span: number): [number, number, number] 
 }
 
 // Chimera-style synaptic ELF basin palette (precomputed linear RGB):
-// Core C(X): violet (#a855f7), Monosynaptic / Lone pair V(X): amber (#f59e0b), Disynaptic / Bond V(X,Y): cyan (#0ea5e9)
+// Core C(X): violet (#a855f7), Monosynaptic / Lone pair V(X): amber (#f59e0b),
+// Disynaptic / Bond V(X,Y): cyan (#0ea5e9), Unassigned (0): neutral slate (#94a3b8)
+const ELF_NONE_LIN: [number, number, number] = [srgbToLinear(148 / 255), srgbToLinear(163 / 255), srgbToLinear(184 / 255)];
 const ELF_CORE_LIN: [number, number, number] = [srgbToLinear(168 / 255), srgbToLinear(85 / 255), srgbToLinear(247 / 255)];
 const ELF_LONE_LIN: [number, number, number] = [srgbToLinear(245 / 255), srgbToLinear(158 / 255), srgbToLinear(11 / 255)];
 const ELF_BOND_LIN: [number, number, number] = [srgbToLinear(14 / 255), srgbToLinear(165 / 255), srgbToLinear(233 / 255)];
@@ -231,11 +233,11 @@ function sampleElfBasinLinearRgb(
         }
       }
     }
-    if (code === 0) code = 3;
   }
   if (code === 1) return ELF_CORE_LIN;
   if (code === 2) return ELF_LONE_LIN;
-  return ELF_BOND_LIN;
+  if (code === 3) return ELF_BOND_LIN;
+  return ELF_NONE_LIN;
 }
 
 function gridToWorld(cube: CubeVolume, fx: number, fy: number, fz: number): Vec3 {
@@ -511,7 +513,13 @@ export function extractIsosurfaceMesh(
   const vertexCount = posOut.length / 3;
 
   // Apply gentle volume-preserving Taubin smoothing to remove Kuhn Marching Tetrahedra
-  // diagonal staircase artifacts without altering scalar/ESP values or colors.
+  // diagonal staircase artifacts.
+  // Ordering contract vs. ESP:
+  // - Volumetric ESP (`cube.espColorData`) is sampled pre-smoothing at the exact isosurface
+  //   edge intersections (`v.grid`), so colors remain pinned to the unsmoothed ρ = iso surface
+  //   (and stay synchronized if sliver triangles are re-oriented during smoothing).
+  // - Direct exact mesh-vertex QM ESP (`evaluateExactQmEspOnMeshVertices`) is evaluated
+  //   downstream on the returned post-smoothing `positions`.
   if (vertexCount >= 9 && vertexCount <= 360000) {
     smoothIsosurfaceMesh(positions, normals, vertexCount, 2, colors);
   }

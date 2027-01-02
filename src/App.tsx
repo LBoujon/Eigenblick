@@ -1920,16 +1920,75 @@ export default function App() {
         if (!parsed.orbitalBasis || parsed.orbitalBasis.mos.length === 0) {
           throw new Error('No orbital basis or MO coefficients found in file.');
         }
+        const basisAtoms = parsed.frames[0]?.atoms ?? [];
+        if (basisAtoms.length > 0 && atoms.length > 0) {
+          if (basisAtoms.length !== atoms.length) {
+            throw new Error(
+              lang === 'es'
+                ? `Incompatibilidad de átomos: la base tiene ${basisAtoms.length} átomos y la molécula activa tiene ${atoms.length}.`
+                : `Atom count mismatch: basis file has ${basisAtoms.length} atoms vs ${atoms.length} in active molecule.`,
+            );
+          }
+          for (let idx = 0; idx < atoms.length; idx += 1) {
+            if (basisAtoms[idx].element !== atoms[idx].element) {
+              throw new Error(
+                lang === 'es'
+                  ? `Orden de átomos incompatible en índice ${idx + 1} (${basisAtoms[idx].element} vs ${atoms[idx].element}).`
+                  : `Atom order mismatch at index ${idx + 1} (${basisAtoms[idx].element} vs ${atoms[idx].element}).`,
+              );
+            }
+          }
+        }
+
+        let maxCoordDiff = 0;
+        if (basisAtoms.length === atoms.length) {
+          for (let idx = 0; idx < atoms.length; idx += 1) {
+            const d = Math.hypot(
+              basisAtoms[idx].x - atoms[idx].x,
+              basisAtoms[idx].y - atoms[idx].y,
+              basisAtoms[idx].z - atoms[idx].z,
+            );
+            if (d > maxCoordDiff) maxCoordDiff = d;
+          }
+        }
+
+        const hasEcp = basisAtoms.some((a) => a.effectiveZ !== undefined);
         setDataset((prev) => ({
           ...prev,
           orbitalBasis: parsed.orbitalBasis,
+          ...(hasEcp && basisAtoms.length === atoms.length
+            ? {
+                frames: prev.frames.map((fr) =>
+                  fr.atoms.length === basisAtoms.length
+                    ? {
+                        ...fr,
+                        atoms: fr.atoms.map((a, ai) =>
+                          basisAtoms[ai].effectiveZ !== undefined
+                            ? { ...a, effectiveZ: basisAtoms[ai].effectiveZ }
+                            : a,
+                        ),
+                      }
+                    : fr,
+                ),
+              }
+            : {}),
         }));
-        showToast(`${t(lang, 'theodoreBasisAttachedToast')}: ${file.name}`);
+
+        if (maxCoordDiff > 0.05) {
+          showToast(
+            lang === 'es'
+              ? `${t(lang, 'theodoreBasisAttachedToast')}: ${file.name} (aviso: orientación/geometría difiere ${maxCoordDiff.toFixed(2)} Å)`
+              : `${t(lang, 'theodoreBasisAttachedToast')}: ${file.name} (warning: coordinates differ by ${maxCoordDiff.toFixed(2)} Å — check Standard vs Input orientation)`,
+            true,
+          );
+        } else {
+          showToast(`${t(lang, 'theodoreBasisAttachedToast')}: ${file.name}`);
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [lang, showToast]
+    [atoms, lang, showToast]
   );
 
   const handleEvaluateEsp = useCallback(

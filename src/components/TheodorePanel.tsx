@@ -4,6 +4,7 @@ import {
   DEFAULT_FRAGMENT_LABELS,
   formatExcitedStateTag,
   MAX_THEODORE_FRAGMENTS,
+  resolveSpinMoIndex,
   type ExcitationCharacter,
   type TheodoreBasisAnalysisResult,
 } from '../chemistry/theodore';
@@ -56,26 +57,59 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
   const stateTagByNum = useMemo(() => {
     const map = new Map<number, string>();
     for (const es of dataset.excitedStates) {
-      map.set(es.state, formatExcitedStateTag(es));
+      if (!map.has(es.state)) map.set(es.state, formatExcitedStateTag(es));
     }
     return map;
   }, [dataset.excitedStates]);
 
+  const stateEntries = useMemo(() => {
+    const withTransitions = dataset.excitedStates.filter((es) => {
+      if (!es.transitions || es.transitions.length === 0) return false;
+      if (!dataset.theodoreData && basis && basis.mos.length > 0) {
+        return es.transitions.some((p) => {
+          const h = resolveSpinMoIndex(p.holeMoIdx, p.spin, basis.mos);
+          const part = resolveSpinMoIndex(p.particleMoIdx, p.spin, basis.mos);
+          return h >= 0 && h < basis.mos.length && part >= 0 && part < basis.mos.length;
+        });
+      }
+      return true;
+    });
+    const source = withTransitions.length > 0 ? withTransitions : dataset.excitedStates;
+    return source.map((es) => ({
+      state: es.state,
+      energyEv: es.energyEv,
+      tag: formatExcitedStateTag(es),
+    }));
+  }, [dataset.excitedStates, dataset.theodoreData, basis]);
+
   const [fragmentCount, setFragmentCount] = useState<number>(2);
   const [activeFrag, setActiveFrag] = useState<number>(0);
-  const [selectedState, setSelectedState] = useState<number | null>(null);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
   const [fragmentIds, setFragmentIds] = useState<number[]>(() =>
     buildDefaultFragmentIds(atoms.length, td?.defaultFragmentAAtoms),
   );
   const [result, setResult] = useState<TheodoreBasisAnalysisResult | null>(null);
   const [computing, setComputing] = useState(false);
+  const [workerError, setWorkerError] = useState<string | null>(null);
 
+  const defaultFragA = td?.defaultFragmentAAtoms;
+  const prevDatasetIdRef = useRef(dataset.id);
+  const prevAtomCountRef = useRef(atoms.length);
+
+  // Preserve user fragment partition across frame switches (same dataset & atom count);
+  // only reset when switching datasets or when atom count changes.
   useEffect(() => {
-    setFragmentCount(2);
-    setActiveFrag(0);
-    setSelectedState(null);
-    setFragmentIds(buildDefaultFragmentIds(atoms.length, td?.defaultFragmentAAtoms));
-  }, [dataset.id, td, atoms.length]);
+    const datasetChanged = prevDatasetIdRef.current !== dataset.id;
+    const atomCountChanged = prevAtomCountRef.current !== atoms.length;
+    if (datasetChanged || atomCountChanged) {
+      prevDatasetIdRef.current = dataset.id;
+      prevAtomCountRef.current = atoms.length;
+      setFragmentCount(2);
+      setActiveFrag(0);
+      setSelectedRowIdx(null);
+      setFragmentIds(buildDefaultFragmentIds(atoms.length, defaultFragA));
+    }
+  }, [dataset.id, atoms.length, defaultFragA]);
 
   const normalizedFragIds = useMemo(() => {
     const out = new Array<number>(atoms.length);
@@ -110,11 +144,13 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
   useEffect(() => {
     if (!td || !basis) {
       setResult(null);
+      setWorkerError(null);
       setComputing(false);
       return;
     }
     const reqId = ++reqIdRef.current;
     setComputing(true);
+    setWorkerError(null);
     let cancelled = false;
     runTheodoreInWorker(
       workerCacheKey,
@@ -127,16 +163,26 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
       .then((res) => {
         if (cancelled || reqId !== reqIdRef.current) return;
         setResult(res);
+        setWorkerError(null);
         setComputing(false);
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled || reqId !== reqIdRef.current) return;
+        // Clear stale results and surface error when worker fails
+        setResult(null);
+        setWorkerError(
+          err instanceof Error && err.message
+            ? err.message
+            : lang === 'es'
+              ? 'Error al calcular análisis TheoDORE en el worker.'
+              : 'Failed to compute TheoDORE analysis in worker.',
+        );
         setComputing(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [td, basis, atoms, workerCacheKey, normalizedFragIds, fragmentLabels]);
+  }, [td, basis, atoms, workerCacheKey, normalizedFragIds, fragmentLabels, lang]);
 
   const fragCounts = useMemo(() => {
     const counts = new Array<number>(fragmentCount).fill(0);
@@ -224,8 +270,11 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
     setFragmentIds(buildDefaultFragmentIds(atoms.length));
   };
 
-  const focusedRow =
-    analysis.find((r) => r.state === selectedState) ?? analysis[0] ?? null;
+  const focusedRowIdx =
+    selectedRowIdx !== null && selectedRowIdx >= 0 && selectedRowIdx < analysis.length
+      ? selectedRowIdx
+      : 0;
+  const focusedRow = analysis[focusedRowIdx] ?? null;
 
   const methodTooltipParts = [
     coherent1Tdm
@@ -243,7 +292,17 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
         : t(lang, 'theodoreFallbackC2'),
     );
   }
-  const formatState = (stateNum: number) => stateTagByNum.get(stateNum) ?? `S${stateNum}`;
+  const formatStateAt = (rowIdx: number, row: { state: number; energyEv: number }) => {
+    const atIdx = stateEntries[rowIdx];
+    if (atIdx && atIdx.state === row.state && Math.abs(atIdx.energyEv - row.energyEv) < 1e-3) {
+      return atIdx.tag;
+    }
+    const byStateEnergy = stateEntries.find(
+      (e) => e.state === row.state && Math.abs(e.energyEv - row.energyEv) < 1e-3,
+    );
+    if (byStateEnergy) return byStateEnergy.tag;
+    return stateTagByNum.get(row.state) ?? `S${row.state}`;
+  };
   const formatDeltaQ = (dq: readonly number[]) =>
     dq
       .map((val, idx) => `${fragmentLabels[idx] ?? `F${idx + 1}`} ${val >= 0 ? '+' : '−'}${Math.abs(val).toFixed(2)}`)
@@ -292,6 +351,18 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
         </div>
       </div>
 
+      {workerError && (
+        <div className="theo-error mono-sm text-danger" role="alert">
+          {workerError}
+        </div>
+      )}
+
+      {!workerError && result?.warnings && result.warnings.length > 0 && (
+        <div className="theo-warn mono-sm" role="status" title={result.warnings.join('\n')}>
+          {result.warnings[0]}
+        </div>
+      )}
+
       {analysis.length > 0 && (
         <div className="theo-table-wrap">
           <table className="theo-table mono-sm">
@@ -308,19 +379,20 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
               </tr>
             </thead>
             <tbody>
-              {analysis.map((row) => {
-                const isSelected = isMultiFrag && focusedRow?.state === row.state;
+              {analysis.map((row, rowIdx) => {
+                const rowTag = formatStateAt(rowIdx, row);
+                const isSelected = isMultiFrag && focusedRowIdx === rowIdx;
                 return (
                   <tr
-                    key={row.state}
+                    key={`${rowTag}-${rowIdx}`}
                     className={
                       [isMultiFrag ? 'theo-row-clickable' : '', isSelected ? 'theo-row-selected' : '']
                         .filter(Boolean)
                         .join(' ') || undefined
                     }
-                    onClick={isMultiFrag ? () => setSelectedState(row.state) : undefined}
+                    onClick={isMultiFrag ? () => setSelectedRowIdx(rowIdx) : undefined}
                   >
-                    <td><strong>{formatState(row.state)}</strong></td>
+                    <td><strong>{rowTag}</strong></td>
                     <td>{row.energyEv.toFixed(2)}</td>
                     <td className="theo-bar-cell">
                       {!isMultiFrag ? (
@@ -379,7 +451,7 @@ export function TheodorePanel({ lang, atoms, dataset, onAttachBasisFile }: Theod
         <div className="theo-hm-box mono-sm">
           <div className="theo-hm-head">
             <span>
-              <strong>{formatState(focusedRow.state)}</strong> · {t(lang, 'theodoreOmegaMatrix')} (%)
+              <strong>{formatStateAt(focusedRowIdx, focusedRow)}</strong> · {t(lang, 'theodoreOmegaMatrix')} (%)
             </span>
             <span className="theo-hm-sub" title={t(lang, 'theodoreDeltaQHint')}>
               Δq: {formatDeltaQ(focusedRow.deltaQ)}

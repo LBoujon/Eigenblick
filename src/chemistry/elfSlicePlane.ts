@@ -10,7 +10,7 @@ export interface ThreeAtomSlicePlane {
   vVec: Vec3;
   nVec: Vec3;
   nShift: number;
-  atomIndices: [number, number, number];
+  atomIndices: [number, number] | [number, number, number];
 }
 
 function normalize3(v: Vec3): Vec3 {
@@ -57,8 +57,9 @@ export function resolveThreeAtomIndices(
 }
 
 /**
- * Builds an orthonormal 2D slice quad passing through 3 chosen atoms at offset = 0.5,
- * and spanning the full projected extent of the volumetric cube.
+ * Builds an orthonormal 2D slice quad passing through 3 chosen atoms (or along the
+ * internuclear axis for diatomic molecules) at offset = 0.5, spanning the full
+ * projected extent of the volumetric cube.
  */
 export function computeThreeAtomPlaneSlice(
   atoms: readonly Atom[],
@@ -66,29 +67,62 @@ export function computeThreeAtomPlaneSlice(
   requestedAtoms?: readonly number[],
   offset = 0.5,
 ): ThreeAtomSlicePlane | null {
-  const atomIndices = resolveThreeAtomIndices(atoms, requestedAtoms);
-  if (!atomIndices) return null;
+  if (atoms.length < 2) return null;
 
-  const a = atoms[atomIndices[0]];
-  const b = atoms[atomIndices[1]];
-  const c = atoms[atomIndices[2]];
+  let atomIndices: [number, number] | [number, number, number];
+  let center: Vec3;
+  let uVec: Vec3;
+  let rawN: Vec3;
 
-  const center: Vec3 = [
-    (a.x + b.x + c.x) / 3,
-    (a.y + b.y + c.y) / 3,
-    (a.z + b.z + c.z) / 3,
-  ];
-  const ab: Vec3 = [b.x - a.x, b.y - a.y, b.z - a.z];
-  const ac: Vec3 = [c.x - a.x, c.y - a.y, c.z - a.z];
-
-  const abLen = Math.hypot(ab[0], ab[1], ab[2]);
-  const uVec: Vec3 = abLen > 1e-6 ? [ab[0] / abLen, ab[1] / abLen, ab[2] / abLen] : [1, 0, 0];
-
-  let rawN = cross3(ab, ac);
-  if (Math.hypot(rawN[0], rawN[1], rawN[2]) < 1e-5) {
-    // Collinear fallback: pick an axis least aligned with uVec
+  if (atoms.length === 2) {
+    const picked: number[] = [];
+    if (requestedAtoms) {
+      for (const idx of requestedAtoms) {
+        const i = Math.trunc(idx);
+        if (i >= 0 && i < atoms.length && !picked.includes(i)) {
+          picked.push(i);
+          if (picked.length === 2) break;
+        }
+      }
+    }
+    for (let i = 0; i < atoms.length && picked.length < 2; i += 1) {
+      if (!picked.includes(i)) picked.push(i);
+    }
+    atomIndices = [picked[0], picked[1]];
+    const a = atoms[atomIndices[0]];
+    const b = atoms[atomIndices[1]];
+    center = [(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2];
+    const ab: Vec3 = [b.x - a.x, b.y - a.y, b.z - a.z];
+    const abLen = Math.hypot(ab[0], ab[1], ab[2]);
+    uVec = abLen > 1e-6 ? [ab[0] / abLen, ab[1] / abLen, ab[2] / abLen] : [1, 0, 0];
     const helper: Vec3 = Math.abs(uVec[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
     rawN = cross3(uVec, helper);
+  } else {
+    const three = resolveThreeAtomIndices(atoms, requestedAtoms);
+    if (!three) return null;
+    atomIndices = three;
+
+    const a = atoms[atomIndices[0]];
+    const b = atoms[atomIndices[1]];
+    const c = atoms[atomIndices[2]];
+
+    center = [
+      (a.x + b.x + c.x) / 3,
+      (a.y + b.y + c.y) / 3,
+      (a.z + b.z + c.z) / 3,
+    ];
+    const ab: Vec3 = [b.x - a.x, b.y - a.y, b.z - a.z];
+    const ac: Vec3 = [c.x - a.x, c.y - a.y, c.z - a.z];
+
+    const abLen = Math.hypot(ab[0], ab[1], ab[2]);
+    uVec = abLen > 1e-6 ? [ab[0] / abLen, ab[1] / abLen, ab[2] / abLen] : [1, 0, 0];
+
+    rawN = cross3(ab, ac);
+    if (Math.hypot(rawN[0], rawN[1], rawN[2]) < 1e-5) {
+      // Collinear fallback: pick an axis least aligned with uVec
+      const helper: Vec3 = Math.abs(uVec[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      rawN = cross3(uVec, helper);
+    }
   }
   const nVec = normalize3(rawN);
   const vVec = normalize3(cross3(nVec, uVec));
@@ -193,15 +227,31 @@ export function createCubeWorldSampler(
   const maxY = ny - 1;
   const maxZ = nz - 1;
 
+  const boundaryEps = 1e-6;
+
   return (wx: number, wy: number, wz: number): number => {
     const dx = wx - ox;
     const dy = wy - oy;
     const dz = wz - oz;
-    const fx = i00 * dx + i01 * dy + i02 * dz;
-    const fy = i10 * dx + i11 * dy + i12 * dz;
-    const fz = i20 * dx + i21 * dy + i22 * dz;
-    if (fx < 0 || fy < 0 || fz < 0 || fx > maxX || fy > maxY || fz > maxZ) return 0;
+    const fxRaw = i00 * dx + i01 * dy + i02 * dz;
+    const fyRaw = i10 * dx + i11 * dy + i12 * dz;
+    const fzRaw = i20 * dx + i21 * dy + i22 * dz;
+    if (
+      !(
+        fxRaw >= -boundaryEps &&
+        fxRaw <= maxX + boundaryEps &&
+        fyRaw >= -boundaryEps &&
+        fyRaw <= maxY + boundaryEps &&
+        fzRaw >= -boundaryEps &&
+        fzRaw <= maxZ + boundaryEps
+      )
+    ) {
+      return 0;
+    }
 
+    const fx = Math.max(0, Math.min(maxX, fxRaw));
+    const fy = Math.max(0, Math.min(maxY, fyRaw));
+    const fz = Math.max(0, Math.min(maxZ, fzRaw));
     const x0 = Math.min(nx - 2, Math.floor(fx));
     const y0 = Math.min(ny - 2, Math.floor(fy));
     const z0 = Math.min(nz - 2, Math.floor(fz));
@@ -218,6 +268,7 @@ export function createCubeWorldSampler(
     const c100 = data[off01] * (1 - tx) + data[off11] * tx;
     const c001 = data[off00 + 1] * (1 - tx) + data[off10 + 1] * tx;
     const c101 = data[off01 + 1] * (1 - tx) + data[off11 + 1] * tx;
-    return (c000 * (1 - ty) + c100 * ty) * (1 - tz) + (c001 * (1 - ty) + c101 * ty) * tz;
+    const val = (c000 * (1 - ty) + c100 * ty) * (1 - tz) + (c001 * (1 - ty) + c101 * ty) * tz;
+    return Number.isFinite(val) ? val : 0;
   };
 }

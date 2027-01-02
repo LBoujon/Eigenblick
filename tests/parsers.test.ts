@@ -49,6 +49,10 @@ import {
   createCubeWorldSampler,
 } from '../src/chemistry/elfSlicePlane.ts';
 import {
+  buildAtomsFromXyzDraft,
+  buildThermoTableExportSpec,
+} from '../src/components/LogAnalysisView.tsx';
+import {
   buildIndividualElfBasins,
   classifyElfBasinsWithCounts,
   integrateElfBasinPopulations,
@@ -5093,6 +5097,748 @@ test('HOMO-LUMO audit: UHF frontier detection never crosses spin channels in FCH
     assert.ok(bMax < 0.005, `MO ${idx} boundary max ${bMax.toFixed(5)} >= 0.005`);
   }
 });
+
+test('regression: elfBasins 4f/5f/post-actinide ECP radii, H-fragment rootOwner separation, and external core rootIds', () => {
+  // 1) 4f/5f and post-actinide nominalOuterValenceElectrons via elfCoreRadiusAng
+  assert.ok(elfCoreRadiusAng(79, 19) > 0, 'Au def2-ECP (Z_eff=19, 5s5p semi-core) must retain core radius');
+  assert.equal(elfCoreRadiusAng(79, 11), 0, 'Au large-core ECP68 (Z_eff=11, 5d10 6s1) must have no core basin');
+  assert.ok(elfCoreRadiusAng(72, 12) > 0, 'Hf def2-ECP (Z_eff=12) must retain semi-core radius');
+  assert.equal(elfCoreRadiusAng(72, 4), 0, 'Hf valence-only ECP (Z_eff=4) must have no core basin');
+  assert.ok(elfCoreRadiusAng(92, 32) > 0, 'U small-core ECP60 (Z_eff=32) must retain semi-core radius');
+  assert.equal(elfCoreRadiusAng(92, 6), 0, 'U valence-only ECP (Z_eff=6) must have no core basin');
+  assert.ok(elfCoreRadiusAng(104, 12) > 0, 'Rf (post-actinide 6d) small-core ECP (Z_eff=12) must retain semi-core radius');
+  assert.equal(elfCoreRadiusAng(104, 4), 0, 'Rf valence-only ECP (Z_eff=4) must have no core basin');
+  assert.ok(elfCoreRadiusAng(118, 18) > 0, 'Og (post-actinide 7p) small-core ECP (Z_eff=18) must retain semi-core radius');
+  assert.equal(elfCoreRadiusAng(118, 8), 0, 'Og valence-only ECP (Z_eff=8) must have no core basin');
+
+  // 2) Two separate unbonded H fragments (z <= 1) with a shallow saddle (Δη = 0.008 < sameOwnerFarTol=0.012)
+  // Previously both got rootOwner = -1 -> sameOwner=true -> erroneously merged into 1 lone basin.
+  const hAtoms = [
+    { element: 'H', x: -0.9, y: 0, z: 0 },
+    { element: 'H', x: 0.9, y: 0, z: 0 },
+  ];
+  const nx = 19;
+  const ny = 5;
+  const nz = 5;
+  const elfData = new Float32Array(nx * ny * nz);
+  for (let ix = 0; ix < nx; ix += 1) {
+    const x = -1.8 + ix * 0.2;
+    for (let iy = 0; iy < ny; iy += 1) {
+      const y = -0.4 + iy * 0.2;
+      for (let iz = 0; iz < nz; iz += 1) {
+        const z = -0.4 + iz * 0.2;
+        const r1 = Math.hypot(x + 0.9, y, z);
+        const r2 = Math.hypot(x - 0.9, y, z);
+        // Two peaks at x=-0.9 and x=+0.9 (~0.92) with a bridge saddle at x=0 (~0.912)
+        const dxEdge = Math.max(0, Math.abs(x) - 0.9);
+        const base = 0.912 * Math.exp(-(y * y + z * z) / 0.12) * Math.exp(-(dxEdge * dxEdge) / 0.15);
+        const bump = 0.01 * (Math.exp(-(r1 * r1) / 0.08) + Math.exp(-(r2 * r2) / 0.08));
+        elfData[(ix * ny + iy) * nz + iz] = Math.min(1, base + bump);
+      }
+    }
+  }
+  const hCube = {
+    nx,
+    ny,
+    nz,
+    origin: [-1.8, -0.4, -0.4] as [number, number, number],
+    ax: [0.2, 0, 0] as [number, number, number],
+    ay: [0, 0.2, 0] as [number, number, number],
+    az: [0, 0, 0.2] as [number, number, number],
+    data: elfData,
+  };
+  const hRes = classifyElfBasinsWithCounts(hAtoms, hCube);
+  assert.equal(hRes.counts.lone, 2, 'Two distinct H fragments must not merge via z <= 1 rootOwner fallback');
+
+  // 3) External .cube core breakdown preserves distinct rootIds on the same heavy atom (e.g., K and L shells)
+  const arAtoms = [{ element: 'Ar', x: 0, y: 0, z: 0 }];
+  const gN = 5;
+  const extElf = new Float32Array(gN * gN * gN).fill(0.05);
+  const extBasin = new Float32Array(gN * gN * gN).fill(0);
+  const extRho = new Float32Array(gN * gN * gN).fill(0.01);
+  const gIdx = (i: number, j: number, k: number) => (i * gN + j) * gN + k;
+  // Core basin ID 1 at nucleus (K-shell) and ID 2 in adjacent shell voxel (L-shell)
+  extElf[gIdx(2, 2, 2)] = 0.98;
+  extBasin[gIdx(2, 2, 2)] = 1;
+  extRho[gIdx(2, 2, 2)] = 5.0;
+  extElf[gIdx(2, 2, 3)] = 0.92;
+  extBasin[gIdx(2, 2, 3)] = 2;
+  extRho[gIdx(2, 2, 3)] = 3.0;
+  const makeVol = (data: Float32Array, kind: 'elf' | 'cube') => ({
+    title: 'Ar',
+    atoms: arAtoms,
+    nx: gN,
+    ny: gN,
+    nz: gN,
+    origin: [-0.4, -0.4, -0.4] as [number, number, number],
+    ax: [0.2, 0, 0] as [number, number, number],
+    ay: [0, 0.2, 0] as [number, number, number],
+    az: [0, 0, 0.2] as [number, number, number],
+    data,
+    maxAbs: 1,
+    hasNegative: false,
+    kind,
+  });
+  const elfVol = makeVol(extElf, 'elf');
+  const basinVol = makeVol(extBasin, 'cube');
+  const mappedBasins = new Uint8Array(gN * gN * gN);
+  mappedBasins[gIdx(2, 2, 2)] = ELF_BASIN_CORE;
+  mappedBasins[gIdx(2, 2, 3)] = ELF_BASIN_CORE;
+  const extSummary = summarizeExternalElfBasinCube(arAtoms, elfVol, basinVol, mappedBasins, extRho);
+  assert.equal(extSummary.core.count, 2);
+  const coreBasins = (extSummary.basins ?? []).filter((b) => b.kind === 'core');
+  assert.equal(coreBasins.length, 2, 'External .cube core breakdown must preserve distinct core rootIds');
+});
+
+test('regression: cubeParser preserves effectiveZ and exports effectiveZ ?? zNum instead of Mulliken charge', () => {
+  const cubeText = [
+    'ECP Cube Test',
+    'Au with def2-ECP and all-electron C',
+    '   3    0.0    0.0    0.0',
+    '   2    0.5    0.0    0.0',
+    '   2    0.0    0.5    0.0',
+    '   2    0.0    0.0    0.5',
+    '  79   19.000000    0.0    0.0    0.0',
+    '   6    6.000000    2.0    0.0    0.0',
+    '   8    0.000000    4.0    0.0    0.0',
+    '0.1 -0.1 0.2 -0.2 0.3 -0.3',
+    '0.4 -0.4',
+  ].join('\n');
+
+  const parsed = parseCubeVolume(cubeText, 'au_ecp.cube');
+  assert.equal(parsed.atoms[0].element, 'Au');
+  assert.equal(parsed.atoms[0].effectiveZ, 19);
+  assert.equal(parsed.atoms[1].element, 'C');
+  assert.equal(parsed.atoms[1].effectiveZ, undefined);
+  assert.equal(parsed.atoms[2].element, 'O');
+  assert.equal(parsed.atoms[2].effectiveZ, undefined, 'Placeholder 0.0 nuclear charge must not set effectiveZ=0');
+
+  // Attach Mulliken partial charges and ensure formatCubeFile exports effectiveZ ?? zNum, NOT charge
+  parsed.atoms[0].charge = 0.35;
+  parsed.atoms[1].charge = -0.25;
+  parsed.atoms[2].charge = -0.65;
+  const exported = formatCubeFile(parsed);
+  const expLines = exported.split('\n');
+  const auCols = expLines[6].trim().split(/\s+/).map(Number);
+  const cCols = expLines[7].trim().split(/\s+/).map(Number);
+  const oCols = expLines[8].trim().split(/\s+/).map(Number);
+  assert.equal(auCols[0], 79);
+  assert.ok(Math.abs(auCols[1] - 19) < 1e-6, `Expected Au nuclear charge 19, got ${auCols[1]}`);
+  assert.equal(cCols[0], 6);
+  assert.ok(Math.abs(cCols[1] - 6) < 1e-6, `Expected C nuclear charge 6 (not Mulliken -0.25), got ${cCols[1]}`);
+  assert.equal(oCols[0], 8);
+  assert.ok(Math.abs(oCols[1] - 8) < 1e-6, `Expected O nuclear charge 8 (not Mulliken -0.65), got ${oCols[1]}`);
+
+  // Round-trip preserves effectiveZ
+  const reparsed = parseCubeVolume(exported, 'au_ecp_rt.cube');
+  assert.equal(reparsed.atoms[0].effectiveZ, 19);
+  assert.equal(reparsed.atoms[1].effectiveZ, undefined);
+  assert.equal(reparsed.atoms[2].effectiveZ, undefined);
+});
+
+test('regression: LogAnalysisView preserves effectiveZ in XYZ edits and separates entropyCalMolK units', () => {
+  // 1) buildAtomsFromXyzDraft preserves effectiveZ when element is unchanged, drops if element changes
+  const atoms = buildAtomsFromXyzDraft([
+    { element: 'Au', originalElement: 'Au', x: '0.1', y: '0.2', z: '0.3', charge: 0.2, effectiveZ: 19 },
+    { element: 'C', originalElement: 'Au', x: '1.0', y: '0.0', z: '0.0', effectiveZ: 19 },
+  ]);
+  assert.ok(atoms);
+  assert.equal(atoms!.length, 2);
+  assert.equal(atoms![0].effectiveZ, 19, 'effectiveZ must be preserved when editing coordinates');
+  assert.equal(atoms![0].charge, 0.2);
+  assert.equal(atoms![1].element, 'C');
+  assert.equal(atoms![1].effectiveZ, undefined, 'effectiveZ must be cleared if element symbol changes');
+
+  // 2) buildThermoTableExportSpec places entropyCalMolK in its own cal/(mol·K) column, not kcal/mol
+  const withEntropy = buildThermoTableExportSpec(
+    {
+      name: 'water.log',
+      summary: {
+        scfEnergy: -76.42,
+        gibbsFreeEnergy: -76.418,
+        entropyCalMolK: 45.12,
+        temperatureK: 298.15,
+      },
+    },
+    'en',
+    'water',
+  );
+  assert.deepEqual(
+    withEntropy.spec.columns.map((c) => c.key),
+    ['prop', 'ha', 'kcal', 'entropy'],
+  );
+  assert.equal(withEntropy.spec.columns[3].label, 'cal/(mol·K)');
+  assert.deepEqual(withEntropy.csvHeaders, ['Property', 'Hartree', 'kcal_mol', 'cal_mol_K']);
+  const entropyRow = withEntropy.spec.rows[withEntropy.spec.rows.length - 1];
+  assert.equal(entropyRow[1], '', 'Entropy row Hartree cell must be empty');
+  assert.equal(entropyRow[2], '', 'Entropy row kcal/mol cell must be empty');
+  assert.equal(entropyRow[3], 45.12, 'Entropy value must reside in dedicated cal/(mol·K) column');
+  assert.equal(withEntropy.spec.rows[0][3], '', 'Energy rows must leave cal/(mol·K) column empty');
+
+  // Without entropy, keeps 3 columns
+  const noEntropy = buildThermoTableExportSpec(
+    {
+      name: 'water.log',
+      summary: { scfEnergy: -76.42 },
+    },
+    'en',
+    'water',
+  );
+  assert.deepEqual(
+    noEntropy.spec.columns.map((c) => c.key),
+    ['prop', 'ha', 'kcal'],
+  );
+});
+
+test('regression: fchkParser delimits headers after 2 title lines and rejects misaligned orbitalBasis', () => {
+  const fchk = [
+    'Charge                                     I               99',
+    'Number of atoms                            I               99',
+    'Charge extra                               I                5',
+    'Number of atoms                            I                1',
+    'Charge                                     I                0',
+    'Multiplicity                               I                1',
+    'Number of alpha electrons                  I                1',
+    'Number of beta electrons                   I                1',
+    'Number of basis functions                  I                3',
+    'Total Energy                               R     -1.100000000000000E+00',
+    'Atomic numbers                             I   N=           1',
+    '           1',
+    'Current cartesian coordinates              R   N=           3',
+    '  0.00000000E+00  0.00000000E+00  0.00000000E+00',
+    'Shell types                                I   N=           1',
+    '           0',
+    'Number of primitives per shell             I   N=           1',
+    '           1',
+    'Shell to atom map                          I   N=           1',
+    '           1',
+    'Primitive exponents                        R   N=           1',
+    '  1.00000000E+00',
+    'Contraction coefficients                   R   N=           1',
+    '  1.00000000E+00',
+    'Alpha Orbital Energies                     R   N=           1',
+    ' -5.00000000E-01',
+    'Alpha MO coefficients                      R   N=           3',
+    '  1.00000000E+00  0.00000000E+00  0.00000000E+00',
+  ].join('\n');
+
+  const ds = parseFchk(fchk, 'misaligned.fchk');
+  assert.equal(ds.frames[0].atoms.length, 1);
+  assert.equal(ds.summary.charge, 0, 'Must ignore title lines and prefix-colliding headers');
+  assert.equal(ds.orbitalBasis, undefined, 'Must not return misaligned orbitalBasis when nBasis != countBasisFunctions');
+  assert.equal(ds.cube, undefined);
+});
+
+test('regression: moldenParser handles blankless [GTO], sparse/empty [MO], and [10F] before [5D]', () => {
+  const molden = [
+    '[Molden Format]',
+    '[10F]',
+    '[5D]',
+    '[Atoms] Angs',
+    'H 1 1 0.0 0.0 0.0',
+    'H 2 1 0.0 0.0 0.74',
+    '[GTO]',
+    '1 0',
+    's 1 1.0',
+    '  1.0 1.0',
+    'f 1 1.0',
+    '  0.8 1.0',
+    '2 0',
+    's 1 1.0',
+    '  1.0 1.0',
+    '[MO]',
+    'Sym= 1a',
+    'Ene= -1.0',
+    'Spin= Alpha',
+    'Occup= 2.0',
+    'Sym= 2a',
+    'Ene= -0.5',
+    'Spin= Alpha',
+    'Occup= 2.0',
+    '  1 0.7071',
+  ].join('\n');
+
+  const ds = parseMolden(molden, 'test.molden');
+  assert.ok(ds.orbitalBasis);
+  assert.equal(ds.orbitalBasis!.shells.length, 3, 'Must split [GTO] atoms without blank lines');
+  assert.equal(ds.orbitalBasis!.shells[2].atomIndex, 1, 'Atom 2 shell must keep atomIndex 1');
+  assert.equal(ds.orbitalBasis!.shells[1].isSpherical, false, '[10F] before [5D] must keep Cartesian 10F');
+  assert.equal(countBasisFunctions(ds.orbitalBasis!), 12, '1S + 10F + 1S = 12 basis functions');
+  assert.equal(ds.orbitalBasis!.mos.length, 2, 'Empty-coeff MO must not merge into next MO');
+  assert.equal(ds.orbitalBasis!.mos[0].label, '1a');
+  assert.equal(ds.orbitalBasis!.mos[1].label, '2a');
+  assert.equal(ds.orbitalBasis!.mos[1].coeffs.length, 12, 'Sparse MO must be padded to nBf, not truncated by maxIdx');
+});
+
+test('regression: gaussianParser preserves long TS route, resets multi-step modes, keeps Beta channels, and separates orientations', () => {
+  const log = `
+ #p wB97XD/def2-TZVP empiricaldispersion=gd3bj scrf=(smd,solvent=acetonitrile) opt=(ts,calcfc,noeigen) freq
+ ----------------------------------------------------------------------
+                         Input orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.900000
+ ---------------------------------------------------------------------
+                         Standard orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.900000
+ ---------------------------------------------------------------------
+ SCF Done:  E(UwB97XD) =  -1.100000     A.U. after   6 cycles
+                         Input orientation:
+ ---------------------------------------------------------------------
+ Center     Atomic      Atomic             Coordinates (Angstroms)
+ Number     Number       Type             X           Y           Z
+ ---------------------------------------------------------------------
+      1          1           0        0.000000    0.000000    0.000000
+      2          1           0        0.000000    0.000000    0.740000
+ ---------------------------------------------------------------------
+ SCF Done:  E(UwB97XD) =  -1.150000     A.U. after   5 cycles
+ Alpha  occ. eigenvalues --   -0.50000
+ Alpha virt. eigenvalues --    0.30000
+  Beta  occ. eigenvalues --   -0.40000
+  Beta virt. eigenvalues --    0.10000
+ Harmonic frequencies (cm**-1), IR intensities (KM/Mole):
+                      1
+                      A
+ Frequencies --   -500.0000
+ IR Inten    --     10.0000
+  Atom  AN      X      Y      Z
+     1   1     0.00   0.00   0.50
+     2   1     0.00   0.00  -0.50
+ Harmonic frequencies (cm**-1), IR intensities (KM/Mole):
+                      1
+                      A
+ Frequencies --   -320.0000
+ IR Inten    --     12.0000
+  Atom  AN      X      Y      Z
+     1   1     0.00   0.00   0.50
+     2   1     0.00   0.00  -0.50
+ Excited State   1:      Triplet-A      3.5000 eV  354.24 nm  f=0.0000
+      1B -> 2B         0.70000
+`.trim();
+
+  const ds = parseGaussianLog(log, 'ts_open.log');
+  assert.equal(ds.frames.length, 2, 'Must select consistent Input orientation with both steps');
+  assert.equal(ds.frames[0].energy, -1.1);
+  assert.equal(ds.frames[1].energy, -1.15);
+  assert.equal(ds.modes.length, 1, 'Multi-step frequency blocks must reset previous modes');
+  assert.equal(ds.modes[0].frequency, -320);
+  assert.ok(
+    !(ds.summary.diagnostics ?? []).some((d) => d.code === 'IMAGINARY_MODES'),
+    'Long route with opt=(ts,...) beyond 72 chars must be detected as TS job',
+  );
+  // Global HOMO = max(-0.50, -0.40) = -0.40 Ha; LUMO = min(0.30, 0.10) = 0.10 Ha -> gap = 0.50 Ha
+  assert.ok(Math.abs((ds.summary.homoLumoGapEv ?? 0) - 0.5 * HARTREE_TO_EV) < 1e-3);
+  assert.equal(ds.excitedStates[0]?.transitions?.[0]?.spin, 'Beta');
+});
+
+test('regression: orcaParser parses SPIN DOWN, isolates SOC from spin-free, clears irByMode, and keeps RPA weight signs', () => {
+  const out = `
+|  1> ! UKS B3LYP def2-SVP TDDFT
+---------------------------------
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H      0.000000    0.000000    0.000000
+  H      0.000000    0.000000    0.740000
+FINAL SINGLE POINT ENERGY     -1.150000000
+ORBITAL ENERGIES
+----------------
+SPIN UP ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.500000       -13.6057
+   1   0.0000       0.300000         8.1634
+
+SPIN DOWN ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.400000       -10.8846
+   1   0.0000       0.100000         2.7211
+
+VIBRATIONAL FREQUENCIES
+-----------------------
+   0:      1500.00 cm**-1
+IR SPECTRUM
+-----------
+   0:   1500.00    0.001000    99.90   0.000100
+VIBRATIONAL FREQUENCIES
+-----------------------
+   0:      1600.00 cm**-1
+IR SPECTRUM
+-----------
+   1:   1600.00    0.001000    12.30   0.000100
+
+TD-DFT/TDA EXCITED STATES (SINGLETS)
+STATE  1:  E=   0.200000 au      5.442 eV    43895.0 cm**-1
+     0a ->   1a  :     0.980000
+     0a <-   1a  :    -0.020000
+
+ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+   1   43895.0   227.8   0.150000
+
+SOC CORRECTED ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS
+   1   43100.0   232.0   0.001000
+`.trim();
+
+  const ds = parseOrcaOut(out, 'open_soc.out');
+  assert.ok(Math.abs((ds.summary.homoEv ?? 0) + 10.8846) < 1e-3, 'Must include SPIN DOWN HOMO');
+  assert.ok(Math.abs((ds.summary.lumoEv ?? 0) - 2.7211) < 1e-3, 'Must include SPIN DOWN LUMO');
+  assert.equal(ds.modes[0].irIntensity, 0, 'irByMode must be cleared between IR SPECTRUM blocks');
+  assert.equal(ds.excitedStates.length, 1);
+  assert.equal(ds.excitedStates[0].oscillatorStrength, 0.15, 'SOC table must not overwrite spin-free spectrum');
+  assert.ok(
+    Math.abs((ds.excitedStates[0].transitions?.[0]?.weight ?? 0) - 0.96) < 1e-6,
+    'Signed RPA weights (0.98 + -0.02 = 0.96) must preserve sign',
+  );
+});
+
+test('regression: thermochemistry excludes imaginary states, avoids partial deltaGHa on E fallback, and checks log temperatureK', () => {
+  const makeDs = (
+    name: string,
+    scf: number,
+    g: number | undefined,
+    imag: number,
+    tempK?: number,
+  ) => ({
+    id: name,
+    name,
+    dataset: {
+      id: name,
+      name,
+      source: 'gaussian' as const,
+      frames: [{ atoms: [{ element: 'H', x: 0, y: 0, z: 0 }] }],
+      modes: imag > 0 ? [{ index: 1, frequency: -250, irIntensity: 10, displacements: [] }] : [],
+      excitedStates: [],
+      summary: {
+        formula: 'H',
+        method: 'B3LYP/6-31G(d)',
+        scfEnergy: scf,
+        gibbsFreeEnergy: g,
+        imaginaryCount: imag,
+        temperatureK: tempK,
+      },
+    },
+  });
+
+  // 1) Imaginary state excluded from equilibrium Boltzmann populations
+  const rowsImag = computeBoltzmannComparison(
+    [
+      makeDs('minA', -10.0, -9.95, 0, 350),
+      makeDs('ts', -9.99, -9.94, 1, 350),
+      makeDs('minB', -10.0, -9.95, 0, 350),
+    ],
+    298.15,
+  );
+  assert.equal(rowsImag[1].excludedFromEquilibrium, true);
+  assert.equal(rowsImag[1].boltzmannPct, undefined, 'TS with imaginaryCount > 0 must be excluded from equilibrium population');
+  assert.ok(Math.abs((rowsImag[0].boltzmannPct ?? 0) - 50) < 1e-3);
+  assert.ok(Math.abs((rowsImag[2].boltzmannPct ?? 0) - 50) < 1e-3);
+  const warns = analyzeBoltzmannWarnings(rowsImag, 298.15);
+  assert.ok(warns.some((w) => w.code === 'imaginary-excluded'));
+  assert.ok(warns.some((w) => w.code === 'gibbs-temp-mismatch'), 'Must warn when log G temperature (350 K) differs from target T (298.15 K)');
+
+  // 2) Partial G -> boltzSource falls back to 'E' and deltaGHa is omitted
+  const rowsPartialG = computeBoltzmannComparison([
+    makeDs('c1', -10.0, -9.95, 0),
+    makeDs('c2', -9.99, undefined, 0),
+  ]);
+  assert.equal(rowsPartialG[0].boltzmannSource, 'E');
+  assert.equal(rowsPartialG[0].deltaGHa, undefined, 'Must not emit partial deltaGHa when boltzSource falls back to E');
+  assert.equal(rowsPartialG[1].deltaGHa, undefined);
+});
+
+test('regression: theodore resolves interleaved Alpha/Beta MOs, warns on out-of-range pairs/partition, and handles RPA weights', () => {
+  const atoms = [
+    { element: 'H', x: 0, y: 0, z: 0 },
+    { element: 'H', x: 0, y: 0, z: 2.0 },
+  ];
+  const basis = {
+    shells: [
+      { atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] },
+      { atomIndex: 1, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] },
+    ],
+    // Interleaved Alpha/Beta MOs: [A0, B0, A1, B1]
+    mos: [
+      { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1, 0] },
+      { index: 2, energyHa: -0.4, occ: 1, spin: 'Beta' as const, coeffs: [1, 0] },
+      { index: 3, energyHa: 0.2, occ: 0, spin: 'Alpha' as const, coeffs: [0, 1] },
+      { index: 4, energyHa: 0.3, occ: 0, spin: 'Beta' as const, coeffs: [0, 1] },
+    ],
+    homoIndex: 1,
+  };
+
+  assert.equal(resolveSpinMoIndex(0, 'Alpha', basis.mos), 0);
+  assert.equal(resolveSpinMoIndex(1, 'Alpha', basis.mos), 2);
+  assert.equal(resolveSpinMoIndex(0, 'Beta', basis.mos), 1);
+  assert.equal(resolveSpinMoIndex(1, 'Beta', basis.mos), 3);
+  assert.equal(resolveSpinMoIndex(2, 'Beta', basis.mos), -1);
+
+  // buildTheodoreDataFromExcitedStates + analyzeTheodoreWithBasis must not double-offset Beta
+  const td = buildTheodoreDataFromExcitedStates(
+    [
+      {
+        state: 1,
+        energyEv: 4.0,
+        wavelengthNm: 310,
+        oscillatorStrength: 0.1,
+        transitions: [{ holeMoIdx: 0, particleMoIdx: 1, weight: 1.0, coeff: 1.0, spin: 'Beta' }],
+      },
+    ],
+    basis,
+    atoms,
+  );
+  assert.ok(td);
+  assert.equal(td!.transitions[0].pairs[0].holeMoIdx, 1);
+  assert.equal(td!.transitions[0].pairs[0].particleMoIdx, 3);
+  const resOk = analyzeTheodoreWithBasis(basis, [0, 1], td!.transitions, atoms);
+  assert.equal(resOk.analysis[0].character, 'CT(A->B)');
+  assert.equal(resOk.warnings, undefined);
+
+  // Out-of-range pairs, short fragmentPartition, and negative RPA weight without signed coeff emit warnings
+  const resWarn = analyzeTheodoreWithBasis(
+    basis,
+    [0], // missing atom 1
+    [
+      {
+        state: 1,
+        energyEv: 4.0,
+        pairs: [
+          { holeMoIdx: 0, particleMoIdx: 1, weight: 0.9, spin: 'Beta' },
+          { holeMoIdx: 0, particleMoIdx: 1, weight: -0.1, spin: 'Beta' },
+          { holeMoIdx: 0, particleMoIdx: 9, weight: 0.1, spin: 'Beta' },
+        ],
+      },
+    ],
+    atoms,
+  );
+  assert.ok(resWarn.warnings && resWarn.warnings.length >= 3, `Expected warnings, got ${JSON.stringify(resWarn.warnings)}`);
+});
+
+test('regression: final review fixes (ORCA virtual notice before SPIN DOWN, thermo TS without G / G-only, legacy flat Beta MO)', () => {
+  // 1) ORCA "*Only the first 10 virtual orbitals were printed*" must not abort before SPIN DOWN
+  const orcaOut = `
+|  1> ! UKS B3LYP def2-SVP
+CARTESIAN COORDINATES (ANGSTROEM)
+---------------------------------
+  H      0.000000    0.000000    0.000000
+  H      0.000000    0.000000    0.740000
+FINAL SINGLE POINT ENERGY     -1.150000000
+ORBITAL ENERGIES
+----------------
+SPIN UP ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.500000       -13.6057
+   1   0.0000       0.300000         8.1634
+                  *Only the first 10 virtual orbitals were printed*
+
+SPIN DOWN ORBITALS
+  NO   OCC          E(Eh)            E(eV)
+   0   1.0000      -0.380000       -10.3403
+   1   0.0000       0.080000         2.1769
+`.trim();
+  const orcaDs = parseOrcaOut(orcaOut, 'uks_trunc.out');
+  assert.ok(Math.abs((orcaDs.summary.homoEv ?? 0) + 10.3403) < 1e-3);
+  assert.ok(Math.abs((orcaDs.summary.lumoEv ?? 0) - 2.1769) < 1e-3);
+
+  // 2) Excluded TS without G must not suppress deltaGHa on equilibrium minima, and G-only rows work without scfEnergy
+  const makeRow = (name: string, scf: number | undefined, g: number | undefined, imag: number) => ({
+    id: name,
+    name,
+    dataset: {
+      id: name,
+      name,
+      source: 'gaussian' as const,
+      frames: [{ atoms: [{ element: 'H', x: 0, y: 0, z: 0 }] }],
+      modes: [],
+      excitedStates: [],
+      summary: { formula: 'H', method: 'B3LYP/6-31G(d)', scfEnergy: scf, gibbsFreeEnergy: g, imaginaryCount: imag },
+    },
+  });
+  const rowsTsNoG = computeBoltzmannComparison([
+    makeRow('min1', -10.0, -9.95, 0),
+    makeRow('min2', -10.01, -9.96, 0),
+    makeRow('tsNoG', -9.98, undefined, 1),
+  ]);
+  assert.equal(rowsTsNoG[0].boltzmannSource, 'G');
+  assert.ok(rowsTsNoG[0].deltaGHa !== undefined && rowsTsNoG[1].deltaGHa !== undefined);
+  assert.equal(rowsTsNoG[2].deltaGHa, undefined);
+  assert.equal(rowsTsNoG[2].boltzmannPct, undefined);
+
+  const rowsGOnly = computeBoltzmannComparison([
+    makeRow('g1', undefined, -9.95, 0),
+    makeRow('g2', undefined, -9.96, 0),
+  ]);
+  assert.equal(rowsGOnly[0].boltzmannSource, 'G');
+  assert.ok(rowsGOnly[0].deltaGHa !== undefined && rowsGOnly[1].deltaGHa === 0);
+  assert.ok((rowsGOnly[1].boltzmannPct ?? 0) > (rowsGOnly[0].boltzmannPct ?? 0));
+
+  // 3) Legacy contiguous [Alpha, Beta] serialized flat Beta indices (>= nBeta) stay compatible
+  const contiguousMos = [
+    { index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1, 0] },
+    { index: 2, energyHa: 0.2, occ: 0, spin: 'Alpha' as const, coeffs: [0, 1] },
+    { index: 1, energyHa: -0.4, occ: 1, spin: 'Beta' as const, coeffs: [1, 0] },
+    { index: 2, energyHa: 0.3, occ: 0, spin: 'Beta' as const, coeffs: [0, 1] },
+  ];
+  assert.equal(resolveSpinMoIndex(0, 'Beta', contiguousMos), 2);
+  assert.equal(resolveSpinMoIndex(1, 'Beta', contiguousMos), 3);
+  assert.equal(resolveSpinMoIndex(2, 'Beta', contiguousMos), 2, 'Legacy flat Beta index 2 must map to 2');
+  assert.equal(resolveSpinMoIndex(3, 'Beta', contiguousMos), 3, 'Legacy flat Beta index 3 must map to 3');
+  assert.equal(resolveSpinMoIndex(4, 'Beta', contiguousMos), -1, 'Truly out-of-range Beta index must still return -1');
+});
+
+test('regression: remaining audit fixes (ROHF FCHK/ELF, dipole, irrep MOs, ORCA Molden norm, Gaussian Z-Matrix/MP2, forbidden spectra)', () => {
+  // 1) FCHK ROHF doublet (nAlpha=2, nBeta=1, no Beta MO block) + Dipole Moment + ESP Charges fallback
+  const rohfFchk = [
+    'Li ROHF test',
+    'SP        ROHF      STO-3G',
+    'Number of atoms                            I                1',
+    'Charge                                     I                0',
+    'Multiplicity                               I                2',
+    'Number of electrons                        I                3',
+    'Number of alpha electrons                  I                2',
+    'Number of beta electrons                   I                1',
+    'Number of basis functions                  I                2',
+    'Total Energy                               R      -7.31552598',
+    'Atomic numbers                             I   N=           1',
+    '           3',
+    'Nuclear charges                            R   N=           1',
+    '  3.00000000E+00',
+    'Current cartesian coordinates              R   N=           3',
+    '  0.00000000E+00  0.00000000E+00  0.00000000E+00',
+    'ESP Charges                                R   N=           1',
+    '  0.00000000E+00',
+    'Dipole Moment                              R   N=           3',
+    '  0.00000000E+00  0.00000000E+00  1.00000000E+00',
+    'Shell types                                I   N=           2',
+    '           0           0',
+    'Number of primitives per shell             I   N=           2',
+    '           1           1',
+    'Shell to atom map                          I   N=           2',
+    '           1           1',
+    'Primitive exponents                        R   N=           2',
+    '  1.61195750E+01  6.36289700E-01',
+    'Contraction coefficients                   R   N=           2',
+    '  1.00000000E+00  1.00000000E+00',
+    'Alpha Orbital Energies                     R   N=           2',
+    ' -2.47770000E+00 -1.96300000E-01',
+    'Alpha MO coefficients                      R   N=           4',
+    '  1.00000000E+00  0.00000000E+00  0.00000000E+00  1.00000000E+00',
+  ].join('\n');
+  const rohfDs = parseFchk(rohfFchk, 'li_rohf.fchk');
+  assert.ok(rohfDs.orbitalBasis);
+  assert.equal(rohfDs.orbitalBasis!.mos[0].occ, 2, 'ROHF doubly occupied core MO must have occ=2');
+  assert.equal(rohfDs.orbitalBasis!.mos[1].occ, 1, 'ROHF SOMO must have occ=1');
+  assert.ok(Math.abs((rohfDs.summary.dipoleDebye ?? 0) - 2.541746473) < 1e-4, 'FCHK Dipole Moment must convert a.u. to Debye');
+  assert.equal(rohfDs.frames[0].atoms[0].charge, 0, 'ESP Charges fallback must populate atom charge');
+
+  // 2) Single-electron H atom ELF uses spin-polarized branch (exact cancellation -> ELF ~ 1 near nucleus)
+  const hBasis = {
+    shells: [{ atomIndex: 0, type: 'S' as const, primitives: [{ alpha: 1.0, coeff: 1.0 }] }],
+    mos: [{ index: 1, energyHa: -0.5, occ: 1, spin: 'Alpha' as const, coeffs: [1.0] }],
+    homoIndex: 0,
+  };
+  const hElf = evaluateElfGrid(hBasis, [{ element: 'H', x: 0, y: 0, z: 0 }], 16);
+  assert.ok(hElf.maxAbs > 0.99, `1-electron H atom ELF peak must be ~1.0, got ${hElf.maxAbs}`);
+
+  // 3) Symmetry-blocked (irrep-ordered) MOs still find true highest-energy HOMO and lowest-energy LUMO
+  const irrepMos = [
+    { index: 1, energyHa: -0.8, occ: 2, coeffs: [1] },
+    { index: 2, energyHa: 0.4, occ: 0, coeffs: [1] }, // irrep A1 virtual (higher than B1 virtual)
+    { index: 3, energyHa: -0.3, occ: 2, coeffs: [1] }, // irrep B1 occupied (true HOMO)
+    { index: 4, energyHa: 0.1, occ: 0, coeffs: [1] }, // irrep B1 virtual (true LUMO)
+  ];
+  const irrepFrontier = computeFrontierOrbitals(irrepMos);
+  assert.equal(irrepFrontier.homoIndex, 2);
+  assert.equal(irrepFrontier.lumoIndex, 3);
+  assert.equal(formatMoTag(2, irrepFrontier.homoIndex, irrepMos), 'HOMO');
+  assert.equal(formatMoTag(3, irrepFrontier.homoIndex, irrepMos), 'LUMO');
+
+  // 4) Molden with parenthesized [Atoms] (Angs), non-sequential atom IDs, and orca_2mkl pre-normalized primitives
+  const alpha1 = 3.42525091;
+  const nPrim1 = Math.pow((2 * alpha1) / Math.PI, 0.75);
+  const orcaMolden = [
+    '[Molden Format]',
+    '[Title]',
+    'Molden file created by orca_2mkl',
+    '[Atoms] (Angs)',
+    'H 10 1 0.0 0.0 0.0',
+    'H 20 1 0.0 0.0 0.74',
+    '[GTO]',
+    '10 0',
+    's 1 1.00',
+    `  ${alpha1}  ${nPrim1}`,
+    '20 0',
+    's 1 1.00',
+    `  ${alpha1}  ${nPrim1}`,
+    '[MO]',
+    'Ene= -0.5',
+    'Spin= Alpha',
+    'Occup= 2.0',
+    '1 0.70710678',
+    '2 0.70710678',
+  ].join('\n');
+  const orcaMDs = parseMolden(orcaMolden, 'orca.molden.input');
+  assert.ok(Math.abs(orcaMDs.frames[0].atoms[1].z - 0.74) < 1e-6, '[Atoms] (Angs) must keep Angstrom coordinates');
+  assert.equal(orcaMDs.orbitalBasis!.shells[0].atomIndex, 0, 'Non-sequential atom ID 10 must map to index 0');
+  assert.equal(orcaMDs.orbitalBasis!.shells[1].atomIndex, 1, 'Non-sequential atom ID 20 must map to index 1');
+  assert.ok(
+    Math.abs(orcaMDs.orbitalBasis!.shells[0].primitives[0].coeff - 1.0) < 1e-6,
+    'orca_2mkl pre-normalized primitive coefficient must be un-baked to 1.0',
+  );
+
+  // 5) Gaussian Z-Matrix orientation fallback + post-HF EUMP2 energy superseding HF SCF Done
+  const gZmatMp2 = [
+    ' # MP2/6-31G(d)',
+    ' Z-Matrix orientation:',
+    ' ---------------------------------------------------------------------',
+    ' Center     Atomic      Atomic             Coordinates (Angstroms)',
+    ' Number     Number       Type             X           Y           Z',
+    ' ---------------------------------------------------------------------',
+    '      1          1           0        0.000000    0.000000    0.000000',
+    '      2          1           0        0.000000    0.000000    0.740000',
+    ' ---------------------------------------------------------------------',
+    ' SCF Done:  E(RHF) =  -1.126827830     A.U. after    5 cycles',
+    ' E2 =    -0.2633058511D-01 EUMP2 =    -0.1153158415D+01',
+    ' Normal termination of Gaussian 16.',
+  ].join('\n');
+  const gMp2Ds = parseGaussianLog(gZmatMp2, 'h2_mp2.log');
+  assert.equal(gMp2Ds.frames.length, 1);
+  assert.ok(Math.abs((gMp2Ds.summary.scfEnergy ?? 0) - -1.153158415) < 1e-7, 'EUMP2 must supersede uncorrelated RHF energy');
+
+  // 6) IR forbidden mode (intensity=0) and UV dark state (f=0) do not produce artificial floor peaks in SVG export
+  const darkDs = {
+    id: 'dark',
+    name: 'dark',
+    source: 'gaussian' as const,
+    frames: [{ atoms: [{ element: 'H', x: 0, y: 0, z: 0 }] }],
+    modes: [{ index: 1, frequency: 1500, irIntensity: 0, displacements: [[0, 0, 1] as [number, number, number]] }],
+    excitedStates: [{ state: 1, energyEv: 3.1, wavelengthNm: 400, oscillatorStrength: 0 }],
+    summary: { formula: 'H' },
+  };
+  const irCtx = { kind: 'ir' as const, dataset: darkDs };
+  const uvCtx = { kind: 'uv' as const, dataset: darkDs };
+  const irSvg = buildPublicationChartSvg(irCtx, getDefaultChartExportConfig(irCtx, 'en', 'kcal'), 'en');
+  const uvSvg = buildPublicationChartSvg(uvCtx, getDefaultChartExportConfig(uvCtx, 'en', 'kcal'), 'en');
+  assert.ok(irSvg.svg.startsWith('<svg ') && uvSvg.svg.startsWith('<svg '));
+  // Verify the curve path stays strictly on the baseline (no phantom peak from floor=1 or floor=0.001)
+  const checkFlatBaseline = (svg: string, baselineY: number, label: string) => {
+    const m = svg.match(/<path d="([^"]+)" fill="none"/);
+    assert.ok(m, `${label}: expected curve path`);
+    const ys = [...m![1].matchAll(/[ML]\s+[\d.-]+\s+([\d.-]+)/g)].map((g) => Number(g[1]));
+    assert.ok(ys.length > 10);
+    for (const y of ys) {
+      assert.ok(Math.abs(y - baselineY) < 0.05, `${label}: expected flat baseline y=${baselineY}, got ${y}`);
+    }
+  };
+  checkFlatBaseline(irSvg.svg, irSvg.layout.padT + irSvg.layout.plotH, 'IR forbidden mode');
+  checkFlatBaseline(uvSvg.svg, uvSvg.layout.padT + uvSvg.layout.plotH, 'UV dark state');
+});
+
 
 
 

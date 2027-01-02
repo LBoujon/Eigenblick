@@ -41,11 +41,23 @@ export interface ComparisonRow {
   boltzmannPct?: number;
   boltzmannSource: 'G' | 'E' | 'none';
   imaginaryCount: number;
+  /** True when excluded from equilibrium Boltzmann populations (imaginaryCount > 0). */
+  excludedFromEquilibrium?: boolean;
+  /** Reference temperature (K) at which the log's fixed Gibbs free energy G was evaluated. */
+  logTemperatureK?: number;
 }
 
 /**
- * Computes relative energies (ΔE, ΔH, ΔG) and Boltzmann populations (%) across
- * multiple open tabs / conformers at a given temperature (default 298.15 K).
+ * Computes relative energies (ΔE, ΔH, ΔG) and equilibrium Boltzmann populations (%)
+ * across multiple open tabs / conformers at a given temperature (default 298.15 K).
+ *
+ * Physical limits:
+ * - Structures with `imaginaryCount > 0` (TS / saddle points) are marked `excludedFromEquilibrium: true`
+ *   and excluded from equilibrium Boltzmann populations.
+ * - When `boltzmannSource` falls back to `'E'` (not all equilibrium structures have G), partial `deltaGHa`
+ *   values are omitted (`undefined`) to avoid mixing inconsistent energy references.
+ * - When `boltzmannSource === 'G'`, fixed G values parsed from logs are re-weighted at `temperatureK`
+ *   without recomputing G(T) from vibrational frequencies (flagged by `analyzeBoltzmannWarnings`).
  */
 export function computeBoltzmannComparison(
   items: ComparisonInput[],
@@ -68,6 +80,8 @@ export function computeBoltzmannComparison(
       enthalpy: s.enthalpy,
       gibbsFreeEnergy: s.gibbsFreeEnergy,
       imaginaryCount,
+      excludedFromEquilibrium: imaginaryCount > 0,
+      logTemperatureK: s.temperatureK,
     };
   });
 
@@ -84,17 +98,37 @@ export function computeBoltzmannComparison(
     undefined,
   );
 
-  // Use Gibbs Free Energy for Boltzmann if ALL rows with energy have G; otherwise fall back to SCF energy
-  const rowsWithE = baseRows.filter((r) => r.scfEnergy !== undefined);
-  const allHaveG = rowsWithE.length > 0 && rowsWithE.every((r) => r.gibbsFreeEnergy !== undefined);
-  const boltzSource: 'G' | 'E' | 'none' = allHaveG ? 'G' : rowsWithE.length > 0 ? 'E' : 'none';
+  // Only true minima (imaginaryCount === 0) participate in equilibrium Boltzmann populations
+  const eqActiveRows = baseRows.filter(
+    (r) => !r.excludedFromEquilibrium && (r.scfEnergy !== undefined || r.gibbsFreeEnergy !== undefined),
+  );
+  const allEqHaveG = eqActiveRows.length > 0 && eqActiveRows.every((r) => r.gibbsFreeEnergy !== undefined);
+  const eqHasE = eqActiveRows.some((r) => r.scfEnergy !== undefined);
+  const boltzSource: 'G' | 'E' | 'none' = allEqHaveG ? 'G' : eqHasE ? 'E' : 'none';
+
+  const boltzMinE = eqActiveRows.reduce<number | undefined>(
+    (acc, r) => (r.scfEnergy !== undefined ? (acc === undefined ? r.scfEnergy : Math.min(acc, r.scfEnergy)) : acc),
+    undefined,
+  );
+  const boltzMinG = eqActiveRows.reduce<number | undefined>(
+    (acc, r) => (r.gibbsFreeEnergy !== undefined ? (acc === undefined ? r.gibbsFreeEnergy : Math.min(acc, r.gibbsFreeEnergy)) : acc),
+    undefined,
+  );
+
+  // Avoid mixing partial deltaGHa values when Boltzmann falls back to 'E', without letting
+  // excluded non-minima without G suppress deltaGHa on equilibrium minima or requiring scfEnergy.
+  const allActiveRows = baseRows.filter((r) => r.scfEnergy !== undefined || r.gibbsFreeEnergy !== undefined);
+  const allowDeltaG =
+    boltzSource === 'G' ||
+    (boltzSource === 'none' && allActiveRows.length > 0 && allActiveRows.every((r) => r.gibbsFreeEnergy !== undefined));
 
   const weights = baseRows.map((r) => {
-    if (boltzSource === 'G' && r.gibbsFreeEnergy !== undefined && minG !== undefined) {
-      return Math.exp(-(r.gibbsFreeEnergy - minG) / kT);
+    if (r.excludedFromEquilibrium) return 0;
+    if (boltzSource === 'G' && r.gibbsFreeEnergy !== undefined && boltzMinG !== undefined) {
+      return Math.exp(-(r.gibbsFreeEnergy - boltzMinG) / kT);
     }
-    if (boltzSource === 'E' && r.scfEnergy !== undefined && minE !== undefined) {
-      return Math.exp(-(r.scfEnergy - minE) / kT);
+    if (boltzSource === 'E' && r.scfEnergy !== undefined && boltzMinE !== undefined) {
+      return Math.exp(-(r.scfEnergy - boltzMinE) / kT);
     }
     return 0;
   });
@@ -104,13 +138,17 @@ export function computeBoltzmannComparison(
     ...r,
     deltaEHa: r.scfEnergy !== undefined && minE !== undefined ? r.scfEnergy - minE : undefined,
     deltaHHa: r.enthalpy !== undefined && minH !== undefined ? r.enthalpy - minH : undefined,
-    deltaGHa: r.gibbsFreeEnergy !== undefined && minG !== undefined ? r.gibbsFreeEnergy - minG : undefined,
-    boltzmannPct: totalWeight > 0 && weights[idx] > 0 ? (weights[idx] / totalWeight) * 100 : undefined,
+    deltaGHa: allowDeltaG && r.gibbsFreeEnergy !== undefined && minG !== undefined ? r.gibbsFreeEnergy - minG : undefined,
+    boltzmannPct: !r.excludedFromEquilibrium && totalWeight > 0 && weights[idx] > 0 ? (weights[idx] / totalWeight) * 100 : undefined,
     boltzmannSource: boltzSource,
   }));
 }
 
-export type BoltzmannWarningCode = 'formula-mismatch' | 'method-mismatch' | 'gibbs-temp-mismatch';
+export type BoltzmannWarningCode =
+  | 'formula-mismatch'
+  | 'method-mismatch'
+  | 'gibbs-temp-mismatch'
+  | 'imaginary-excluded';
 
 export interface BoltzmannWarning {
   code: BoltzmannWarningCode;
@@ -121,7 +159,9 @@ export interface BoltzmannWarning {
  * Checks physical validity of a multi-structure Boltzmann comparison:
  *  - Formula mismatch (structures are not isomers/conformers)
  *  - Level of theory / method mismatch (energies cannot be subtracted across different functionals/basis sets)
- *  - Temperature mismatch when Gibbs free energies G (computed in the log at 298.15 K) are re-weighted at T != 298.15 K
+ *  - Temperature mismatch when fixed Gibbs free energies G from logs (at T_log, default 298.15 K)
+ *    are re-weighted at a different temperatureK without recomputing G(T)
+ *  - Exclusion of non-minimum structures (imaginaryCount > 0) from equilibrium Boltzmann populations
  */
 export function analyzeBoltzmannWarnings(
   rows: ComparisonRow[],
@@ -148,10 +188,28 @@ export function analyzeBoltzmannWarnings(
   }
 
   const usesG = activeRows.some((r) => r.boltzmannSource === 'G');
-  if (usesG && Math.abs(temperatureK - 298.15) > 0.5) {
+  if (usesG) {
+    const refTemps = activeRows
+      .filter((r) => !r.excludedFromEquilibrium && r.gibbsFreeEnergy !== undefined)
+      .map((r) => r.logTemperatureK ?? 298.15);
+    const hasTempMismatch = refTemps.some((rt) => Math.abs(temperatureK - rt) > 0.5);
+    const uniqueRefTemps = Array.from(new Set(refTemps.map((rt) => `${rt.toFixed(2)} K`)));
+    if (hasTempMismatch || uniqueRefTemps.length > 1) {
+      warnings.push({
+        code: 'gibbs-temp-mismatch',
+        details: [
+          `T = ${temperatureK.toFixed(2)} K`,
+          `log G @ ${uniqueRefTemps.join(', ')} (fixed G; G(T) not recomputed)`,
+        ],
+      });
+    }
+  }
+
+  const excludedImag = activeRows.filter((r) => r.imaginaryCount > 0);
+  if (excludedImag.length > 0) {
     warnings.push({
-      code: 'gibbs-temp-mismatch',
-      details: [`${temperatureK.toFixed(2)} K`],
+      code: 'imaginary-excluded',
+      details: excludedImag.map((r) => `${r.name} (${r.imaginaryCount} imag)`),
     });
   }
 

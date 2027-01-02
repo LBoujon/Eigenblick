@@ -55,9 +55,12 @@ function nominalOuterValenceElectrons(zNum: number): number {
   if (zNum <= 36) return zNum - 28;
   if (zNum <= 48) return zNum - 36;
   if (zNum <= 54) return zNum - 46;
-  if (zNum <= 80) return zNum - 54;
+  if (zNum <= 71) return zNum - 54;
+  if (zNum <= 80) return zNum - 68;
   if (zNum <= 86) return zNum - 78;
-  return zNum - 86;
+  if (zNum <= 103) return zNum - 86;
+  if (zNum <= 112) return zNum - 100;
+  return zNum - 110;
 }
 
 /**
@@ -175,12 +178,13 @@ export function detectRadialCoreRadiiAng(
     }
 
     let bestR = physR;
-    let bestVal = Infinity;
-    for (let s = 1; s < nSteps; s += 1) {
+    // Prioritize the outermost core–valence radial valley (for Period 3+ atoms with
+    // multiple core shells, inner core–core troughs can be deeper than the outer core–valence minimum).
+    for (let s = nSteps - 1; s >= 1; s -= 1) {
       const v = profile[s];
-      if (v < profile[s - 1] && v <= profile[s + 1] && v < 0.72 && v < bestVal) {
-        bestVal = v;
+      if (v < profile[s - 1] - 1e-4 && v <= profile[s + 1] && v < 0.72) {
         bestR = radii[s];
+        break;
       }
     }
     return Math.max(minCoreR, Math.min(1.45 * physR, Math.max(0.55 * physR, bestR)));
@@ -479,20 +483,25 @@ export function buildIndividualElfBasins(
         let kind: 'core' | 'lone' | 'bond' = 'bond';
         if (code === ELF_BASIN_CORE) {
           kind = 'core';
-          let bestA = 0;
-          let bestD2 = Infinity;
-          for (let a = 0; a < atoms.length; a += 1) {
-            if (getElement(atoms[a].element).z <= 1) continue;
-            const dx = px - atoms[a].x;
-            const dy = py - atoms[a].y;
-            const dz = pz - atoms[a].z;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < bestD2) {
-              bestD2 = d2;
-              bestA = a;
+          const rid = rootIds && rootIds[idx] >= 0 ? rootIds[idx] : -1;
+          if (rid >= 0) {
+            key = `core:root:${rid}`;
+          } else {
+            let bestA = 0;
+            let bestD2 = Infinity;
+            for (let a = 0; a < atoms.length; a += 1) {
+              if (getElement(atoms[a].element).z <= 1) continue;
+              const dx = px - atoms[a].x;
+              const dy = py - atoms[a].y;
+              const dz = pz - atoms[a].z;
+              const d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestA = a;
+              }
             }
+            key = `core:${bestA}`;
           }
-          key = `core:${bestA}`;
         } else {
           kind = code === ELF_BASIN_LONE ? 'lone' : 'bond';
           const rid = rootIds && rootIds[idx] >= 0 ? rootIds[idx] : -1;
@@ -515,14 +524,43 @@ export function buildIndividualElfBasins(
     }
   }
 
+  const kept: Array<[string, Acc]> = [];
+  const dropped: Array<[string, Acc]> = [];
+  for (const entry of map.entries()) {
+    const [, acc] = entry;
+    if (acc.electrons >= 0.08 || acc.peakElf >= 0.65) kept.push(entry);
+    else dropped.push(entry);
+  }
+
+  // Fold negligible sub-threshold fragments into the nearest kept basin of the same class
+  // so sum(summary.basins.electrons) remains coherent with class totals in integrateElfBasinPopulations.
+  for (const [, dAcc] of dropped) {
+    let bestTarget: Acc | null = null;
+    let bestD2 = Infinity;
+    for (const [, kAcc] of kept) {
+      if (kAcc.kind !== dAcc.kind) continue;
+      const dx = dAcc.peakPos[0] - kAcc.peakPos[0];
+      const dy = dAcc.peakPos[1] - kAcc.peakPos[1];
+      const dz = dAcc.peakPos[2] - kAcc.peakPos[2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestTarget = kAcc;
+      }
+    }
+    if (bestTarget) {
+      bestTarget.electrons += dAcc.electrons;
+      bestTarget.voxels += dAcc.voxels;
+      bestTarget.totalVoxels += dAcc.totalVoxels;
+    }
+  }
+
   const results: ElfIndividualBasin[] = [];
-  const sorted = Array.from(map.entries())
-    .filter(([, acc]) => acc.electrons >= 0.08 || acc.peakElf >= 0.65)
-    .sort((a, b) => {
-      const order = { core: 0, lone: 1, bond: 2 };
-      if (order[a[1].kind] !== order[b[1].kind]) return order[a[1].kind] - order[b[1].kind];
-      return b[1].electrons - a[1].electrons;
-    });
+  const sorted = kept.sort((a, b) => {
+    const order = { core: 0, lone: 1, bond: 2 };
+    if (order[a[1].kind] !== order[b[1].kind]) return order[a[1].kind] - order[b[1].kind];
+    return b[1].electrons - a[1].electrons;
+  });
 
   for (const [, acc] of sorted) {
     const label = buildSynapticLabel(acc.kind, acc.peakPos, atoms, bonds, atomPairs);
@@ -614,6 +652,7 @@ export function classifyElfBasinsWithCounts(
   const strideX = ny * nz;
   const strideY = nz;
 
+  const atomHasCoreVoxel = new Uint8Array(atomInfo.length);
   const isCoreVoxel = new Uint8Array(total);
   for (let ix = 0; ix < nx; ix += 1) {
     const bx = origin[0] + ix * ax[0];
@@ -640,11 +679,16 @@ export function classifyElfBasinsWithCounts(
           if (dx * dx + dy * dy + dz * dz <= a.coreR2) {
             isCoreVoxel[idx] = 1;
             out[idx] = ELF_BASIN_CORE;
+            atomHasCoreVoxel[ai] = 1;
             break;
           }
         }
       }
     }
+  }
+  coreAtomCount = 0;
+  for (let ai = 0; ai < atomInfo.length; ai += 1) {
+    if (atomHasCoreVoxel[ai]) coreAtomCount += 1;
   }
 
   const parent = new Int32Array(total);
@@ -792,7 +836,6 @@ export function classifyElfBasinsWithCounts(
       let bestAtom = -1;
       let bestD2 = Infinity;
       for (let ai = 0; ai < atomInfo.length; ai += 1) {
-        if (atomInfo[ai].zNum <= 1) continue;
         const dx = pos[0] - atomInfo[ai].x;
         const dy = pos[1] - atomInfo[ai].y;
         const dz = pos[2] - atomInfo[ai].z;
@@ -843,7 +886,7 @@ export function classifyElfBasinsWithCounts(
 
     const o1 = rootOwner.get(u1);
     const o2 = rootOwner.get(u2);
-    const sameOwner = o1 === undefined || o2 === undefined || o1 === o2;
+    const sameOwner = o1 !== undefined && o2 !== undefined && o1 >= 0 && o1 === o2;
     const bothLone =
       attractorClass.get(u1) === ELF_BASIN_LONE &&
       attractorClass.get(u2) === ELF_BASIN_LONE;
@@ -870,7 +913,9 @@ export function classifyElfBasinsWithCounts(
     mergedRoots.add(canon);
   }
 
-  // Build merged valence attractor centroids (averages even-grid symmetric split peaks)
+  // Build merged valence attractor centroids (averages even-grid symmetric split peaks,
+  // while preserving the highest-ELF canonical peak for toroidal/ring basins whose
+  // geometric centroid falls into an empty/low-ELF hole on the symmetry axis).
   const mergedValenceRoots: Array<{
     root: number;
     cls: number;
@@ -878,31 +923,58 @@ export function classifyElfBasinsWithCounts(
     y: number;
     z: number;
   }> = [];
-  const rootSum = new Map<number, [number, number, number, number]>();
+  const rootMembers = new Map<number, Array<{ root: number; pos: [number, number, number] }>>();
   for (const [origRoot] of attractorClass.entries()) {
     const canon = findUf(origRoot);
     if (data[canon] < 0.5) continue;
     const cls = attractorClass.get(canon);
     if (cls !== ELF_BASIN_LONE && cls !== ELF_BASIN_BOND) continue;
     const pos = rootPos.get(origRoot)!;
-    const acc = rootSum.get(canon);
-    if (acc) {
-      acc[0] += pos[0];
-      acc[1] += pos[1];
-      acc[2] += pos[2];
-      acc[3] += 1;
-    } else {
-      rootSum.set(canon, [pos[0], pos[1], pos[2], 1]);
-    }
+    const list = rootMembers.get(canon);
+    if (list) list.push({ root: origRoot, pos });
+    else rootMembers.set(canon, [{ root: origRoot, pos }]);
   }
-  for (const [root, acc] of rootSum.entries()) {
-    const inv = 1 / acc[3];
+  const isOrthoForCentroid =
+    Math.abs(ax[1]) < 1e-6 &&
+    Math.abs(ax[2]) < 1e-6 &&
+    Math.abs(ay[0]) < 1e-6 &&
+    Math.abs(ay[2]) < 1e-6 &&
+    Math.abs(az[0]) < 1e-6 &&
+    Math.abs(az[1]) < 1e-6 &&
+    Math.abs(ax[0]) > 1e-9 &&
+    Math.abs(ay[1]) > 1e-9 &&
+    Math.abs(az[2]) > 1e-9;
+  for (const [root, members] of rootMembers.entries()) {
+    let sx = 0, sy = 0, sz = 0;
+    for (const m of members) {
+      sx += m.pos[0];
+      sy += m.pos[1];
+      sz += m.pos[2];
+    }
+    const inv = 1 / members.length;
+    let cx = sx * inv;
+    let cy = sy * inv;
+    let cz = sz * inv;
+    if (members.length > 1 && isOrthoForCentroid) {
+      const ixC = Math.round((cx - origin[0]) / ax[0]);
+      const iyC = Math.round((cy - origin[1]) / ay[1]);
+      const izC = Math.round((cz - origin[2]) / az[2]);
+      if (ixC >= 0 && ixC < nx && iyC >= 0 && iyC < ny && izC >= 0 && izC < nz) {
+        const centroidElf = data[ixC * strideX + iyC * strideY + izC];
+        if (centroidElf < data[root] - 0.08) {
+          const canonPos = rootPos.get(root)!;
+          cx = canonPos[0];
+          cy = canonPos[1];
+          cz = canonPos[2];
+        }
+      }
+    }
     mergedValenceRoots.push({
       root,
       cls: attractorClass.get(root)!,
-      x: acc[0] * inv,
-      y: acc[1] * inv,
-      z: acc[2] * inv,
+      x: cx,
+      y: cy,
+      z: cz,
     });
   }
 
@@ -1009,7 +1081,9 @@ export function classifyElfBasinsWithCounts(
     const sampleEta = (px: number, py: number, pz: number): number =>
       sampleEtaFrac((px - ox) * invDx, (py - oy) * invDy, (pz - oz) * invDz);
 
-    const maxSteps = 36;
+    // Scale RK4 step budget with grid spacing so outer valence tails (>= 3.2 Å)
+    // converge reliably on both coarse and fine grids without premature stall.
+    const maxSteps = Math.max(36, Math.min(180, Math.ceil(3.2 / Math.max(1e-4, step))));
     for (let ix = 1; ix < nx - 1; ix += 1) {
       const baseX = ox + ix * dxG;
       const offX = ix * strideX;
@@ -1367,7 +1441,31 @@ export function summarizeExternalElfBasinCube(
     lone: loneIds.size,
     bond: bondIds.size,
   });
-  summary.basins = buildIndividualElfBasins(atoms, elfCube, elfBasinData, densityData, rootIds);
+  const basins = buildIndividualElfBasins(atoms, elfCube, elfBasinData, densityData, rootIds);
+  let coreCount = 0;
+  let loneCount = 0;
+  let bondCount = 0;
+  let coreE = 0;
+  let loneE = 0;
+  let bondE = 0;
+  for (const b of basins) {
+    if (b.kind === 'core') {
+      coreCount += 1;
+      coreE += b.electrons;
+    } else if (b.kind === 'lone') {
+      loneCount += 1;
+      loneE += b.electrons;
+    } else {
+      bondCount += 1;
+      bondE += b.electrons;
+    }
+  }
+  summary.core = { count: coreCount, electrons: coreE };
+  summary.lone = { count: loneCount, electrons: loneE };
+  summary.bond = { count: bondCount, electrons: bondE };
+  summary.assignedElectrons = coreE + loneE + bondE;
+  summary.unassignedElectrons = Math.max(0, summary.totalElectrons - summary.assignedElectrons);
+  summary.basins = basins;
   return summary;
 }
 

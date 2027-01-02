@@ -3,29 +3,48 @@ import { computeFrontierOrbitals, countBasisFunctions, evaluateMoGrid } from '..
 import { BOHR_TO_ANGSTROM, HARTREE_TO_EV } from '../chemistry/units';
 import type { Atom, ChemDataset, GtoPrimitive, GtoShell, GtoShellType, MolecularOrbital, OrbitalBasis } from '../types';
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isFchkHeaderLine(line: string): boolean {
+  return /^[A-Za-z0-9][^\r\n]{0,42}\s+[IRCL]\s+(?:N=\s*\d+|[+-]?\d)/.test(line);
+}
+
 function readScalarInt(lines: string[], key: string): number | undefined {
-  const line = lines.find((l) => l.startsWith(key));
-  if (!line) return undefined;
-  const m = line.match(/\bI\s+(-?\d+)/);
-  return m ? parseInt(m[1], 10) : undefined;
+  const rx = new RegExp(`^${escapeRegExp(key)}\\s+I\\s+(-?\\d+)\\s*$`);
+  for (let i = 2; i < lines.length; i += 1) {
+    const m = lines[i].match(rx);
+    if (m) return parseInt(m[1], 10);
+  }
+  return undefined;
 }
 
 function readScalarFloat(lines: string[], key: string): number | undefined {
-  const line = lines.find((l) => l.startsWith(key));
-  if (!line) return undefined;
-  const m = line.match(/\bR\s+([+-]?\d+(?:\.\d+)?(?:[eEdD][+-]?\d+)?)/);
-  return m ? Number(m[1].replace(/[dD]/g, 'E')) : undefined;
+  const rx = new RegExp(`^${escapeRegExp(key)}\\s+R\\s+([+-]?\\d+(?:\\.\\d+)?(?:[eEdD][+-]?\\d+)?)\\s*$`);
+  for (let i = 2; i < lines.length; i += 1) {
+    const m = lines[i].match(rx);
+    if (m) return Number(m[1].replace(/[dD]/g, 'E'));
+  }
+  return undefined;
 }
 
 function readArray(lines: string[], key: string): number[] {
-  const idx = lines.findIndex((l) => l.startsWith(key));
-  if (idx < 0) return [];
-  const hdr = lines[idx];
-  const m = hdr.match(/\b[IR]\s+N=\s*(\d+)/);
-  if (!m) return [];
-  const count = parseInt(m[1], 10);
+  const rx = new RegExp(`^${escapeRegExp(key)}\\s+[IR]\\s+N=\\s*(\\d+)\\s*$`);
+  let idx = -1;
+  let count = 0;
+  for (let i = 2; i < lines.length; i += 1) {
+    const m = lines[i].match(rx);
+    if (m) {
+      idx = i;
+      count = parseInt(m[1], 10);
+      break;
+    }
+  }
+  if (idx < 0 || count <= 0) return [];
   const out: number[] = [];
   for (let i = idx + 1; i < lines.length && out.length < count; i += 1) {
+    if (isFchkHeaderLine(lines[i])) break;
     const toks = lines[i].trim().split(/\s+/);
     for (const tok of toks) {
       if (!tok || out.length >= count) continue;
@@ -66,6 +85,19 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
   const nuclearCharges = readArray(lines, 'Nuclear charges');
   const cartCoords = readArray(lines, 'Current cartesian coordinates');
   const mulliken = readArray(lines, 'Mulliken Charges');
+  const espCharges = mulliken.length >= nAtoms ? [] : readArray(lines, 'ESP Charges');
+  const atomCharges = mulliken.length >= nAtoms ? mulliken : espCharges;
+  const dipoleAu = readArray(lines, 'Dipole Moment');
+  const AU_TO_DEBYE = 2.541746473;
+  let dipoleVector: [number, number, number] | undefined;
+  let dipoleDebye: number | undefined;
+  if (dipoleAu.length >= 3 && dipoleAu.slice(0, 3).every((v) => Number.isFinite(v))) {
+    const dx = dipoleAu[0] * AU_TO_DEBYE;
+    const dy = dipoleAu[1] * AU_TO_DEBYE;
+    const dz = dipoleAu[2] * AU_TO_DEBYE;
+    dipoleVector = [dx, dy, dz];
+    dipoleDebye = Math.hypot(dx, dy, dz);
+  }
 
   if (nAtoms <= 0 || atomicNums.length < nAtoms || cartCoords.length < nAtoms * 3) {
     throw new Error('Missing atomic coordinates in .fchk file.');
@@ -84,7 +116,7 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
       x: cartCoords[i * 3] * BOHR_TO_ANGSTROM,
       y: cartCoords[i * 3 + 1] * BOHR_TO_ANGSTROM,
       z: cartCoords[i * 3 + 2] * BOHR_TO_ANGSTROM,
-      charge: mulliken.length > i ? mulliken[i] : undefined,
+      charge: atomCharges.length > i ? atomCharges[i] : undefined,
       ...(effectiveZ !== undefined ? { effectiveZ } : {}),
     });
   }
@@ -166,8 +198,18 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
 
   if (nBasis > 0 && nAlphaMo > 0) {
     const isClosedShell = !hasUnrestrictedBeta && (multiplicity === 1 || multiplicity === undefined);
+    // For ROHF (no Beta MO block, multiplicity > 1), core/paired orbitals (< nBeta) are doubly
+    // occupied (occ = 2) and singly-occupied orbitals (nBeta <= m < nAlpha) have occ = 1.
+    const effectiveNBeta = hasUnrestrictedBeta
+      ? nBeta
+      : nBeta > 0
+        ? nBeta
+        : isClosedShell
+          ? nAlpha
+          : Math.max(0, nAlpha - Math.max(0, (multiplicity ?? 1) - 1));
+    const nDoublyOcc = hasUnrestrictedBeta ? 0 : Math.min(nAlpha, effectiveNBeta);
     for (let m = 0; m < nAlphaMo; m += 1) {
-      const occ = m < nAlpha ? (isClosedShell ? 2 : 1) : 0;
+      const occ = m < nDoublyOcc ? 2 : m < nAlpha ? 1 : 0;
       mos.push({
         index: m + 1,
         energyHa: alphaE[m],
@@ -192,10 +234,15 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
 
   const frontier = computeFrontierOrbitals(mos);
   const homoIndex = frontier.homoIndex;
-  const orbitalBasis: OrbitalBasis | undefined =
-    shells.length > 0 && mos.length > 0
-      ? { shells, mos, homoIndex, sphericalD }
-      : undefined;
+  const basisAligned =
+    shells.length > 0 &&
+    mos.length > 0 &&
+    nBasisFromShells > 0 &&
+    nBasisFromShells === nBasis &&
+    mos.every((mo) => mo.coeffs.length === nBasisFromShells);
+  const orbitalBasis: OrbitalBasis | undefined = basisAligned
+    ? { shells, mos, homoIndex, sphericalD }
+    : undefined;
 
   let cube = undefined;
   if (orbitalBasis && countBasisFunctions(orbitalBasis) === nBasis) {
@@ -229,6 +276,8 @@ export function parseFchk(text: string, fileName = 'checkpoint.fchk'): ChemDatas
       homoEv,
       lumoEv,
       homoLumoGapEv,
+      ...(dipoleDebye !== undefined ? { dipoleDebye } : {}),
+      ...(dipoleVector ? { dipoleVector } : {}),
     },
   };
 }

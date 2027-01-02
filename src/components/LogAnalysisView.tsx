@@ -54,12 +54,84 @@ const RAW_JUMP_PATTERNS: Record<Exclude<RawJumpCategory, 'all'>, RegExp> = {
   geometry: /standard orientation:|input orientation:|cartesian coordinates \(angstroem\)/i,
 };
 
-interface XyzDraftRow {
+export interface XyzDraftRow {
   element: string;
+  originalElement?: string;
   x: string;
   y: string;
   z: string;
   charge?: number;
+  effectiveZ?: number;
+}
+
+export function buildAtomsFromXyzDraft(xyzDraft: readonly XyzDraftRow[]): Atom[] | null {
+  const next: Atom[] = [];
+  for (const row of xyzDraft) {
+    const cleanEl = row.element.trim();
+    const x = Number(row.x);
+    const y = Number(row.y);
+    const z = Number(row.z);
+    if (!cleanEl || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      return null;
+    }
+    const normEl = cleanEl.slice(0, 1).toUpperCase() + cleanEl.slice(1).toLowerCase();
+    const keepEffectiveZ =
+      row.effectiveZ !== undefined &&
+      (row.originalElement === undefined || normEl === row.originalElement);
+    next.push({
+      element: normEl,
+      x,
+      y,
+      z,
+      ...(row.charge !== undefined ? { charge: row.charge } : {}),
+      ...(keepEffectiveZ ? { effectiveZ: row.effectiveZ } : {}),
+    });
+  }
+  return next.length > 0 ? next : null;
+}
+
+export function buildThermoTableExportSpec(
+  dataset: Pick<ChemDataset, 'name' | 'summary'>,
+  lang: Lang,
+  baseName: string,
+): { spec: TableExportSpec; csvHeaders: string[] } {
+  const { summary } = dataset;
+  const hasEntropy = summary.entropyCalMolK !== undefined;
+  const rows: (string | number)[][] = [];
+  const pushEnergyRow = (label: string, ha: number) => {
+    const kcal = ha * 627.509474;
+    rows.push(hasEntropy ? [label, ha, kcal, ''] : [label, ha, kcal]);
+  };
+  if (summary.scfEnergy !== undefined) pushEnergyRow('E(SCF)', summary.scfEnergy);
+  if (summary.zpe !== undefined) pushEnergyRow(t(lang, 'zpe'), summary.zpe);
+  if (summary.thermalEnergy !== undefined) pushEnergyRow(`${t(lang, 'thermalEnergyLabel')} (U)`, summary.thermalEnergy);
+  if (summary.enthalpy !== undefined) pushEnergyRow(`${t(lang, 'enthalpyLabel')} (H)`, summary.enthalpy);
+  if (summary.gibbsFreeEnergy !== undefined) pushEnergyRow(`${t(lang, 'gibbs')} (G)`, summary.gibbsFreeEnergy);
+  if (hasEntropy) {
+    rows.push([`${t(lang, 'entropyLabel')} (S)`, '', '', summary.entropyCalMolK as number]);
+  }
+  const columns: TableExportSpec['columns'] = [
+    { key: 'prop', label: t(lang, 'thermoProperty'), align: 'l' },
+    { key: 'ha', label: 'Hartree (a.u.)', numeric: true, decimals: 6 },
+    { key: 'kcal', label: 'kcal/mol', numeric: true, decimals: 2 },
+    ...(hasEntropy ? [{ key: 'entropy', label: 'cal/(mol·K)', numeric: true, decimals: 2 }] : []),
+  ];
+  const csvHeaders = hasEntropy
+    ? [t(lang, 'thermoProperty'), 'Hartree', 'kcal_mol', 'cal_mol_K']
+    : [t(lang, 'thermoProperty'), 'Hartree', 'kcal_mol'];
+  return {
+    spec: {
+      id: 'thermochemistry',
+      title: t(lang, 'thermoTitle'),
+      filenameBase: `${baseName}_thermochemistry`,
+      sheetName: 'Thermochemistry',
+      caption: `${t(lang, 'thermoTitle')} — ${dataset.name} (T = ${(summary.temperatureK ?? 298.15).toFixed(2)} K)`,
+      latexLabel: `tab:${baseName}_thermo`,
+      columns,
+      rows,
+    },
+    csvHeaders,
+  };
 }
 
 interface LogAnalysisViewProps {
@@ -602,10 +674,12 @@ export function LogAnalysisView({
     setXyzDraft(
       currentAtoms.map((a) => ({
         element: a.element,
+        originalElement: a.element,
         x: a.x.toFixed(6),
         y: a.y.toFixed(6),
         z: a.z.toFixed(6),
         charge: a.charge,
+        effectiveZ: a.effectiveZ,
       }))
     );
     setEditingXyz(true);
@@ -613,26 +687,8 @@ export function LogAnalysisView({
 
   const applyEditingXyz = () => {
     if (!onUpdateAtoms) return;
-    const next: Atom[] = [];
-    for (const row of xyzDraft) {
-      const cleanEl = row.element.trim();
-      const x = Number(row.x);
-      const y = Number(row.y);
-      const z = Number(row.z);
-      if (!cleanEl || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
-        onNotify(t(lang, 'xyzInvalidToast'));
-        return;
-      }
-      const normEl = cleanEl.slice(0, 1).toUpperCase() + cleanEl.slice(1).toLowerCase();
-      next.push({
-        element: normEl,
-        x,
-        y,
-        z,
-        ...(row.charge !== undefined ? { charge: row.charge } : {}),
-      });
-    }
-    if (next.length === 0) {
+    const next = buildAtomsFromXyzDraft(xyzDraft);
+    if (!next) {
       onNotify(t(lang, 'xyzInvalidToast'));
       return;
     }
@@ -673,30 +729,11 @@ export function LogAnalysisView({
   };
 
   const exportThermoTable = () => {
-    const rows: (string | number)[][] = [];
-    if (summary.scfEnergy !== undefined) rows.push(['E(SCF)', summary.scfEnergy, summary.scfEnergy * 627.509474]);
-    if (summary.zpe !== undefined) rows.push([t(lang, 'zpe'), summary.zpe, summary.zpe * 627.509474]);
-    if (summary.thermalEnergy !== undefined) rows.push([`${t(lang, 'thermalEnergyLabel')} (U)`, summary.thermalEnergy, summary.thermalEnergy * 627.509474]);
-    if (summary.enthalpy !== undefined) rows.push([`${t(lang, 'enthalpyLabel')} (H)`, summary.enthalpy, summary.enthalpy * 627.509474]);
-    if (summary.gibbsFreeEnergy !== undefined) rows.push([`${t(lang, 'gibbs')} (G)`, summary.gibbsFreeEnergy, summary.gibbsFreeEnergy * 627.509474]);
-    if (summary.entropyCalMolK !== undefined) rows.push([`${t(lang, 'entropyLabel')} (S, cal/(mol·K))`, '', summary.entropyCalMolK]);
+    const { spec, csvHeaders } = buildThermoTableExportSpec(dataset, lang, baseName);
     openTableOrFallback(
-      {
-        id: 'thermochemistry',
-        title: t(lang, 'thermoTitle'),
-        filenameBase: `${baseName}_thermochemistry`,
-        sheetName: 'Thermochemistry',
-        caption: `${t(lang, 'thermoTitle')} — ${dataset.name} (T = ${(summary.temperatureK ?? 298.15).toFixed(2)} K)`,
-        latexLabel: `tab:${baseName}_thermo`,
-        columns: [
-          { key: 'prop', label: t(lang, 'thermoProperty'), align: 'l' },
-          { key: 'ha', label: 'Hartree (a.u.)', numeric: true, decimals: 6 },
-          { key: 'kcal', label: 'kcal/mol', numeric: true, decimals: 2 },
-        ],
-        rows,
-      },
+      spec,
       () => {
-        downloadCsv(`${baseName}_thermochemistry.csv`, [t(lang, 'thermoProperty'), 'Hartree', 'kcal_mol'], rows);
+        downloadCsv(`${baseName}_thermochemistry.csv`, csvHeaders, spec.rows);
         onNotify(t(lang, 'exportedCsvToast'));
       }
     );
@@ -1128,6 +1165,7 @@ export function LogAnalysisView({
                       <th>{t(lang, 'thermoProperty')}</th>
                       <th>Hartree (a.u.)</th>
                       <th>kcal/mol</th>
+                      {summary.entropyCalMolK !== undefined && <th>cal/(mol·K)</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -1136,6 +1174,7 @@ export function LogAnalysisView({
                         <td>E(SCF)</td>
                         <td className="mono-sm">{summary.scfEnergy.toFixed(6)}</td>
                         <td className="mono-sm">{(summary.scfEnergy * 627.509474).toFixed(2)}</td>
+                        {summary.entropyCalMolK !== undefined && <td className="mono-sm">—</td>}
                       </tr>
                     )}
                     {summary.zpe !== undefined && (
@@ -1143,6 +1182,7 @@ export function LogAnalysisView({
                         <td>{t(lang, 'zpe')}</td>
                         <td className="mono-sm">{summary.zpe.toFixed(6)}</td>
                         <td className="mono-sm">{(summary.zpe * 627.509474).toFixed(2)}</td>
+                        {summary.entropyCalMolK !== undefined && <td className="mono-sm">—</td>}
                       </tr>
                     )}
                     {summary.thermalEnergy !== undefined && (
@@ -1150,6 +1190,7 @@ export function LogAnalysisView({
                         <td>{t(lang, 'thermalEnergyLabel')} (U)</td>
                         <td className="mono-sm">{summary.thermalEnergy.toFixed(6)}</td>
                         <td className="mono-sm">{(summary.thermalEnergy * 627.509474).toFixed(2)}</td>
+                        {summary.entropyCalMolK !== undefined && <td className="mono-sm">—</td>}
                       </tr>
                     )}
                     {summary.enthalpy !== undefined && (
@@ -1157,6 +1198,7 @@ export function LogAnalysisView({
                         <td>{t(lang, 'enthalpyLabel')} (H)</td>
                         <td className="mono-sm">{summary.enthalpy.toFixed(6)}</td>
                         <td className="mono-sm">{(summary.enthalpy * 627.509474).toFixed(2)}</td>
+                        {summary.entropyCalMolK !== undefined && <td className="mono-sm">—</td>}
                       </tr>
                     )}
                     {summary.gibbsFreeEnergy !== undefined && (
@@ -1164,13 +1206,15 @@ export function LogAnalysisView({
                         <td>{t(lang, 'gibbs')} (G)</td>
                         <td className="mono-sm">{summary.gibbsFreeEnergy.toFixed(6)}</td>
                         <td className="mono-sm">{(summary.gibbsFreeEnergy * 627.509474).toFixed(2)}</td>
+                        {summary.entropyCalMolK !== undefined && <td className="mono-sm">—</td>}
                       </tr>
                     )}
                     {summary.entropyCalMolK !== undefined && (
                       <tr>
                         <td>{t(lang, 'entropyLabel')} (S)</td>
                         <td className="mono-sm">—</td>
-                        <td className="mono-sm">{summary.entropyCalMolK.toFixed(2)} cal/(mol·K)</td>
+                        <td className="mono-sm">—</td>
+                        <td className="mono-sm">{summary.entropyCalMolK.toFixed(2)}</td>
                       </tr>
                     )}
                   </tbody>
@@ -1673,8 +1717,8 @@ export function LogAnalysisView({
                 </tr>
               </thead>
               <tbody>
-                {excitedStates.map((st) => (
-                  <tr key={st.state}>
+                {excitedStates.map((st, idx) => (
+                  <tr key={`${st.multiplicity ?? 'u'}-${st.state}-${idx}`}>
                     <td className="mono-sm">{formatExcitedStateTag(st)}</td>
                     <td className="mono-sm">{st.energyEv.toFixed(3)}</td>
                     <td className="mono-sm">{st.wavelengthNm.toFixed(1)}</td>
@@ -1746,7 +1790,13 @@ export function LogAnalysisView({
                         ? `${t(lang, 'boltzWarnFormula')} (${w.details.join(' vs ')})`
                         : w.code === 'method-mismatch'
                           ? `${t(lang, 'boltzWarnMethod')} (${w.details.join(' vs ')})`
-                          : t(lang, 'boltzWarnGibbsTemp')}
+                          : w.code === 'imaginary-excluded'
+                            ? `${
+                                lang === 'es'
+                                  ? 'Estados con frecuencias imaginarias excluidos de las poblaciones de equilibrio'
+                                  : 'States with imaginary frequencies excluded from equilibrium populations'
+                              } (${w.details.join(', ')})`
+                            : `${t(lang, 'boltzWarnGibbsTemp')} (${w.details.join('; ')})`}
                     </span>
                   </div>
                 ))}
@@ -1798,7 +1848,11 @@ export function LogAnalysisView({
                           {row.deltaGHa !== undefined ? convertHartreeDelta(row.deltaGHa, energyUnit).toFixed(2) : '—'}
                         </td>
                         <td className="mono-sm">
-                          {row.boltzmannPct !== undefined ? `${row.boltzmannPct.toFixed(1)}%` : '—'}
+                          {row.boltzmannPct !== undefined
+                            ? `${row.boltzmannPct.toFixed(1)}%`
+                            : row.excludedFromEquilibrium
+                              ? (lang === 'es' ? 'excl. (imag)' : 'excl. (imag)')
+                              : '—'}
                         </td>
                         <td className={`mono-sm ${row.imaginaryCount > 0 ? 'text-danger' : 'text-ok'}`}>
                           {row.imaginaryCount}

@@ -94,17 +94,31 @@ export function countBasisFunctions(basis: OrbitalBasis): number {
 
 export function findHomoIndex(mos: MolecularOrbital[]): number | undefined {
   let homo = -1;
+  let bestE = -Infinity;
   for (let i = 0; i < mos.length; i += 1) {
-    if (mos[i].occ > 0) homo = i;
+    if (mos[i].occ > 0) {
+      const e = Number.isFinite(mos[i].energyHa) ? mos[i].energyHa : i;
+      if (homo < 0 || e >= bestE) {
+        bestE = e;
+        homo = i;
+      }
+    }
   }
   return homo >= 0 ? homo : undefined;
 }
 
 export function findHomoIndexBySpin(mos: MolecularOrbital[], spin: 'Alpha' | 'Beta'): number | undefined {
   let homo = -1;
+  let bestE = -Infinity;
   for (let i = 0; i < mos.length; i += 1) {
     const moSpin = mos[i].spin ?? 'Alpha';
-    if (moSpin === spin && mos[i].occ > 0) homo = i;
+    if (moSpin === spin && mos[i].occ > 0) {
+      const e = Number.isFinite(mos[i].energyHa) ? mos[i].energyHa : i;
+      if (homo < 0 || e >= bestE) {
+        bestE = e;
+        homo = i;
+      }
+    }
   }
   return homo >= 0 ? homo : undefined;
 }
@@ -120,7 +134,8 @@ export interface FrontierOrbitalsResult {
 }
 
 /**
- * Finds HOMO and LUMO indices strictly within the same spin channel.
+ * Finds HOMO and LUMO indices strictly within the same spin channel, sorting by
+ * orbital energy so symmetry-blocked (irrep-ordered) MO tables are handled accurately.
  * For open-shell UHF/UKS orbitals, prefers Alpha as the primary frontier pair
  * (falling back to Beta only if Alpha has no occupied orbitals) so LUMO never
  * leaks from the opposite spin block.
@@ -130,11 +145,15 @@ export function computeFrontierOrbitals(mos: MolecularOrbital[]): FrontierOrbita
   if (!hasBeta) {
     const homoIndex = findHomoIndex(mos);
     let lumoIndex: number | undefined;
+    let bestLumoE = Infinity;
     if (homoIndex !== undefined) {
-      for (let i = homoIndex + 1; i < mos.length; i += 1) {
+      for (let i = 0; i < mos.length; i += 1) {
         if (mos[i].occ <= 0) {
-          lumoIndex = i;
-          break;
+          const e = Number.isFinite(mos[i].energyHa) ? mos[i].energyHa : i;
+          if (lumoIndex === undefined || e < bestLumoE) {
+            bestLumoE = e;
+            lumoIndex = i;
+          }
         }
       }
     }
@@ -144,12 +163,16 @@ export function computeFrontierOrbitals(mos: MolecularOrbital[]): FrontierOrbita
   const findPair = (spin: 'Alpha' | 'Beta'): [number | undefined, number | undefined] => {
     const h = findHomoIndexBySpin(mos, spin);
     let l: number | undefined;
+    let bestLumoE = Infinity;
     if (h !== undefined) {
-      for (let i = h + 1; i < mos.length; i += 1) {
+      for (let i = 0; i < mos.length; i += 1) {
         const moSpin: 'Alpha' | 'Beta' = mos[i].spin === 'Beta' ? 'Beta' : 'Alpha';
         if (moSpin === spin && mos[i].occ <= 0) {
-          l = i;
-          break;
+          const e = Number.isFinite(mos[i].energyHa) ? mos[i].energyHa : i;
+          if (l === undefined || e < bestLumoE) {
+            bestLumoE = e;
+            l = i;
+          }
         }
       }
     }
@@ -180,6 +203,11 @@ export function formatMoTag(moIndex: number, homoIndex?: number, mos?: Molecular
       for (let i = 0; i < mos.length; i += 1) {
         if ((mos[i].spin === 'Beta' ? 'Beta' : 'Alpha') === spin) spinIndices.push(i);
       }
+      spinIndices.sort((a, b) => {
+        const ea = Number.isFinite(mos[a].energyHa) ? mos[a].energyHa : a;
+        const eb = Number.isFinite(mos[b].energyHa) ? mos[b].energyHa : b;
+        return ea !== eb ? ea - eb : a - b;
+      });
       const localIdx = spinIndices.indexOf(moIndex);
       const localHomo = findHomoIndexBySpin(mos, spin);
       const localHomoPos = localHomo !== undefined ? spinIndices.indexOf(localHomo) : -1;
@@ -192,6 +220,22 @@ export function formatMoTag(moIndex: number, homoIndex?: number, mos?: Molecular
     }
   }
   if (homoIndex === undefined) return `MO ${moIndex + 1}`;
+  if (mos && mos.length > 0) {
+    const sorted = mos.map((_, idx) => idx).sort((a, b) => {
+      const ea = Number.isFinite(mos[a].energyHa) ? mos[a].energyHa : a;
+      const eb = Number.isFinite(mos[b].energyHa) ? mos[b].energyHa : b;
+      return ea !== eb ? ea - eb : a - b;
+    });
+    const pos = sorted.indexOf(moIndex);
+    const homoPos = sorted.indexOf(homoIndex);
+    if (pos >= 0 && homoPos >= 0) {
+      const diff = pos - homoPos;
+      if (diff === 0) return 'HOMO';
+      if (diff < 0) return `HOMO${diff}`;
+      if (diff === 1) return 'LUMO';
+      return `LUMO+${diff - 1}`;
+    }
+  }
   const diff = moIndex - homoIndex;
   if (diff === 0) return 'HOMO';
   if (diff < 0) return `HOMO${diff}`;
@@ -1258,13 +1302,31 @@ export function evaluateElfGrid(
     throw new Error('No occupied molecular orbitals available for ELF calculation.');
   }
 
-  const hasBeta = occMos.some((m) => m.spin === 'Beta');
+  const hasExplicitBeta = basis.mos.some((m) => m.spin === 'Beta');
+  // Use spin-polarized ELF for UHF/UKS (including 0-beta systems like H atom or triplets)
+  // AND for ROHF (single spatial set containing singly-occupied orbitals with occ < 1.999).
+  const isSpinPolarized =
+    hasExplicitBeta || occMos.some((m) => m.occ > 1e-4 && m.occ < 1.999);
   const moOcc = new Float64Array(occMos.length);
-  const moIsBeta = new Uint8Array(occMos.length);
+  const moOccAlpha = new Float64Array(occMos.length);
+  const moOccBeta = new Float64Array(occMos.length);
   const moCoeffs: Float64Array[] = new Array(occMos.length);
   for (let m = 0; m < occMos.length; m += 1) {
-    moOcc[m] = occMos[m].occ;
-    moIsBeta[m] = occMos[m].spin === 'Beta' ? 1 : 0;
+    const occ = occMos[m].occ;
+    moOcc[m] = occ;
+    if (hasExplicitBeta) {
+      if (occMos[m].spin === 'Beta') {
+        moOccAlpha[m] = 0;
+        moOccBeta[m] = occ;
+      } else {
+        moOccAlpha[m] = occ;
+        moOccBeta[m] = 0;
+      }
+    } else if (isSpinPolarized) {
+      // ROHF spatial orbital: doubly occupied (occ=2) -> 1α + 1β; SOMO (occ=1) -> 1α + 0β
+      moOccAlpha[m] = Math.min(1, occ);
+      moOccBeta[m] = Math.max(0, occ - 1);
+    }
     const arr = new Float64Array(nBasis);
     const src = occMos[m].coeffs;
     const lim = Math.min(nBasis, src.length);
@@ -1779,7 +1841,7 @@ export function evaluateElfGrid(
         let elf = 0;
         let totalRho = 0;
         if (activeCount > 0) {
-          if (!hasBeta) {
+          if (!isSpinPolarized) {
             let rho = 0;
             let gx = 0;
             let gy = 0;
@@ -1836,21 +1898,25 @@ export function evaluateElfGrid(
                 dpy += cm * aoDy[mu];
                 dpz += cm * aoDz[mu];
               }
-              const n = moOcc[m];
-              const twoNPsi = 2 * n * psi;
-              const tTerm = 0.5 * n * (dpx * dpx + dpy * dpy + dpz * dpz);
-              if (moIsBeta[m] === 0) {
-                rhoA += n * psi * psi;
+              const nA = moOccAlpha[m];
+              const nB = moOccBeta[m];
+              const psi2 = psi * psi;
+              const gradSq = dpx * dpx + dpy * dpy + dpz * dpz;
+              if (nA > 0) {
+                const twoNPsi = 2 * nA * psi;
+                rhoA += nA * psi2;
                 gxA += twoNPsi * dpx;
                 gyA += twoNPsi * dpy;
                 gzA += twoNPsi * dpz;
-                tauA += tTerm;
-              } else {
-                rhoB += n * psi * psi;
+                tauA += 0.5 * nA * gradSq;
+              }
+              if (nB > 0) {
+                const twoNPsi = 2 * nB * psi;
+                rhoB += nB * psi2;
                 gxB += twoNPsi * dpx;
                 gyB += twoNPsi * dpy;
                 gzB += twoNPsi * dpz;
-                tauB += tTerm;
+                tauB += 0.5 * nB * gradSq;
               }
             }
             totalRho = rhoA + rhoB;
@@ -2191,11 +2257,13 @@ export function evaluateElfGrid(
           const cellE = rhoData[idx] > 0 ? rhoData[idx] * dV : 0;
           if (cellE <= 0) continue;
 
-          // Compute density-weighted fraction of this voxel lying inside r <= ca.coreR
-          let fIn = d2 <= innerR2 ? 1 : 0;
+          // Direct 27-point sub-voxel quadrature for boundary voxels straddling r = ca.coreR
+          // avoids Jensen's inequality bias from scaling whole-cell central density by sub-grid ratios.
+          let outEExact = d2 <= innerR2 ? 0 : cellE;
+          let isBoundary = false;
           if (d2 > innerR2) {
             if (isOrthoGrid) {
-              let inRho = 0;
+              let inCount = 0;
               let outRho = 0;
               for (let sx = 0; sx < 3; sx += 1) {
                 const qx = px + subOffsets[sx] * dxAng;
@@ -2206,26 +2274,32 @@ export function evaluateElfGrid(
                   for (let sz = 0; sz < 3; sz += 1) {
                     const qz = pz + subOffsets[sz] * dzAng;
                     const dqz = qz - ca.z;
-                    const subRho = evalDensityAtBohr(
-                      qx * ANGSTROM_TO_BOHR,
-                      qy * ANGSTROM_TO_BOHR,
-                      qz * ANGSTROM_TO_BOHR,
-                    );
-                    if (dqx * dqx + dqy * dqy + dqz * dqz <= ca.coreR2) inRho += subRho;
-                    else outRho += subRho;
+                    if (dqx * dqx + dqy * dqy + dqz * dqz <= ca.coreR2) {
+                      inCount += 1;
+                    } else {
+                      outRho += evalDensityAtBohr(
+                        qx * ANGSTROM_TO_BOHR,
+                        qy * ANGSTROM_TO_BOHR,
+                        qz * ANGSTROM_TO_BOHR,
+                      );
+                    }
                   }
                 }
               }
-              const tot = inRho + outRho;
-              fIn = tot > 0 ? inRho / tot : (d2 <= ca.coreR2 ? 1 : 0);
-            } else {
-              fIn = d2 <= ca.coreR2 ? 1 : 0;
+              if (inCount > 0 && inCount < 27) {
+                isBoundary = true;
+                outEExact = outRho * (dV / 27);
+              } else if (inCount === 27) {
+                outEExact = 0;
+              }
+            } else if (d2 <= ca.coreR2) {
+              outEExact = 0;
             }
           }
 
           if (code === ELF_BASIN_CORE) {
             gridCoreDiscrete += cellE;
-            const outE = (1 - fIn) * cellE;
+            const outE = isBoundary ? outEExact : (d2 > ca.coreR2 ? cellE : 0);
             if (outE > 1e-10) {
               // Credit the outside sliver of a core-tagged boundary voxel to the nearest non-core neighbor basin
               let bestDist2 = Infinity;
@@ -2258,22 +2332,24 @@ export function evaluateElfGrid(
                 gridValTransfer += outE;
               }
             }
-          } else if ((code === ELF_BASIN_LONE || code === ELF_BASIN_BOND) && fIn > 1e-10) {
-            // Remove the inside sliver of a valence-tagged boundary voxel (already included in exactCore)
-            const inE = fIn * cellE;
-            const tied =
-              classified.tieWeights && classified.tieWeights.size > 0
-                ? classified.tieWeights.get(idx)
-                : undefined;
-            if (tied) {
-              for (let ti = 0; ti < tied.length; ti += 1) {
-                const entry = tied[ti];
-                pendingValDeltas.push({ kind: entry.cls, root: entry.root, delta: -inE * entry.weight });
+          } else if ((code === ELF_BASIN_LONE || code === ELF_BASIN_BOND) && (isBoundary || outEExact === 0)) {
+            // Replace the discrete whole-voxel valence count with the exact outside sliver (outEExact)
+            const valDelta = outEExact - cellE;
+            if (Math.abs(valDelta) > 1e-10) {
+              const tied =
+                classified.tieWeights && classified.tieWeights.size > 0
+                  ? classified.tieWeights.get(idx)
+                  : undefined;
+              if (tied) {
+                for (let ti = 0; ti < tied.length; ti += 1) {
+                  const entry = tied[ti];
+                  pendingValDeltas.push({ kind: entry.cls, root: entry.root, delta: valDelta * entry.weight });
+                }
+              } else {
+                pendingValDeltas.push({ kind: code, root: classified.roots[idx], delta: valDelta });
               }
-            } else {
-              pendingValDeltas.push({ kind: code, root: classified.roots[idx], delta: -inE });
+              gridValTransfer += valDelta;
             }
-            gridValTransfer -= inE;
           }
         }
       }

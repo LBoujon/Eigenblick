@@ -1106,31 +1106,33 @@ export function LeftToolsSidebar({
                               {s.basins && s.basins.length > 0 && (
                                 <details className="elf-basin-details">
                                   <summary>{t(lang, 'elfBasinTableToggle')} ({s.basins.length})</summary>
-                                  <table className="elf-basin-table mono-sm">
-                                    <thead>
-                                      <tr>
-                                        <th>{t(lang, 'elfBasinColId')}</th>
-                                        <th>e⁻</th>
-                                        <th title={t(lang, 'elfBasinColIsoVolHint')}>V<sub>0.7</sub></th>
-                                        <th>η<sub>max</sub></th>
-                                      </tr>
-                                    </thead>
-                                    <tbody>
-                                      {s.basins.slice(0, 16).map((b) => (
-                                        <tr key={b.id}>
-                                          <td>
-                                            <i className={`elf-dot elf-dot-${b.kind}`} />
-                                            {b.label}
-                                          </td>
-                                          <td>{b.electrons.toFixed(2)}</td>
-                                          <td title={`${t(lang, 'elfBasinColFullVol')}: ${(b.basinVolumeAng3 ?? b.volumeAng3).toFixed(3)} Å³`}>
-                                            {b.volumeAng3.toFixed(2)}
-                                          </td>
-                                          <td>{b.peakElf.toFixed(3)}</td>
+                                  <div style={{ maxHeight: 240, overflowY: 'auto' }}>
+                                    <table className="elf-basin-table mono-sm">
+                                      <thead>
+                                        <tr>
+                                          <th>{t(lang, 'elfBasinColId')}</th>
+                                          <th>e⁻</th>
+                                          <th title={t(lang, 'elfBasinColIsoVolHint')}>V<sub>0.7</sub></th>
+                                          <th>η<sub>max</sub></th>
                                         </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
+                                      </thead>
+                                      <tbody>
+                                        {s.basins.map((b) => (
+                                          <tr key={b.id}>
+                                            <td>
+                                              <i className={`elf-dot elf-dot-${b.kind}`} />
+                                              {b.label}
+                                            </td>
+                                            <td>{b.electrons.toFixed(2)}</td>
+                                            <td title={`${t(lang, 'elfBasinColFullVol')}: ${(b.basinVolumeAng3 ?? b.volumeAng3).toFixed(3)} Å³`}>
+                                              {b.volumeAng3.toFixed(2)}
+                                            </td>
+                                            <td>{b.peakElf.toFixed(3)}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
                                 </details>
                               )}
                             </div>

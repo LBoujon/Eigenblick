@@ -38,6 +38,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
 
   const standardGeoms: { atoms: Atom[]; energy?: number }[] = [];
   const inputGeoms: { atoms: Atom[]; energy?: number }[] = [];
+  const zmatGeoms: { atoms: Atom[]; energy?: number }[] = [];
   const modes: VibrationalMode[] = [];
   const excitedStates: ExcitedState[] = [];
   let prevGaussianTdState = 0;
@@ -53,14 +54,20 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   let gibbsFreeEnergy: number | undefined;
   let entropyCalMolK: number | undefined;
   let temperatureK: number | undefined;
-  let homoHartree: number | undefined;
-  let lumoHartree: number | undefined;
-  let inVirtBlock = false;
+  let alphaHomoHartree: number | undefined;
+  let alphaLumoHartree: number | undefined;
+  let betaHomoHartree: number | undefined;
+  let betaLumoHartree: number | undefined;
+  let inAlphaVirtBlock = false;
+  let inBetaVirtBlock = false;
+  let sawBetaBlock = false;
   let dipoleDebye: number | undefined;
   let dipoleVector: Vec3 | undefined;
   let charge: number | undefined;
   let multiplicity: number | undefined;
   let method: string | undefined;
+  const fullRoutes: string[] = [];
+  let hasStdForCurrentStep = false;
   let hasScfFailure = false;
   let hasOptMaxSteps = false;
   let hasMemoryError = false;
@@ -76,36 +83,70 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       multiplicity = Number(cm[2]);
     }
 
-    // Route section (multi-line support until dashed separator or blank line)
-    if (!method && /^\s*#[pPnNtT]?\s+\S/.test(line) && !line.includes('----')) {
+    // Route section (multi-line support until dashed separator or blank line; keep full route for job detection)
+    if (/^\s*#[pPnNtT]?\s+\S/.test(line) && !line.includes('----')) {
       const routeParts: string[] = [line.trim().replace(/^#\S*\s*/, '').trim()];
       let rj = i + 1;
-      while (rj < lines.length && rj < i + 8) {
+      while (rj < lines.length && rj < i + 12) {
         const rl = lines[rj].trim();
         if (!rl || /^-{5,}/.test(rl)) break;
         routeParts.push(rl);
         rj += 1;
       }
       const joined = routeParts.join(' ').replace(/\s+/g, ' ').trim();
-      if (joined.length > 2) method = joined.slice(0, 72);
+      if (joined.length > 2) {
+        fullRoutes.push(joined);
+        if (!method) method = joined.slice(0, 72);
+      }
     }
 
-    // Geometries
+    // Geometries (track Standard, Input, and Z-Matrix orientations separately without mixing frames)
     if (line.includes('Standard orientation:')) {
       const geom = parseOrientationBlock(lines, i);
-      if (geom.length > 0) standardGeoms.push({ atoms: geom });
+      if (geom.length > 0) {
+        standardGeoms.push({ atoms: geom });
+        hasStdForCurrentStep = true;
+      }
     } else if (line.includes('Input orientation:')) {
       const geom = parseOrientationBlock(lines, i);
-      if (geom.length > 0) inputGeoms.push({ atoms: geom });
+      if (geom.length > 0) {
+        inputGeoms.push({ atoms: geom });
+        hasStdForCurrentStep = false;
+      }
+    } else if (line.includes('Z-Matrix orientation:')) {
+      const geom = parseOrientationBlock(lines, i);
+      if (geom.length > 0) {
+        zmatGeoms.push({ atoms: geom });
+      }
     }
 
-    // SCF energy — associate with the most recent geometry so indices stay aligned in Opt/Scan
+    // Electronic energy: SCF Done, plus correlated post-HF (MP2, double-hybrid, CCSD, CCSD(T))
+    // and TD-DFT excited-state total energies (which supersede the reference SCF energy for that step).
+    let stepEnergy: number | undefined;
     const scf = line.match(/SCF Done:\s+E\([^)]+\)\s*=\s*(-?\d+\.\d+(?:[eEDd][+-]?\d+)?)/);
     if (scf) {
-      const val = Number(scf[1].replace(/[Dd]/g, 'E'));
-      lastScfEnergy = val;
-      if (standardGeoms.length > 0) standardGeoms[standardGeoms.length - 1].energy = val;
-      if (inputGeoms.length > 0) inputGeoms[inputGeoms.length - 1].energy = val;
+      stepEnergy = Number(scf[1].replace(/[Dd]/g, 'E'));
+    } else {
+      const corrMatch =
+        line.match(/EUMP2\s*=\s*(-?\d+\.\d+(?:[eEDd][+-]?\d+)?)/) ||
+        line.match(/E\((?:B2PLYP|mPW2PLYP|DSD-[^)]+|PBE0-DH|CORR)\)\s*=\s*(-?\d+\.\d+(?:[eEDd][+-]?\d+)?)/i) ||
+        line.match(/CCSD\(T\)\s*=\s*(-?\d+\.\d+(?:[eEDd][+-]?\d+)?)/) ||
+        line.match(/Total Energy,\s+E\(TD-HF\/TD-DFT\)\s*=\s*(-?\d+\.\d+(?:[eEDd][+-]?\d+)?)/);
+      if (corrMatch) {
+        stepEnergy = Number(corrMatch[1].replace(/[Dd]/g, 'E'));
+      }
+    }
+    if (stepEnergy !== undefined && Number.isFinite(stepEnergy)) {
+      lastScfEnergy = stepEnergy;
+      if (standardGeoms.length > 0 && (hasStdForCurrentStep || inputGeoms.length === 0)) {
+        standardGeoms[standardGeoms.length - 1].energy = stepEnergy;
+      }
+      if (inputGeoms.length > 0) {
+        inputGeoms[inputGeoms.length - 1].energy = stepEnergy;
+      }
+      if (zmatGeoms.length > 0) {
+        zmatGeoms[zmatGeoms.length - 1].energy = stepEnergy;
+      }
     }
 
     // Thermochemistry
@@ -135,19 +176,38 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       inThermalTable = false;
     }
 
-    // Frontier orbital energies: reset lumoHartree whenever a new occupied eigenvalue block begins
+    // Frontier orbital energies (Alpha & Beta): reset on each new SCF eigenvalue block
     if (line.includes('Alpha  occ. eigenvalues --')) {
-      if (inVirtBlock) {
-        lumoHartree = undefined;
-        inVirtBlock = false;
+      if (inAlphaVirtBlock || sawBetaBlock) {
+        alphaLumoHartree = undefined;
+        betaHomoHartree = undefined;
+        betaLumoHartree = undefined;
+        inAlphaVirtBlock = false;
+        inBetaVirtBlock = false;
+        sawBetaBlock = false;
       }
-      const nums = line.split('--')[1]?.trim().split(/\s+/).map(Number).filter(Number.isFinite) ?? [];
-      if (nums.length > 0) homoHartree = nums[nums.length - 1];
+      const nums = (line.split('--')[1]?.match(/-?\d+\.\d+/g) ?? []).map(Number).filter(Number.isFinite);
+      if (nums.length > 0) alphaHomoHartree = nums[nums.length - 1];
     } else if (line.includes('Alpha virt. eigenvalues --')) {
-      if (!inVirtBlock) {
-        const nums = line.split('--')[1]?.trim().split(/\s+/).map(Number).filter(Number.isFinite) ?? [];
-        if (nums.length > 0) lumoHartree = nums[0];
-        inVirtBlock = true;
+      if (!inAlphaVirtBlock) {
+        const nums = (line.split('--')[1]?.match(/-?\d+\.\d+/g) ?? []).map(Number).filter(Number.isFinite);
+        if (nums.length > 0) alphaLumoHartree = nums[0];
+        inAlphaVirtBlock = true;
+      }
+    } else if (line.includes('Beta  occ. eigenvalues --')) {
+      sawBetaBlock = true;
+      if (inBetaVirtBlock) {
+        betaLumoHartree = undefined;
+        inBetaVirtBlock = false;
+      }
+      const nums = (line.split('--')[1]?.match(/-?\d+\.\d+/g) ?? []).map(Number).filter(Number.isFinite);
+      if (nums.length > 0) betaHomoHartree = nums[nums.length - 1];
+    } else if (line.includes('Beta virt. eigenvalues --')) {
+      sawBetaBlock = true;
+      if (!inBetaVirtBlock) {
+        const nums = (line.split('--')[1]?.match(/-?\d+\.\d+/g) ?? []).map(Number).filter(Number.isFinite);
+        if (nums.length > 0) betaLumoHartree = nums[0];
+        inBetaVirtBlock = true;
       }
     }
 
@@ -177,8 +237,20 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       }
     }
 
+    // Reset vibrational modes at the start of a new frequency calculation block (multi-step / --Link1--)
+    if (line.includes('Harmonic frequencies')) {
+      modes.length = 0;
+    }
+
     // Harmonic frequencies & normal modes
     if (/^\s*Frequencies\s+--/.test(line)) {
+      if (modes.length > 0) {
+        const prev1 = lines[i - 1]?.trim() ?? '';
+        const prev2 = lines[i - 2]?.trim() ?? '';
+        if (/^1(?:\s+\d+)*$/.test(prev2) || /^1(?:\s+\d+)*$/.test(prev1)) {
+          modes.length = 0;
+        }
+      }
       const freqs = line.split('--')[1]?.trim().split(/\s+/).map(Number).filter(Number.isFinite) ?? [];
       let irs: number[] = new Array(freqs.length).fill(0);
       let j = i + 1;
@@ -277,9 +349,9 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       }
       prevGaussianTdState = stateNum;
       const multToken = td[2];
-      const stateMult: 'singlet' | 'triplet' | undefined = /^triplet/i.test(multToken)
+      const stateMult: 'singlet' | 'triplet' | undefined = /^(?:triplet|3\.0+)/i.test(multToken)
         ? 'triplet'
-        : /^singlet/i.test(multToken)
+        : /^(?:singlet|1\.0+)/i.test(multToken)
           ? 'singlet'
           : undefined;
       let dominantLabel: string | undefined;
@@ -290,7 +362,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       >();
       let tj = i + 1;
       while (tj < lines.length) {
-        const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*(->|<-)\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/);
+        const tr = lines[tj].match(/^\s*(\d+)([AB]?)\s*(->|<-)\s*(\d+)([AB]?)\s+(-?\d+\.\d+)/i);
         if (!tr) {
           if (lines[tj].includes('Excited State') || lines[tj].includes('SavETr') || !lines[tj].trim()) break;
           tj += 1;
@@ -354,9 +426,14 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
     }
   }
 
-  const geoms = standardGeoms.length > 0 ? standardGeoms : inputGeoms;
+  const geoms =
+    standardGeoms.length > 0 && standardGeoms.length >= inputGeoms.length
+      ? standardGeoms
+      : inputGeoms.length > 0
+        ? inputGeoms
+        : zmatGeoms;
   if (geoms.length === 0) {
-    throw new Error('No Standard/Input orientation geometries found in Gaussian log.');
+    throw new Error('No Standard/Input/Z-Matrix orientation geometries found in Gaussian log.');
   }
 
   const frames: Frame[] = geoms.map((entry, idx) => {
@@ -372,6 +449,14 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
   });
 
   const lastAtoms = frames[frames.length - 1].atoms;
+  const homoHartree =
+    alphaHomoHartree !== undefined && betaHomoHartree !== undefined
+      ? Math.max(alphaHomoHartree, betaHomoHartree)
+      : (alphaHomoHartree ?? betaHomoHartree);
+  const lumoHartree =
+    alphaLumoHartree !== undefined && betaLumoHartree !== undefined
+      ? Math.min(alphaLumoHartree, betaLumoHartree)
+      : (alphaLumoHartree ?? betaLumoHartree);
   const homoEv = homoHartree !== undefined ? homoHartree * HARTREE_TO_EV : undefined;
   const lumoEv = lumoHartree !== undefined ? lumoHartree * HARTREE_TO_EV : undefined;
   const homoLumoGapEv = homoEv !== undefined && lumoEv !== undefined ? lumoEv - homoEv : undefined;
@@ -418,7 +503,7 @@ export function parseGaussianLog(text: string, fileName = 'gaussian.log'): ChemD
       hintEs: terminationMessage || 'Revisa el final del log en bruto para ver el enlace que falló.',
     });
   }
-  const isTsJob = Boolean(method && /\b(ts|qst2|qst3|saddle)\b/i.test(method));
+  const isTsJob = fullRoutes.some((r) => /\b(ts|qst2|qst3|saddle)\b/i.test(r));
   if (imaginaryCount > 0 && !isTsJob) {
     diagnostics.push({
       severity: 'warning',

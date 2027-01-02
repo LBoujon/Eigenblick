@@ -72,11 +72,18 @@ export function parseCubeVolume(text: string, fileName?: string): CubeVolume {
     if (!row) throw new Error('Truncated atom block in .cube file.');
     const p = row.trim().split(/\s+/).map(Number);
     if (p.length < 5) continue;
+    const zInt = Math.trunc(p[0]);
+    const nucQ = p[1];
+    const effectiveZ =
+      Number.isFinite(nucQ) && nucQ > 0 && nucQ < zInt - 1e-3
+        ? nucQ
+        : undefined;
     atoms.push({
-      element: getElement(Math.trunc(p[0])).symbol,
+      element: getElement(zInt).symbol,
       x: p[2] * coordScale,
       y: p[3] * coordScale,
       z: p[4] * coordScale,
+      ...(effectiveZ !== undefined ? { effectiveZ } : {}),
     });
   }
 
@@ -213,7 +220,7 @@ export function formatCubeFile(cube: CubeVolume): string {
 
   for (const a of cube.atoms) {
     const zNum = getElement(a.element).z;
-    const q = Number.isFinite(a.charge) ? (a.charge as number) : zNum;
+    const q = a.effectiveZ !== undefined && Number.isFinite(a.effectiveZ) ? a.effectiveZ : zNum;
     lines.push(`${fmtI(zNum)}${fmtF(q)}${fmtF(a.x * toBohr)}${fmtF(a.y * toBohr)}${fmtF(a.z * toBohr)}`);
   }
 

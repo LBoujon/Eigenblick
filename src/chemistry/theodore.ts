@@ -97,6 +97,8 @@ export interface TheodoreBasisAnalysisResult {
   fragmentCount: number;
   /** Fragment labels corresponding to matrix rows/columns 0..N-1. */
   fragmentLabels: string[];
+  /** Non-fatal warnings (e.g. out-of-range MO transition pairs, invalid fragmentPartition entries, or approximate RPA fallback). */
+  warnings?: string[];
 }
 
 /** Formats an excited state tag respecting triplet multiplicity (e.g. T1 instead of S2). */
@@ -284,15 +286,44 @@ function finalizeGeneralOmegaAnalysis(
 function resolveBasisFragmentMap(
   basis: OrbitalBasis,
   fragmentPartition: ReadonlySet<number> | readonly number[],
-): { bfFrag: Uint8Array; nFrags: number } {
+  atoms?: readonly Atom[],
+): { bfFrag: Uint8Array; nFrags: number; warnings: string[] } {
+  const warnings: string[] = [];
   const isSet = fragmentPartition instanceof Set;
   let nFrags = 2;
-  if (!isSet) {
+  if (isSet) {
+    let invalidSetEntries = 0;
+    for (const atomIdx of fragmentPartition as ReadonlySet<number>) {
+      if (
+        !Number.isInteger(atomIdx) ||
+        atomIdx < 0 ||
+        (atoms && atoms.length > 0 && atomIdx >= atoms.length)
+      ) {
+        invalidSetEntries += 1;
+      }
+    }
+    if (invalidSetEntries > 0) {
+      warnings.push(
+        `fragmentPartition contains ${invalidSetEntries} out-of-range atom index(es).`,
+      );
+    }
+  } else {
     const arr = fragmentPartition as readonly number[];
     let maxId = 1;
+    let invalidFragIds = 0;
     for (let i = 0; i < arr.length; i += 1) {
-      const fid = Math.trunc(arr[i]);
-      if (fid > maxId) maxId = fid;
+      const raw = arr[i];
+      if (!Number.isFinite(raw) || raw < 0 || Math.trunc(raw) >= MAX_THEODORE_FRAGMENTS) {
+        invalidFragIds += 1;
+      } else {
+        const fid = Math.trunc(raw);
+        if (fid > maxId) maxId = fid;
+      }
+    }
+    if (invalidFragIds > 0) {
+      warnings.push(
+        `fragmentPartition contains ${invalidFragIds} invalid/out-of-range fragment ID(s) (clamped to 0..${MAX_THEODORE_FRAGMENTS - 1}).`,
+      );
     }
     nFrags = Math.max(2, Math.min(MAX_THEODORE_FRAGMENTS, maxId + 1));
   }
@@ -301,18 +332,30 @@ function resolveBasisFragmentMap(
   for (const sh of basis.shells) totalBf += shellBasisCount(sh);
   const bfFrag = new Uint8Array(totalBf);
   let cursor = 0;
+  let missingAtomMappings = 0;
   for (const sh of basis.shells) {
     const count = shellBasisCount(sh);
     let fid: number;
     if (isSet) {
       fid = (fragmentPartition as ReadonlySet<number>).has(sh.atomIndex) ? 0 : 1;
     } else {
-      const raw = (fragmentPartition as readonly number[])[sh.atomIndex] ?? 0;
-      fid = Math.max(0, Math.min(nFrags - 1, Math.trunc(raw)));
+      const arr = fragmentPartition as readonly number[];
+      if (sh.atomIndex < 0 || sh.atomIndex >= arr.length) {
+        missingAtomMappings += 1;
+        fid = 0;
+      } else {
+        const raw = arr[sh.atomIndex];
+        fid = Number.isFinite(raw) ? Math.max(0, Math.min(nFrags - 1, Math.trunc(raw))) : 0;
+      }
     }
     for (let k = 0; k < count; k += 1) bfFrag[cursor++] = fid;
   }
-  return { bfFrag, nFrags };
+  if (missingAtomMappings > 0) {
+    warnings.push(
+      `fragmentPartition is shorter than the basis atom indices (${missingAtomMappings} shell(s) defaulted to fragment 0).`,
+    );
+  }
+  return { bfFrag, nFrags, warnings };
 }
 
 /**
@@ -423,30 +466,43 @@ export function computeMoFragmentWeights(
   return computeMoFragmentWeightsDetailed(basis, fragmentAAtoms, atoms).weightsA;
 }
 
-function findBetaBlockOffset(mos: readonly MolecularOrbital[]): number {
+function hasBetaOrbitals(mos: readonly MolecularOrbital[]): boolean {
   for (let i = 0; i < mos.length; i += 1) {
-    if (mos[i].spin === 'Beta') return i;
+    if (mos[i].spin === 'Beta') return true;
   }
-  return -1;
+  return false;
 }
 
 /**
- * Resolves a spin-specific 0-based MO index (e.g. Beta MO #14 from a Gaussian/ORCA UHF/UKS log)
- * into the flat `basis.mos` array index. If the basis is restricted (no Beta MOs), returns the raw index.
+ * Resolves a spin-specific 0-based MO index (e.g. Alpha or Beta MO #k from a Gaussian/ORCA UHF/UKS log)
+ * into the flat `basis.mos` array index. Supports both contiguous [Alpha..., Beta...] and interleaved
+ * [A0, B0, A1, B1, ...] orbital layouts. If the basis is restricted (no Beta MOs), returns the raw index.
  */
 export function resolveSpinMoIndex(
   rawMoIdx: number,
   spin: 'Alpha' | 'Beta' | undefined,
   mos: readonly MolecularOrbital[],
-  betaOffset?: number,
+  _betaOffset?: number,
 ): number {
-  if (spin === 'Beta') {
-    const bOff = betaOffset ?? findBetaBlockOffset(mos);
-    if (bOff >= 0 && rawMoIdx < bOff) {
-      return bOff + rawMoIdx;
+  if (!Number.isInteger(rawMoIdx) || rawMoIdx < 0) return -1;
+  if (!spin) return rawMoIdx;
+
+  const isUnrestricted = hasBetaOrbitals(mos);
+  if (!isUnrestricted) return rawMoIdx;
+
+  let seen = 0;
+  for (let i = 0; i < mos.length; i += 1) {
+    const moSpin = mos[i].spin ?? 'Alpha';
+    if (moSpin === spin) {
+      if (seen === rawMoIdx) return i;
+      seen += 1;
     }
   }
-  return rawMoIdx;
+  // Backward compatibility for legacy/serialized flat Beta indices (>= nBeta) in contiguous [Alpha, Beta] bases
+  if (spin === 'Beta' && rawMoIdx < mos.length && mos[rawMoIdx]?.spin === 'Beta') {
+    return rawMoIdx;
+  }
+  return -1;
 }
 
 /**
@@ -461,15 +517,22 @@ export function buildTheodoreDataFromExcitedStates(
   const validStates = excitedStates.filter((es) => es.transitions && es.transitions.length > 0);
   if (validStates.length === 0 || basis.mos.length === 0) return undefined;
 
-  const betaOffset = findBetaBlockOffset(basis.mos);
+  const isUnrestricted = hasBetaOrbitals(basis.mos);
   const transitions = validStates.map((es) => ({
     state: es.state,
     energyEv: es.energyEv,
     oscillatorStrength: es.oscillatorStrength,
     pairs: es.transitions!
       .map((p) => {
-        const holeMoIdx = resolveSpinMoIndex(p.holeMoIdx, p.spin, basis.mos, betaOffset);
-        const particleMoIdx = resolveSpinMoIndex(p.particleMoIdx, p.spin, basis.mos, betaOffset);
+        const holeMoIdx = resolveSpinMoIndex(p.holeMoIdx, p.spin, basis.mos);
+        const particleMoIdx = resolveSpinMoIndex(p.particleMoIdx, p.spin, basis.mos);
+        // Once resolved to flat basis.mos indices in an unrestricted basis, omit `spin` so
+        // downstream analyzeTheodoreWithBasis does not re-apply spin-local indexing (spinChannel
+        // is still recovered from basis.mos[holeMoIdx].spin).
+        if (isUnrestricted) {
+          const { spin: _omitSpin, ...rest } = p;
+          return { ...rest, holeMoIdx, particleMoIdx };
+        }
         return { ...p, holeMoIdx, particleMoIdx };
       })
       .filter(
@@ -534,7 +597,7 @@ export function analyzeTheodoreWithBasis(
   precomputed?: PreparedTheodoreMoVectors,
   fragmentLabels?: readonly string[],
 ): TheodoreBasisAnalysisResult {
-  const { bfFrag, nFrags } = resolveBasisFragmentMap(basis, fragmentPartition);
+  const { bfFrag, nFrags, warnings } = resolveBasisFragmentMap(basis, fragmentPartition, atoms);
   const nBf = bfFrag.length;
   const resolvedLabels = resolveFragmentLabels(nFrags, fragmentLabels);
   const prepared = precomputed && precomputed.nBf === nBf
@@ -565,41 +628,58 @@ export function analyzeTheodoreWithBasis(
   const hDot = new Float64Array(nFrags);
   const eDot = new Float64Array(nFrags);
 
-  const betaOffset = findBetaBlockOffset(basis.mos);
   let coherent1Tdm = false;
   const analysis = transitions.map((tr) => {
     rawOmega.fill(0);
+    let outOfRangeCount = 0;
     const resolvedPairs = tr.pairs.map((p) => {
-      const holeIdx = resolveSpinMoIndex(p.holeMoIdx, p.spin, basis.mos, betaOffset);
-      const partIdx = resolveSpinMoIndex(p.particleMoIdx, p.spin, basis.mos, betaOffset);
+      const holeIdx = resolveSpinMoIndex(p.holeMoIdx, p.spin, basis.mos);
+      const partIdx = resolveSpinMoIndex(p.particleMoIdx, p.spin, basis.mos);
+      if (
+        holeIdx < 0 ||
+        holeIdx >= moVectors.length ||
+        partIdx < 0 ||
+        partIdx >= moVectors.length
+      ) {
+        outOfRangeCount += 1;
+      }
       const spinChannel = p.spin ?? basis.mos[holeIdx]?.spin ?? 'Alpha';
-      return { ...p, holeMoIdx: holeIdx, particleMoIdx: partIdx, spinChannel };
+      // If a caller provides only deexcitationCoeff (Y) without coeff, use it as signed amplitude
+      const effectiveCoeff =
+        p.coeff !== undefined && Number.isFinite(p.coeff)
+          ? p.coeff
+          : p.deexcitationCoeff !== undefined && Number.isFinite(p.deexcitationCoeff) && p.weight <= 0
+            ? p.deexcitationCoeff
+            : undefined;
+      return { ...p, holeMoIdx: holeIdx, particleMoIdx: partIdx, spinChannel, effectiveCoeff };
     });
 
-    const allInRangeHaveSignedCoeff = resolvedPairs.every(
+    if (outOfRangeCount > 0) {
+      warnings.push(
+        `State ${tr.state}: ${outOfRangeCount} transition pair(s) out of MO range [0, ${Math.max(0, moVectors.length - 1)}].`,
+      );
+    }
+
+    const inRangePairs = resolvedPairs.filter(
       (p) =>
-        p.holeMoIdx < 0 ||
-        p.holeMoIdx >= moVectors.length ||
-        p.particleMoIdx < 0 ||
-        p.particleMoIdx >= moVectors.length ||
-        (p.coeff !== undefined && Number.isFinite(p.coeff)),
-    );
-    const validSigned = resolvedPairs.filter(
-      (p) =>
-        p.coeff !== undefined &&
-        Number.isFinite(p.coeff) &&
-        p.coeff !== 0 &&
         p.holeMoIdx >= 0 &&
         p.holeMoIdx < moVectors.length &&
         p.particleMoIdx >= 0 &&
         p.particleMoIdx < moVectors.length,
     );
 
+    const allInRangeHaveSignedCoeff =
+      inRangePairs.length > 0 &&
+      inRangePairs.every((p) => p.effectiveCoeff !== undefined && Number.isFinite(p.effectiveCoeff));
+    const validSigned = inRangePairs.filter(
+      (p) => p.effectiveCoeff !== undefined && Number.isFinite(p.effectiveCoeff) && p.effectiveCoeff !== 0,
+    );
+
     if (nBf > 0 && validSigned.length > 0 && allInRangeHaveSignedCoeff) {
       coherent1Tdm = true;
       for (let k = 0; k < validSigned.length; k += 1) {
         const pk = validSigned[k];
-        const ck = pk.coeff!;
+        const ck = pk.effectiveCoeff!;
         const uk = moVectors[pk.holeMoIdx];
         const vk = moVectors[pk.particleMoIdx];
 
@@ -607,7 +687,7 @@ export function analyzeTheodoreWithBasis(
           const pl = validSigned[l];
           // Alpha and Beta spin channels are orthogonal (<alpha|beta> = 0), so cross terms only occur within the same spin channel
           if (pk.spinChannel !== pl.spinChannel) continue;
-          const cl = pl.coeff!;
+          const cl = pl.effectiveCoeff!;
           const ul = moVectors[pl.holeMoIdx];
           const vl = moVectors[pl.particleMoIdx];
           const sym = k === l ? 1 : 2;
@@ -634,8 +714,27 @@ export function analyzeTheodoreWithBasis(
       return finalizeGeneralOmegaAnalysis(tr.state, tr.energyEv, rawOmega, nFrags, resolvedLabels);
     }
 
-    // Fallback: incoherent |c|^2 MO-pair weighting when signed amplitudes are unavailable
-    for (const p of resolvedPairs) {
+    // Fallback: incoherent |c|^2 MO-pair weighting when signed amplitudes are unavailable.
+    // Aggregate signed RPA weights per (spin, hole, particle) pair first so X^2 + (-Y^2) combine cleanly.
+    const aggWeights = new Map<string, { holeMoIdx: number; particleMoIdx: number; weight: number }>();
+    let sawNegativeRpaWeight = false;
+    for (const p of inRangePairs) {
+      if (!Number.isFinite(p.weight) || p.weight === 0) continue;
+      if (p.weight < 0 || p.deexcitationCoeff !== undefined) sawNegativeRpaWeight = true;
+      const key = `${p.spinChannel}:${p.holeMoIdx}:${p.particleMoIdx}`;
+      const existing = aggWeights.get(key);
+      if (existing) {
+        existing.weight += p.weight;
+      } else {
+        aggWeights.set(key, { holeMoIdx: p.holeMoIdx, particleMoIdx: p.particleMoIdx, weight: p.weight });
+      }
+    }
+    if (sawNegativeRpaWeight) {
+      warnings.push(
+        `State ${tr.state}: RPA de-excitation weights encountered without signed amplitudes (c = X + Y); using approximate incoherent fallback.`,
+      );
+    }
+    for (const p of aggWeights.values()) {
       const w = Math.max(0, p.weight);
       if (w <= 0) continue;
       const hW = moFragWeights[p.holeMoIdx];
@@ -660,5 +759,6 @@ export function analyzeTheodoreWithBasis(
     coherent1Tdm,
     fragmentCount: nFrags,
     fragmentLabels: resolvedLabels,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

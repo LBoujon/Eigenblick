@@ -202,7 +202,8 @@ export function BottomDrawer({
       const wn = xLeft - ((xLeft - xRight) * i) / samples;
       let sum = 0;
       for (const m of realModes) {
-        const intensity = Math.max(1, m.irIntensity);
+        const intensity = Math.max(0, m.irIntensity);
+        if (intensity <= 0) continue;
         const diff = wn - m.frequency;
         sum += intensity * ((gamma * gamma) / (diff * diff + gamma * gamma));
       }
@@ -245,24 +246,28 @@ export function BottomDrawer({
     };
   }, [dataset.modes, hasIr, irFwhm]);
 
-  // ── UV-Vis Spectrum Data (Gaussian broadening) ────────────────────────
+  // ── UV-Vis Spectrum Data (Constant-energy Gaussian broadening in eV) ──
   const uvData = useMemo(() => {
     if (!hasUv) return null;
     const states = dataset.excitedStates;
     const wls = states.map((s) => s.wavelengthNm);
     const xMin = Math.max(120, Math.floor((Math.min(...wls) - 60) / 50) * 50);
     const xMax = Math.ceil((Math.max(...wls) + 80) / 50) * 50;
-    const sigma = 18;
+    const sigmaEv = 0.25;
+    const EV_NM = 1239.841984;
     const samples = 220;
     const curvePts: { wl: number; val: number }[] = [];
     let maxCurve = 0;
 
     for (let i = 0; i <= samples; i += 1) {
       const wl = xMin + ((xMax - xMin) * i) / samples;
+      const eGrid = EV_NM / Math.max(1e-3, wl);
       let sum = 0;
       for (const s of states) {
-        const f = Math.max(0.001, s.oscillatorStrength);
-        const d = (wl - s.wavelengthNm) / sigma;
+        const f = Math.max(0, s.oscillatorStrength);
+        if (f <= 0) continue;
+        const eState = s.energyEv > 0 ? s.energyEv : EV_NM / Math.max(1e-3, s.wavelengthNm);
+        const d = (eGrid - eState) / sigmaEv;
         sum += f * Math.exp(-0.5 * d * d);
       }
       if (sum > maxCurve) maxCurve = sum;
@@ -832,7 +837,7 @@ export function BottomDrawer({
 
                 {irData.realModes.map((m) => {
                   const x = irData.xToPx(m.frequency);
-                  const y = irData.yToPx(Math.max(1, m.irIntensity));
+                  const y = irData.yToPx(Math.max(0, m.irIntensity));
                   const isActive = activeModeIndex === m.arrIdx;
                   const isHovered = hoverModeIdx === m.arrIdx;
                   return (

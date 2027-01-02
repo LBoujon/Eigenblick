@@ -532,7 +532,8 @@ export function buildPublicationChartSvg(
       const wn = xLeft - ((xLeft - xRight) * i) / samples;
       let sum = 0;
       for (const m of realModes) {
-        const intensity = Math.max(1, m.irIntensity);
+        const intensity = Math.max(0, m.irIntensity);
+        if (intensity <= 0) continue;
         const diff = wn - m.frequency;
         sum += intensity * ((gamma * gamma) / (diff * diff + gamma * gamma));
       }
@@ -598,7 +599,7 @@ export function buildPublicationChartSvg(
       ? realModes
           .map((m) => {
             const x = sx(m.frequency);
-            const y = sy(Math.max(1, m.irIntensity));
+            const y = sy(Math.max(0, m.irIntensity));
             return `<line x1="${x.toFixed(1)}" y1="${(padT + plotH).toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${cfg.accentColor}" stroke-opacity="0.65" stroke-width="1.4" />`;
           })
           .join('\n  ')
@@ -622,16 +623,21 @@ export function buildPublicationChartSvg(
     const wls = states.length > 0 ? states.map((s) => s.wavelengthNm) : [250, 500];
     const xMin = Math.max(120, Math.floor((Math.min(...wls) - 60) / 50) * 50);
     const xMax = Math.ceil((Math.max(...wls) + 80) / 50) * 50;
-    const sigma = 18;
+    const sigmaEv = 0.25;
+    const EV_NM = 1239.841984;
     const samples = 260;
     const curvePts: { wl: number; val: number }[] = [];
     let maxCurve = 0;
     for (let i = 0; i <= samples; i += 1) {
       const wl = xMin + ((xMax - xMin) * i) / samples;
+      const eGrid = EV_NM / Math.max(1e-3, wl);
       let sum = 0;
       for (const s of states) {
-        const d = (wl - s.wavelengthNm) / sigma;
-        sum += Math.max(0.001, s.oscillatorStrength) * Math.exp(-0.5 * d * d);
+        const f = Math.max(0, s.oscillatorStrength);
+        if (f <= 0) continue;
+        const eState = s.energyEv > 0 ? s.energyEv : EV_NM / Math.max(1e-3, s.wavelengthNm);
+        const d = (eGrid - eState) / sigmaEv;
+        sum += f * Math.exp(-0.5 * d * d);
       }
       if (sum > maxCurve) maxCurve = sum;
       curvePts.push({ wl, val: sum });
